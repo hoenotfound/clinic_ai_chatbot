@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createLeadScoringWorkScope, createInactivityWakeScheduler } = require("../src/utils/leadScoringWorkScope");
+const { createLeadScoringWorkScope, createLeadScoringBatchRun, createInactivityWakeScheduler } = require("../src/utils/leadScoringWorkScope");
 const { createLeadScoringRunner } = require("../src/services/leadScoringService");
 
 function clock() {
@@ -93,4 +93,157 @@ test("failed scoped selection requests a durable retry instead of dropping the c
   });
   await run({ contactIds: [12] });
   assert.deepEqual(retries, [60_000]);
+});
+
+function scoringHarness(count, {sameContact = false, cooldown = false, providerFailure = false} = {}) {
+  const scope = createLeadScoringWorkScope();
+  const selections = [], completed = [], retries = [], queued = [];
+  const rows = Array.from({length: count}, (_, i) => ({
+    lead_id: i + 1, contact_id: sameContact ? 42 : i + 1,
+    through_message_id: i + 1, trigger_type: "inactivity",
+  }));
+  const remaining = new Set(rows.map(row => row.lead_id));
+  let eligible = true, wakeCount = 0;
+  const runner = createLeadScoringRunner({
+    settingsGetter: () => ({ activatedAt: "2026-11-01T00:00:00Z", inactivityMinutes: 10 }),
+    repository: {
+      findCandidates: async ({contactIds, limit}) => {
+        selections.push(contactIds);
+        return eligible ? rows.filter(row => remaining.has(row.lead_id) &&
+          (contactIds === undefined || contactIds.includes(row.contact_id))).slice(0, limit) : [];
+      },
+      claimCandidate: async row => ({id: row.lead_id}),
+      getTranscript: async () => [{id: 1, role: "user", content: "Hello"}],
+      completeScore: async ({leadId}) => {
+        remaining.delete(leadId); completed.push(leadId); return {status: "completed"};
+      },
+      markScoreFailed: async () => ({terminal: false}),
+    },
+    scoreConversation: async () => {
+      if (providerFailure) throw Object.assign(Error("provider unavailable"), {stopLeadScoringSweep: true});
+      return {temperature: "warm", summary: {}};
+    },
+    getModelRetryAt: () => cooldown ? new Date(60_000).toISOString() : null,
+    clock: () => 0,
+    queueConversationSummary: async ({leadId}) => queued.push(leadId),
+    flushConversationSummaries: async () => ({}),
+    scheduleWake: delay => retries.push(delay),
+  });
+  const batch = createLeadScoringBatchRun({scope, run: runner, wake: () => {wakeCount++;}});
+  return {
+    scope, selections, completed, remaining, retries, queued, batch,
+    setEligible(value) {eligible = value;},
+    wakeCount: () => wakeCount,
+    async drain() {
+      let runs = 0;
+      while (scope.hasPending()) {
+        assert.ok(++runs < 20, "continuations must stop once work drains or a provider pauses");
+        const previous = wakeCount;
+        await batch();
+        if (scope.hasPending()) assert.ok(wakeCount > previous, "remaining work needs an actual wake");
+      }
+    },
+  };
+}
+
+test("all twelve simultaneous inactivity deadlines produce scores and summaries without global scans", async () => {
+  const h = scoringHarness(12), fake = clock();
+  h.scope.take(); // startup already completed
+  const scheduler = createInactivityWakeScheduler({...fake, wake: ids => ids.forEach(id => h.scope.noteContact(id))});
+  h.setEligible(false);
+  for (let id = 1; id <= 12; id++) {
+    h.scope.noteContact(id);
+    scheduler.schedule(10_000, id);
+  }
+  await h.drain(); // immediate message checks find nothing due yet
+  h.selections.length = 0;
+  h.setEligible(true);
+  fake.advance(10_000);
+  await h.drain();
+  assert.deepEqual(h.completed, Array.from({length: 12}, (_, i) => i + 1));
+  assert.deepEqual(h.queued, h.completed);
+  assert.deepEqual(h.selections, [[1,2,3,4,5], [6,7,8,9,10], [11,12]]);
+  assert.equal(h.remaining.size, 0);
+  assert.equal(fake.timers.size, 0);
+  assert.deepEqual(h.retries, []);
+});
+
+test("staggered inactivity deadlines select only the due contact", async () => {
+  const h = scoringHarness(3), fake = clock();
+  h.scope.take();
+  const scheduler = createInactivityWakeScheduler({...fake, wake: ids => ids.forEach(id => h.scope.noteContact(id))});
+  scheduler.schedule(10_000, 1);
+  fake.advance(1000); scheduler.schedule(10_000, 2);
+  fake.advance(1000); scheduler.schedule(10_000, 3);
+  fake.advance(8000); await h.drain();
+  fake.advance(1000); await h.drain();
+  fake.advance(1000); await h.drain();
+  assert.deepEqual(h.selections, [[1], [2], [3]]);
+  assert.deepEqual(h.completed, [1,2,3]);
+});
+
+test("startup recovery drains a backlog and scoped legacy journeys retain their contact scope", async () => {
+  const global = scoringHarness(12);
+  await global.drain();
+  assert.equal(global.remaining.size, 0);
+  assert.deepEqual(global.selections, [undefined, undefined, undefined]);
+  const scoped = scoringHarness(12, {sameContact: true});
+  scoped.scope.take(); scoped.scope.noteContact(42);
+  await scoped.drain();
+  assert.equal(scoped.remaining.size, 0);
+  assert.deepEqual(scoped.selections, [[42], [42], [42]]);
+});
+
+test("a full five-row batch does not schedule an unnecessary continuation", async () => {
+  const h = scoringHarness(5);
+  await h.drain();
+  assert.equal(h.completed.length, 5);
+  assert.equal(h.selections.length, 1);
+  assert.equal(h.wakeCount(), 0);
+});
+
+test("model cooldown and provider failure retain delayed retries instead of immediate continuation loops", async () => {
+  for (const options of [{cooldown: true}, {providerFailure: true}]) {
+    const h = scoringHarness(6, options);
+    await h.drain();
+    assert.equal(h.completed.length, 0);
+    assert.equal(h.selections.length, 1);
+    assert.equal(h.wakeCount(), 0);
+    assert.ok(h.retries.length > 0);
+    assert.ok(h.retries.every(delay => delay >= 60_000));
+  }
+});
+
+test("an inactivity deadline arriving during a batch survives its completion", async () => {
+  const scope = createLeadScoringWorkScope(), fake = clock(), selections = [];
+  scope.take(); scope.noteContact(1);
+  const scheduler = createInactivityWakeScheduler({...fake, wake: ids => ids.forEach(id => scope.noteContact(id))});
+  scheduler.schedule(100, 2);
+  let release, wakeCount = 0;
+  const batch = createLeadScoringBatchRun({scope,
+    run: async ({contactIds}) => {
+      selections.push(contactIds);
+      if (contactIds.includes(1)) await new Promise(resolve => {release = resolve;});
+      return {hasMore: false};
+    }, wake: () => {wakeCount++;},
+  });
+  const running = batch();
+  fake.advance(100);
+  release(); await running;
+  assert.equal(wakeCount, 1);
+  await batch();
+  assert.deepEqual(selections, [[1], [2]]);
+  assert.equal(scope.hasPending(), false);
+});
+
+test("a global recovery deadline cannot swallow contacts due at the same time", async () => {
+  const h = scoringHarness(6), fake = clock();
+  h.scope.take();
+  const scheduler = createInactivityWakeScheduler({...fake, wake: ids => ids.forEach(id => h.scope.noteContact(id))});
+  scheduler.schedule(100); // startup/config recovery
+  for (let id = 1; id <= 6; id++) scheduler.schedule(100, id);
+  fake.advance(100);
+  await h.drain();
+  assert.equal(h.remaining.size, 0);
+  assert.deepEqual(h.completed, [1,2,3,4,5,6]);
 });

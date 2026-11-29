@@ -25,6 +25,20 @@ function createLeadScoringWorkScope() {
   };
 }
 
+// Use the same batch handoff for message, inactivity and recovery work. A
+// continuation retains its original scope rather than expanding to all leads.
+function createLeadScoringBatchRun({ scope, run, wake, batchSize = 5 }) {
+  return async () => {
+    const contactIds = scope.take(batchSize);
+    const result = await run({ contactIds });
+    if (result?.hasMore === true) {
+      if (contactIds === undefined) scope.requestFull();
+      else contactIds.forEach(id => scope.noteContact(id));
+    }
+    if (scope.hasPending()) wake();
+  };
+}
+
 // Do not postpone an earlier inactivity check when another contact speaks.
 // Track each contact's latest activity, but keep only one actual timer.
 function createInactivityWakeScheduler({
@@ -40,12 +54,14 @@ function createInactivityWakeScheduler({
     timer = setTimeoutImpl(() => {
       timer = null;
       dueAt = null;
-      let expired = false;
+      const expired = [];
       for (const [key, at] of deadlines) {
-        if (at <= now()) { deadlines.delete(key); expired = true; }
+        if (at <= now()) { deadlines.delete(key); expired.push(key); }
       }
       arm();
-      if (expired) wake();
+      // Transfer every expired contact to the work queue before forgetting it.
+      // The receiver drains batches and preserves any simultaneous global wake.
+      if (expired.length) wake(expired);
     }, Math.max(0, deadline - now()));
     timer?.unref?.();
   }
@@ -69,4 +85,4 @@ function createInactivityWakeScheduler({
   };
 }
 
-module.exports = { createLeadScoringWorkScope, createInactivityWakeScheduler };
+module.exports = { createLeadScoringWorkScope, createLeadScoringBatchRun, createInactivityWakeScheduler };

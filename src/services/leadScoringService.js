@@ -5,7 +5,7 @@ const leadScoringFailureRecoveryRepo = require("../db/leadScoringFailureRecovery
 const realtimeEvents = require("../utils/realtimeEvents");
 const { createAdaptiveWorkerTimer } = require("../utils/adaptiveWorkerTimer");
 const { createCoalescedImmediateWake } = require("../utils/followUpWakePolicy");
-const { createLeadScoringWorkScope, createInactivityWakeScheduler } = require("../utils/leadScoringWorkScope");
+const { createLeadScoringWorkScope, createLeadScoringBatchRun, createInactivityWakeScheduler } = require("../utils/leadScoringWorkScope");
 const { scoreLeadConversation, nextLeadScoringModelRetryAt, restoreLeadScoringModelCooldowns } = require("./leadScoringAiService");
 const { isSecondaryAutomationEligible } = require("./whatsappSecondaryAdsOnlyEligibility");
 const telegramAlerts = require("./telegramAlertService");
@@ -21,7 +21,12 @@ const STALE_RECOVERY_GRACE_MS = 5 * 1000;
 let leadScoringTimer = null;
 let staleRecoveryTimer = null;
 const pendingScoringScope = createLeadScoringWorkScope();
-const inactivityWakes = createInactivityWakeScheduler({ wake: () => wakeLeadScoring(0) });
+const inactivityWakes = createInactivityWakeScheduler({
+  wake: contactIds => {
+    contactIds.forEach(id => pendingScoringScope.noteContact(id));
+    leadScoringTimer?.wake(0);
+  },
+});
 
 // Delayed, durable scoring/Telegram retries must survive unrelated early
 // conversation_changed wakes. An adaptive worker only owns one next wake,
@@ -279,26 +284,28 @@ function createLeadScoringRunner({
       }
       const candidates = await repository.findCandidates({
         ...settings,
-        limit: LEAD_SCORING_BATCH_SIZE,
+        // One lookahead row proves there is another batch without scheduling
+        // a redundant scan whenever exactly five candidates are processed.
+        limit: LEAD_SCORING_BATCH_SIZE + 1,
         ...(contactIds === undefined ? {} : { contactIds }),
       });
 
-      // Keep a global continuation when a scoped batch fills, including legacy
-      // contacts with multiple open journeys. Explicit contact wakes remain
-      // queued independently of this recovery sweep's own batch limit.
-      if (contactIds !== undefined && candidates.length >= LEAD_SCORING_BATCH_SIZE) {
-        scheduleWake(0);
-      }
+      let claimedCount = 0;
+      let interrupted = false;
 
       // Process sequentially to keep model usage predictable on small hosts.
-      for (const candidate of candidates) {
+      for (const candidate of candidates.slice(0, LEAD_SCORING_BATCH_SIZE)) {
         const liveSettings = settingsGetter();
-        if (!liveSettings || liveSettings.activatedAt !== settings.activatedAt) break;
+        if (!liveSettings || liveSettings.activatedAt !== settings.activatedAt) {
+          interrupted = true;
+          break;
+        }
 
         const nextModelRetry = getModelRetryAt(clock());
         if (nextModelRetry) {
           const delay = delayUntilTelegramRetry(nextModelRetry, clock());
           if (delay !== null) scheduleWake(delay + 250);
+          interrupted = true;
           // Do not claim a lead while every Gemini model is cooling down.
           // Claiming increments durable attempts, even when no API is called.
           break;
@@ -314,6 +321,7 @@ function createLeadScoringRunner({
               })) continue;
         const claim = await repository.claimCandidate(candidate);
         if (!claim) continue;
+        claimedCount += 1;
 
         try {
           const transcript = trimTranscript(
@@ -435,6 +443,7 @@ function createLeadScoringRunner({
           // lead-scoring retry path. Stop this batch here so a Gemini outage
           // does not burn requests on every remaining lead in the same sweep.
           if (err?.stopLeadScoringSweep === true) {
+            interrupted = true;
             break;
           }
         }
@@ -506,6 +515,10 @@ function createLeadScoringRunner({
           console.error("Telegram summary sweep failed:", telegramFlushErr);
         }
       }
+      return {
+        hasMore: candidates.length > LEAD_SCORING_BATCH_SIZE && claimedCount > 0 &&
+          !interrupted && settingsGetter()?.activatedAt === settings.activatedAt,
+      };
     } catch (err) {
       console.error("Lead scoring sweep failed:", err);
       // A failed scoped selector must not lose the consumed contact set.
@@ -602,10 +615,12 @@ function startLeadScoring() {
 
   pendingScoringScope.requestFull();
   leadScoringTimer = createAdaptiveWorkerTimer({
-    run: async () => {
-      await runLeadScoring({ contactIds: pendingScoringScope.take(LEAD_SCORING_BATCH_SIZE) });
-      if (pendingScoringScope.hasPending()) leadScoringTimer?.wake(0);
-    },
+    run: createLeadScoringBatchRun({
+      scope: pendingScoringScope,
+      run: runLeadScoring,
+      wake: () => leadScoringTimer?.wake(0),
+      batchSize: LEAD_SCORING_BATCH_SIZE,
+    }),
     delayForResult: () => null,
     errorRetryDelayMs: LEAD_SCORING_CHECK_INTERVAL_MS,
     label: "Lead scoring worker",
