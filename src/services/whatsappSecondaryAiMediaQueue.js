@@ -471,9 +471,15 @@ async function runOnce({
  getConfig=()=>configRepo.getConfig(),
  isAuthorizedImage=mediaApproval.isCurrentApprovedClinicImage,
  limit=5,
+ recoveryState,
 }={}){
  if(!enabled(env))return{disabled:true,accepted:0,pending:0};
- await quarantineStaleClaims({database,env,messageRepo});
+ // The worker reads a fresh sender-owned snapshot before each sweep. Direct
+ // callers retain the complete checks. Never skip based on cached queue state.
+ if(recoveryState?.has_claimed!==false)
+   await quarantineStaleClaims({database,env,messageRepo});
+ if(recoveryState?.has_pending_jobs===false)
+   return{disabled:false,accepted:0,pending:0};
  await cancelObsoletePending({database,env});
  const list=await database.query(readySql(env),[
    env.WHATSAPP_SECONDARY_SENDER_KEY,
@@ -813,6 +819,7 @@ const MEDIA_IDLE_CHECK_MS=60*60*1000;
 const MALAYSIA_UTC_OFFSET_MS=8*60*60*1000;
 const RECOVERY_DEADLINE_SQL=`
  SELECT COALESCE(BOOL_OR(job.state='claimed'),FALSE) AS has_claimed,
+        COALESCE(BOOL_OR(job.state='pending'),FALSE) AS has_pending_jobs,
         COALESCE(BOOL_OR(job.state='pending' AND job.expires_at>NOW()),FALSE)
           AS has_pending,
         COALESCE(BOOL_OR(job.state='pending' AND job.expires_at>NOW()
@@ -890,12 +897,15 @@ function nextMediaRecoveryDelay(state,nowMs=Date.now()){
 }
 async function readMediaRecoveryDelay({database=pool,env=process.env,nowMs=Date.now()}={}){
  if(!enabled(env))return MEDIA_IDLE_CHECK_MS;
+ return nextMediaRecoveryDelay(await readMediaRecoveryState({database,env}),nowMs);
+}
+async function readMediaRecoveryState({database=pool,env=process.env}={}){
  const result=await database.query(RECOVERY_DEADLINE_SQL,[
    env.WHATSAPP_SECONDARY_SENDER_KEY,
    env.WHATSAPP_SECONDARY_PHONE_NUMBER_ID,
    env.WHATSAPP_SECONDARY_WABA_ID,
  ]);
- return nextMediaRecoveryDelay(result.rows?.[0],nowMs);
+ return result.rows?.[0];
 }
 
 function wake(){return worker?.wake(0)===true;}
@@ -907,7 +917,13 @@ function start({env=process.env,run=runOnce,database=pool,...clock}={}){
    label:"Secondary WhatsApp AI media recovery",
    errorRetryDelayMs:MEDIA_ACTIVE_CHECK_MS,
    run:async()=>{
-     await run({env,database});
+     const recoveryState=await readMediaRecoveryState({env,database});
+     // Missing state is a failed read, never proof that the queue is empty.
+     if(typeof recoveryState?.has_claimed!=="boolean" ||
+        typeof recoveryState?.has_pending_jobs!=="boolean")
+       throw Error("Media recovery queue state unavailable; retry shortly");
+     const hasJobs=recoveryState.has_claimed||recoveryState.has_pending_jobs;
+     if(hasJobs)await run({env,database,recoveryState});
      if(historicalAuditPending){
        try{
          await reconcileRecentTerminalMediaAudit({database,env});
@@ -917,9 +933,12 @@ function start({env=process.env,run=runOnce,database=pool,...clock}={}){
            err?.message);
        }
      }
-     return {nextDelayMs:await readMediaRecoveryDelay({
+     // An empty queue needs one read instead of cleanup, selection and another
+     // deadline read. Enqueues/receipts during this await retain their wake in
+     // the adaptive timer; the hourly orphan sweep remains as a backstop.
+     return {nextDelayMs:hasJobs?await readMediaRecoveryDelay({
        env,database,nowMs:(clock.now||Date.now)(),
-     })};
+     }):nextMediaRecoveryDelay(recoveryState,(clock.now||Date.now)())};
    },
    delayForResult:result=>result.nextDelayMs,
  });

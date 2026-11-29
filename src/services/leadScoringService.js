@@ -5,6 +5,7 @@ const leadScoringFailureRecoveryRepo = require("../db/leadScoringFailureRecovery
 const realtimeEvents = require("../utils/realtimeEvents");
 const { createAdaptiveWorkerTimer } = require("../utils/adaptiveWorkerTimer");
 const { createCoalescedImmediateWake } = require("../utils/followUpWakePolicy");
+const { createLeadScoringWorkScope, createLeadScoringBatchRun, createInactivityWakeScheduler } = require("../utils/leadScoringWorkScope");
 const { scoreLeadConversation, nextLeadScoringModelRetryAt, restoreLeadScoringModelCooldowns } = require("./leadScoringAiService");
 const { isSecondaryAutomationEligible } = require("./whatsappSecondaryAdsOnlyEligibility");
 const telegramAlerts = require("./telegramAlertService");
@@ -18,8 +19,14 @@ const MAX_TRANSCRIPT_CHARS = 30_000;
 const STALE_RECOVERY_GRACE_MS = 5 * 1000;
 
 let leadScoringTimer = null;
-let inactivityTimer = null;
 let staleRecoveryTimer = null;
+const pendingScoringScope = createLeadScoringWorkScope();
+const inactivityWakes = createInactivityWakeScheduler({
+  wake: contactIds => {
+    contactIds.forEach(id => pendingScoringScope.noteContact(id));
+    leadScoringTimer?.wake(0);
+  },
+});
 
 // Delayed, durable scoring/Telegram retries must survive unrelated early
 // conversation_changed wakes. An adaptive worker only owns one next wake,
@@ -247,7 +254,7 @@ function createLeadScoringRunner({
   let sweepRunning = false;
   let modelCooldownRestored = false;
 
-  return async function runLeadScoring() {
+  return async function runLeadScoring({ contactIds } = {}) {
     if (sweepRunning) return;
 
     if (typeof ensureAnalysisActivation === "function") {
@@ -277,18 +284,28 @@ function createLeadScoringRunner({
       }
       const candidates = await repository.findCandidates({
         ...settings,
-        limit: LEAD_SCORING_BATCH_SIZE,
+        // One lookahead row proves there is another batch without scheduling
+        // a redundant scan whenever exactly five candidates are processed.
+        limit: LEAD_SCORING_BATCH_SIZE + 1,
+        ...(contactIds === undefined ? {} : { contactIds }),
       });
 
+      let claimedCount = 0;
+      let interrupted = false;
+
       // Process sequentially to keep model usage predictable on small hosts.
-      for (const candidate of candidates) {
+      for (const candidate of candidates.slice(0, LEAD_SCORING_BATCH_SIZE)) {
         const liveSettings = settingsGetter();
-        if (!liveSettings || liveSettings.activatedAt !== settings.activatedAt) break;
+        if (!liveSettings || liveSettings.activatedAt !== settings.activatedAt) {
+          interrupted = true;
+          break;
+        }
 
         const nextModelRetry = getModelRetryAt(clock());
         if (nextModelRetry) {
           const delay = delayUntilTelegramRetry(nextModelRetry, clock());
           if (delay !== null) scheduleWake(delay + 250);
+          interrupted = true;
           // Do not claim a lead while every Gemini model is cooling down.
           // Claiming increments durable attempts, even when no API is called.
           break;
@@ -304,6 +321,7 @@ function createLeadScoringRunner({
               })) continue;
         const claim = await repository.claimCandidate(candidate);
         if (!claim) continue;
+        claimedCount += 1;
 
         try {
           const transcript = trimTranscript(
@@ -425,6 +443,7 @@ function createLeadScoringRunner({
           // lead-scoring retry path. Stop this batch here so a Gemini outage
           // does not burn requests on every remaining lead in the same sweep.
           if (err?.stopLeadScoringSweep === true) {
+            interrupted = true;
             break;
           }
         }
@@ -496,8 +515,14 @@ function createLeadScoringRunner({
           console.error("Telegram summary sweep failed:", telegramFlushErr);
         }
       }
+      return {
+        hasMore: candidates.length > LEAD_SCORING_BATCH_SIZE && claimedCount > 0 &&
+          !interrupted && settingsGetter()?.activatedAt === settings.activatedAt,
+      };
     } catch (err) {
       console.error("Lead scoring sweep failed:", err);
+      // A failed scoped selector must not lose the consumed contact set.
+      scheduleWake(LEAD_SCORING_CHECK_INTERVAL_MS);
     } finally {
       sweepRunning = false;
     }
@@ -507,8 +532,7 @@ function createLeadScoringRunner({
 const runLeadScoring = createLeadScoringRunner();
 
 function clearInactivityTimer() {
-  if (inactivityTimer) clearTimeout(inactivityTimer);
-  inactivityTimer = null;
+  inactivityWakes.clear();
 }
 
 function clearStaleRecoveryTimer() {
@@ -517,21 +541,16 @@ function clearStaleRecoveryTimer() {
 }
 
 function wakeLeadScoring(delayMs = 0) {
+  pendingScoringScope.requestFull();
   return leadScoringTimer?.wake(delayMs) || false;
 }
 
-function scheduleInactivityCheck() {
-  clearInactivityTimer();
+function scheduleInactivityCheck(contactId = "global") {
   const settings = getActiveSettings();
-  if (!settings) return false;
+  if (!settings) { clearInactivityTimer(); return false; }
 
   const inactivityMs = settings.inactivityMinutes * 60 * 1000;
-  inactivityTimer = setTimeout(() => {
-    inactivityTimer = null;
-    wakeLeadScoring(0);
-  }, inactivityMs);
-  inactivityTimer.unref?.();
-  return true;
+  return inactivityWakes.schedule(inactivityMs, contactId);
 }
 
 /**
@@ -572,12 +591,15 @@ function createLeadScoringActivitySignal({
   }, scheduleMicrotask);
 }
 const activitySignal = createLeadScoringActivitySignal({
-  wake: () => wakeLeadScoring(0),
-  scheduleInactivity: () => scheduleInactivityCheck(),
+  wake: () => leadScoringTimer?.wake(0),
+  scheduleInactivity: () => {},
 });
-function noteLeadScoringActivity() {
+function noteLeadScoringActivity(contactId) {
   // Run promptly for new message-count ceilings and once after inactivity.
   // Real future turns, scheduled retries and manual/config wakes are unchanged.
+  pendingScoringScope.noteContact(contactId);
+  const id = Number(contactId);
+  scheduleInactivityCheck(Number.isSafeInteger(id) && id > 0 ? id : "global");
   activitySignal();
 }
 
@@ -591,8 +613,14 @@ function startLeadScoring() {
     };
   }
 
+  pendingScoringScope.requestFull();
   leadScoringTimer = createAdaptiveWorkerTimer({
-    run: runLeadScoring,
+    run: createLeadScoringBatchRun({
+      scope: pendingScoringScope,
+      run: runLeadScoring,
+      wake: () => leadScoringTimer?.wake(0),
+      batchSize: LEAD_SCORING_BATCH_SIZE,
+    }),
     delayForResult: () => null,
     errorRetryDelayMs: LEAD_SCORING_CHECK_INTERVAL_MS,
     label: "Lead scoring worker",
@@ -611,7 +639,7 @@ function startLeadScoring() {
 
 realtimeEvents.subscribe("conversation_changed", (payload) => {
   if (payload?.reason === "message" || payload?.reason === "message_updated") {
-    noteLeadScoringActivity();
+    noteLeadScoringActivity(payload.contactId);
   }
 });
 
@@ -624,6 +652,7 @@ realtimeEvents.subscribe("telegram_alert_terminal", () => {
 realtimeEvents.subscribe("config_changed", (payload) => {
   if (!payload?.keys?.includes("leadScoring")) return;
   wakeLeadScoring(0);
+  clearInactivityTimer();
   scheduleInactivityCheck();
   scheduleStaleRecoveryCheck();
 });

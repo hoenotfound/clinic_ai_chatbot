@@ -121,7 +121,7 @@ test("completed score queues its exact snapshot and then runs the inactivity flu
   await run();
 
   assert.equal(calls[0][0], "find");
-  assert.equal(calls[0][1].limit, 5);
+  assert.equal(calls[0][1].limit, 6, "look ahead one row while processing at most five");
   assert.deepEqual(calls[2][1], [
     12,
     33,

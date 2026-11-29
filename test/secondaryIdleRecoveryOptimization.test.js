@@ -547,7 +547,7 @@ test("secondary AI media worker actually schedules quiet-hour and claimed recove
    WHATSAPP_SECONDARY_PHONE_NUMBER_ID:"100000000000002",
    WHATSAPP_SECONDARY_WABA_ID:"200000000000002",
  };
- const state={has_claimed:false,has_pending:true,
+ const state={has_claimed:false,has_pending:true,has_pending_jobs:true,
    next_pending_at:"2026-11-15T23:05:00Z"};
  let runs=0,deadlineReads=0;
  const database={query:async(sql)=>{
@@ -582,11 +582,80 @@ test("secondary AI media worker actually schedules quiet-hour and claimed recove
    assert.deepEqual(clock.pending(),[11*60*1000]);
    state.has_claimed=false;
    state.has_pending=false;
+   state.has_pending_jobs=false;
    state.next_pending_at=null;
+   const emptyReadCount=deadlineReads;
    await clock.advance(60*1000);
-   assert.equal(runs,4);
+   assert.equal(runs,3,"empty queues skip cleanup and send selection");
+   assert.equal(deadlineReads-emptyReadCount,1,"empty recovery needs only one database read");
    assert.deepEqual(clock.pending(),[71*60*1000],
      "empty queues return to an hourly lost-event check");
+ }finally{media.stop();}
+});
+
+test("media empty preflight preserves expired-job cleanup, read-error retries and concurrent enqueue wakes",async()=>{
+ const clock=fakeClock();
+ const env={
+   WHATSAPP_PRIMARY_SENDER_KEY:"neutro",WHATSAPP_SECONDARY_SENDER_KEY:"ariel",
+   WHATSAPP_PAID_SECONDARY_AUTOMATION_MODE_ENABLED:"true",
+   WHATSAPP_SECONDARY_AUTOMATION_AUDIENCE:"ads_only",
+   WHATSAPP_SECONDARY_ADS_ONLY_ACTIVATED_AT:"2026-10-30T03:00:00Z",
+   WHATSAPP_SECONDARY_CLINIC_CONTENT_SOURCE:"primary",
+   WHATSAPP_SECONDARY_SHARED_CLINIC_CONTENT_APPROVED:"true",
+   WHATSAPP_SECONDARY_AI_SEND_ENABLED:"true",WHATSAPP_SECONDARY_AI_MEDIA_ENABLED:"true",
+   WHATSAPP_SECONDARY_SERVICE_CHARGES_ACKNOWLEDGED:"true",
+   WHATSAPP_SECONDARY_AUTO_RECONCILE_ENABLED:"true",
+   WHATSAPP_SECONDARY_RECEIPT_INGRESS_ENABLED:"true",
+   WHATSAPP_SECONDARY_BILLING_RESERVATIONS_ENABLED:"true",
+   WHATSAPP_SECONDARY_OUTBOUND_TRANSPORT_ENABLED:"true",
+   WHATSAPP_SECONDARY_PHONE_NUMBER_ID:"100000000000002",
+   WHATSAPP_SECONDARY_WABA_ID:"200000000000002",
+ };
+ const empty={has_claimed:false,has_pending:false,has_pending_jobs:false};
+ let state={...empty},onRead=null,failRead=false;
+ const queries=[],errors=[];
+ const database={query:async sql=>{
+   queries.push(sql);
+   if(sql===media.RECOVERY_DEADLINE_SQL){
+     if(failRead)throw Error("read unavailable");
+     const snapshot={...state};
+     if(onRead){const action=onRead;onRead=null;action();}
+     return{rows:[snapshot]};
+   }
+   return{rows:[],rowCount:0};
+ }};
+ assert.equal(media.start({env,database,...clock,logger:{error:(...args)=>errors.push(args)}}),true);
+ try{
+   await clock.advance(0); // startup includes the one-time historical audit
+   queries.length=0;
+   media.wake(); await clock.advance(0);
+   assert.deepEqual(queries,[media.RECOVERY_DEADLINE_SQL]);
+
+   queries.length=0;
+   onRead=()=>{
+     // A pending but expired row still needs cancellation, even though the
+     // retry deadline reports no live pending sends. Simulate its enqueue
+     // arriving while the first empty snapshot is awaiting completion.
+     state={...empty,has_pending_jobs:true};
+     assert.equal(media.wake(),true);
+   };
+   media.wake(); await clock.advance(0);
+   assert.ok(queries.some(sql=>sql.includes("WITH obsolete AS")),"cleanup survives an empty-snapshot race");
+   assert.ok(queries.includes(media.READY_SQL),"all final selection gates still run");
+   assert.equal(queries.some(sql=>sql.includes("SET state='unknown'")),false,"no claimed jobs means no quarantine update");
+
+   queries.length=0;state={...empty,has_claimed:true};
+   media.wake(); await clock.advance(0);
+   assert.ok(queries.some(sql=>sql.includes("SET state='unknown'")),"claimed jobs retain crash quarantine");
+   assert.equal(queries.includes(media.READY_SQL),false,"claimed-only queue needs no send selection");
+   assert.deepEqual(clock.pending(),[60_000]);
+
+   failRead=true;media.wake();await clock.advance(0);
+   assert.equal(errors.length,1);
+   assert.deepEqual(clock.pending(),[60_000],"failed preflight retries in a minute, not an hour");
+   failRead=false;state={...empty};
+   await clock.advance(60_000);
+   assert.deepEqual(clock.pending(),[3_660_000]);
  }finally{media.stop();}
 });
 
