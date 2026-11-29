@@ -43,6 +43,25 @@ test("candidate query applies activation, three limits, and completed-pass bound
   assert.match(captured.sql, /ads_sender.sender_key IS DISTINCT FROM \$6/);
 });
 
+test("message activity scopes candidate selection without changing eligibility gates", async (t) => {
+  const original = pool.query;
+  t.after(() => { pool.query = original; });
+  const calls = [];
+  pool.query = async (sql, params) => { calls.push({sql, params}); return {rows: []}; };
+  const settings = { inactivityMinutes: 10, maxConversationMinutes: 60,
+    maxMessages: 40, activatedAt: "2026-08-28T00:00:00Z" };
+  await leadScoringRepo.findCandidates({...settings, contactIds: [14, 22]});
+  assert.match(calls[0].sql, /AND l\.contact_id = ANY\(\$8::integer\[\]\)/);
+  assert.deepEqual(calls[0].params[7], [14, 22]);
+  assert.equal(calls[0].params.length, 8);
+  assert.match(calls[0].sql, /segment\.customer_message_count > 0/);
+  assert.match(calls[0].sql, /existing\.attempts >= 3/);
+  assert.match(calls[0].sql, /ads_sender.sender_key IS DISTINCT FROM \$6/);
+  assert.deepEqual(await leadScoringRepo.findCandidates({...settings, contactIds: []}), []);
+  await assert.rejects(leadScoringRepo.findCandidates({...settings, contactIds: ["14"]}), /integer IDs/);
+  assert.equal(calls.length, 1, "empty/invalid scopes must not become global scans");
+});
+
 test("transcript is limited to the current lead journey", async (t) => {
   const originalQuery = pool.query;
   t.after(() => {

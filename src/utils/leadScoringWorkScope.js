@@ -1,0 +1,72 @@
+// Immediate message events can check only the changed contacts. Startup,
+// configuration changes and durable retries still request an unrestricted run.
+function createLeadScoringWorkScope() {
+  let full = true;
+  const contacts = new Set();
+  return {
+    requestFull() { full = true; },
+    noteContact(contactId) {
+      const id = Number(contactId);
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        this.requestFull();
+      } else {
+        contacts.add(id);
+      }
+    },
+    hasPending() { return full || contacts.size > 0; },
+    take(limit = 5) {
+      const contactIds = full || !contacts.size ? undefined : [...contacts].slice(0, limit);
+      full = false;
+      if (contactIds) contactIds.forEach(id => contacts.delete(id));
+      // A global selector also has a batch limit. It cannot prove that every
+      // recently changed contact was included, so retain those explicit wakes.
+      return contactIds;
+    },
+  };
+}
+
+// Do not postpone an earlier inactivity check when another contact speaks.
+// Track each contact's latest activity, but keep only one actual timer.
+function createInactivityWakeScheduler({
+  wake, now = Date.now, setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout,
+}) {
+  let timer = null;
+  let dueAt = null;
+  const deadlines = new Map();
+  function arm() {
+    if (!deadlines.size) return;
+    const deadline = Math.min(...deadlines.values());
+    dueAt = deadline;
+    timer = setTimeoutImpl(() => {
+      timer = null;
+      dueAt = null;
+      let expired = false;
+      for (const [key, at] of deadlines) {
+        if (at <= now()) { deadlines.delete(key); expired = true; }
+      }
+      arm();
+      if (expired) wake();
+    }, Math.max(0, deadline - now()));
+    timer?.unref?.();
+  }
+  return {
+    schedule(delayMs, key = "global") {
+      if (!Number.isFinite(delayMs) || delayMs < 0) return false;
+      const deadline = now() + delayMs;
+      deadlines.set(key, deadline);
+      if (timer === null || deadline < dueAt) {
+        if (timer !== null) clearTimeoutImpl(timer);
+        arm();
+      }
+      return true;
+    },
+    clear() {
+      if (timer !== null) clearTimeoutImpl(timer);
+      timer = null;
+      dueAt = null;
+      deadlines.clear();
+    },
+  };
+}
+
+module.exports = { createLeadScoringWorkScope, createInactivityWakeScheduler };

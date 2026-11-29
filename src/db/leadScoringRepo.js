@@ -62,7 +62,14 @@ async function findCandidates({
   maxMessages,
   activatedAt,
   limit = 5,
+  contactIds,
 }) {
+  if (contactIds !== undefined) {
+    if (!Array.isArray(contactIds) || contactIds.some(id => !Number.isSafeInteger(id) || id <= 0)) {
+      throw new TypeError("Lead scoring contactIds must be positive integer IDs");
+    }
+    if (!contactIds.length) return [];
+  }
   const result = await pool.query(
     `SELECT
        l.id AS lead_id,
@@ -124,6 +131,7 @@ async function findCandidates({
          )
      ) segment ON segment.customer_message_count > 0
      WHERE l.is_closed = false
+       ${contactIds === undefined ? "" : "AND l.contact_id = ANY($8::integer[])"}
        -- Primary WhatsApp/Messenger/Instagram remain unchanged. The second
        -- WhatsApp must have a newly created contact and genuine FIRST inbound
        -- ad referral after activation, even for background summary workers.
@@ -171,6 +179,7 @@ async function findCandidates({
       limit,
       process.env.WHATSAPP_SECONDARY_SENDER_KEY || "neutro_secondary",
       adsOnlyActivation(process.env),
+      ...(contactIds === undefined ? [] : [contactIds]),
     ]
   );
   return result.rows;
