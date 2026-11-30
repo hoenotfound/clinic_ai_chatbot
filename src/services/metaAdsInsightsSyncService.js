@@ -1,3 +1,4 @@
+const { optionalWorkersPausedUntil, optionalWorkersPauseDelay } = require("../utils/optionalWorkersPause");
 const { randomUUID } = require("node:crypto");
 const { withDatabaseActivitySource } = require("../utils/databaseActivityContext");
 const { createMaintenanceSchedule } = require("../utils/maintenanceWindow");
@@ -132,6 +133,7 @@ function createMetaAdsInsightsSyncService({
   setTimeoutFn = setTimeout,
   clearTimeoutFn = clearTimeout,
   logger = console,
+  env = process.env,
 } = {}) {
   let timer = null;
   let running = false;
@@ -143,7 +145,14 @@ function createMetaAdsInsightsSyncService({
     return Boolean(String(tokenGetter() || "").trim()) && accountIdsGetter().length > 0;
   }
 
+  function pauseResult() {
+    const pausedUntil = optionalWorkersPausedUntil(env, new Date(now()).getTime());
+    return pausedUntil ? { status: "paused", pausedUntil, accounts: [], rows: 0 } : null;
+  }
+
   async function syncAccount(accountId) {
+    const paused = pauseResult();
+    if (paused) return { ...paused, accountId };
     const leaseToken = leaseTokenFactory();
     const leaseMs = syncLeaseMs();
     const acquired = await insightsRepo.tryAcquireSyncLease(
@@ -323,6 +332,8 @@ function createMetaAdsInsightsSyncService({
   }
 
   async function runOnce() {
+    const paused = pauseResult();
+    if (paused) return paused;
     if (!configured()) return { status: "not_configured", accounts: [], rows: 0 };
     if (running) return { status: "already_running", accounts: [], rows: 0 };
 
@@ -356,7 +367,7 @@ function createMetaAdsInsightsSyncService({
           maintenanceInterval = syncIntervalMs();
           nextMaintenanceDelay = createMaintenanceSchedule(maintenanceInterval, clock, { label: "Meta Ads Insights sync" });
         }
-        schedule(nextMaintenanceDelay(clock));
+        schedule(optionalWorkersPauseDelay(pauseResult(), clock) ?? nextMaintenanceDelay(clock));
       }
     }, delayMs);
     timer?.unref?.();
@@ -373,7 +384,9 @@ function createMetaAdsInsightsSyncService({
     stopped = false;
     maintenanceInterval = syncIntervalMs();
     nextMaintenanceDelay = createMaintenanceSchedule(maintenanceInterval, new Date(now()).getTime(), { label: "Meta Ads Insights sync" });
-    schedule(0);
+    const paused = pauseResult();
+    schedule(optionalWorkersPauseDelay(paused, new Date(now()).getTime()) ?? 0);
+    if (paused) logger.log?.(`Meta Ads Insights sync paused until ${new Date(paused.pausedUntil).toISOString()}.`);
     logger.log?.("Meta Ads Insights sync worker started.");
     return { stop };
   }
