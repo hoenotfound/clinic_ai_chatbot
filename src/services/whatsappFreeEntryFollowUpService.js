@@ -1,3 +1,5 @@
+const { temporarySavingsUntil } = require("../utils/neonTemporarySavings");
+const { optionalWorkersPauseDelay } = require("../utils/optionalWorkersPause");
 const { alignedIdleRecoveryDelay } = require("../utils/maintenanceWindow");
 const { pool } = require("../db/db");
 const { sessionLateralSql } = require("../db/whatsappFreeEntrySessionSql");
@@ -437,6 +439,7 @@ async function finish(attemptId, status, values = {}) {
 }
 
 async function processCandidate(candidate, requested, template, now = new Date(), explicitSpec = null, templateCatalog = null) {
+  if (temporarySavingsUntil(process.env, new Date(now).getTime())) return "temporarily_paused";
   const active = await alignedSettings(requested);
   const slotHours = selectedSlot({...candidate, sevenDayVerified:active.sevenDayVerified}, active.slots, now);
   if (!slotHours) return "not_due";
@@ -835,7 +838,9 @@ function customerRequestedPause(candidate) {
   return /(?:我考虑一下|我再(?:联系|通知|告诉|回复)|(?:等|待)我(?:安排|确认|看看)|有机会再联系|先不用|暂时不需要|不需要了|不用了|不方便过去|太远了|先忙|I(?:'ll| will) (?:confirm|let you know|contact you|get back)|let me (?:think|consider)|can I confirm (?:tomorrow|later)|not interested|too far away|saya (?:akan )?(?:confirm|hubungi) (?:nanti|kemudian)|tak berminat|terlalu jauh)/iu.test(latest);
 }
 
-async function run({ now = new Date() } = {}) {
+async function run({ now = new Date(), env = process.env } = {}) {
+  const pausedUntil = temporarySavingsUntil(env, new Date(now).getTime());
+  if (pausedUntil) return { pausedUntil, candidates: 0, accepted: 0 };
   if (running) return { skipped: true };
   const configured = settings();
   if (!configured) return { disabled: true };
@@ -1121,7 +1126,9 @@ function freeEntryQuietDelay(nowMs = Date.now(), quiet = clinicConfig.automatedF
   return status.active && Number.isFinite(end) && end > nowMs ? end - nowMs : null;
 }
 
-async function runAndSchedule({ clock = Date.now, sweep = run, readSettings = settings, readHint = nextPotentialDueAt } = {}) {
+async function runAndSchedule({ clock = Date.now, sweep = run, readSettings = settings, readHint = nextPotentialDueAt, env = process.env } = {}) {
+  const pausedUntil = temporarySavingsUntil(env, clock());
+  if (pausedUntil) return optionalWorkersPauseDelay({ pausedUntil }, clock());
   const quietDelay = freeEntryQuietDelay(clock());
   if (quietDelay !== null) return quietDelay;
   const result = await sweep();
@@ -1199,6 +1206,8 @@ function start({
     // Immediate refresh plus the hourly idle safety backstop cover either ordering.
     events.subscribe("whatsapp_fep_billing_evidence", () => wake(0)),
   ];
+  const pausedUntil = temporarySavingsUntil();
+  if (pausedUntil) console.log(`WhatsApp post-24h promotions paused until ${new Date(pausedUntil).toISOString()}.`);
   timer.start();
   return stop;
 }

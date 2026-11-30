@@ -1,4 +1,5 @@
 "use strict";
+const { idleMediaRecoveryDelay, temporarySavingsUntil } = require("../utils/neonTemporarySavings");
 const { alignedIdleRecoveryDelay } = require("../utils/maintenanceWindow");
 
 
@@ -501,7 +502,7 @@ async function runOne({
   return true;
 }
 
-async function nextDelay(db=pool) {
+async function nextDelay(db=pool,{env=process.env,now=Date.now}={}) {
   const result = await db.query(
     `SELECT LEAST(
        (SELECT MIN(q.next_attempt_at)
@@ -518,7 +519,7 @@ async function nextDelay(db=pool) {
   );
   // LEAST in PostgreSQL ignores NULL arguments.
   const due = result.rows[0]?.due_at;
-  return due ? Math.max(250,new Date(due).getTime()-Date.now()) : alignedIdleRecoveryDelay(IDLE_MS, Date.now(), process.env, "Strict RM0 result image queue");
+  return due ? Math.max(250,new Date(due).getTime()-now()) : idleMediaRecoveryDelay(alignedIdleRecoveryDelay(IDLE_MS, now(), env, "Strict RM0 result image queue"),env,now());
 }
 
 function wake(delay=0) { return worker?.wake(delay) || false; }
@@ -534,6 +535,8 @@ function start() {
     errorRetryDelayMs:10000,
     label:"Strict RM0 result image queue",
   });
+  const until=temporarySavingsUntil();
+  if(until)console.log(`Idle result-media checks deferred until ${new Date(until).toISOString()}; enqueue and pending retries remain active.`);
   worker.start();
   return worker;
 }

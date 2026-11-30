@@ -1,4 +1,5 @@
 "use strict";
+const { temporarySavingsUntil } = require("../utils/neonTemporarySavings");
 const {deliveryOnlySql,deliveryOnlyEnabled}=require("../utils/whatsappSecondaryDeliveryOnly");
 const { runFollowUpRead } = require("../utils/namedFollowUpRead");
 // Never share primary Neutro marketing templates, opt-in or billing entries.
@@ -734,6 +735,8 @@ async function runOnce({
  send=sendSecondaryStaffText,fetchImpl=global.fetch,
  getConfig=()=>configRepo.getConfig(),
 }={}){
+ const pausedUntil=temporarySavingsUntil(env,new Date(now).getTime());
+ if(pausedUntil)return{pausedUntil,attempted:0,accepted:0};
  const cutoff=secondaryAutomationActivation(env);
  if(!enabled(env)||!cutoff)return{disabled:true,attempted:0,accepted:0};
  const maxAttempts=Math.max(1,Math.min(20,Number(limit)||10));
@@ -997,6 +1000,7 @@ function start({env=process.env,run=runOnce,readNextDue=nextPotentialDueAt,
  if(!enabled(env)||scheduler)return false;
  scheduler=createSecondaryDueScheduler({
    label:"Secondary WhatsApp marketing followup scheduler",
+   pauseUntil:temporarySavingsUntil,
    run,readNextDue,database,env,events,createTimer,now,
    // Avoid the expensive multi-slot candidate search when no slot is due.
    preflightDueHint:true,
@@ -1005,6 +1009,8 @@ function start({env=process.env,run=runOnce,readNextDue=nextPotentialDueAt,
      generalSql.CANDIDATES_SQL,generalSql.RECHECK_SQL,
    ].every(hasSecondaryClinicQuietHoursGuard),
  });
+ const pausedUntil=temporarySavingsUntil(env,(now||Date.now)());
+ if(pausedUntil)console.log(`Secondary WhatsApp post-24h promotions paused until ${new Date(pausedUntil).toISOString()}.`);
  return scheduler.start();
 }
 function stop(){scheduler?.stop();scheduler=null;}
