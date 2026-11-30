@@ -1,4 +1,5 @@
 "use strict";
+const { optionalWorkersPauseDelay } = require("./optionalWorkersPause");
 
 // SQL scheduling hints are read-only and NEVER authorize a send. The existing
 // sender-owned candidate query, one-shot claim and pre-send checks remain the
@@ -186,6 +187,7 @@ function createSecondaryDueScheduler({
   database, createTimer = createAdaptiveWorkerTimer,
   now = Date.now, logger = console, preflightDueHint = false,
   quietHoursPreflight = false,
+  pauseUntil = () => null,
 } = {}) {
   if (typeof run !== "function" || typeof readNextDue !== "function" ||
       typeof events?.subscribe !== "function") {
@@ -226,6 +228,8 @@ function createSecondaryDueScheduler({
       logger,
       now,
       run: async () => {
+        const pausedUntil = pauseUntil(env, now());
+        if (pausedUntil) return { pausedUntil };
         // All actual send selectors prohibit sends during clinic quiet hours.
         // Return a clock-only hint rather than waking Neon to discover that.
         // Next opening always performs a fresh database read, never a send.
@@ -276,6 +280,7 @@ function createSecondaryDueScheduler({
         return { outcome, hint };
       },
       delayForResult: result => {
+        if (result?.pausedUntil) return optionalWorkersPauseDelay(result, now());
         if (result?.disabled) return null;
         if (result?.quietHoursSkipped) {
           // If the clock crosses 07:00 between the in-memory hint and this

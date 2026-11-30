@@ -1,4 +1,5 @@
 "use strict";
+const { idleMediaRecoveryDelay, temporarySavingsUntil } = require("../utils/neonTemporarySavings");
 const {deliveryOnlySql,deliveryOnlyEnabled}=require("../utils/whatsappSecondaryDeliveryOnly");
 const { alignedIdleRecoveryDelay } = require("../utils/maintenanceWindow");
 
@@ -853,13 +854,13 @@ const RECOVERY_DEADLINE_SQL=`
    AND sender.meta_account_id=$3 AND sender.state='active'
    AND job.state IN ('pending','claimed')
 `;
-function nextMediaRecoveryDelay(state,nowMs=Date.now()){
+function nextMediaRecoveryDelay(state,nowMs=Date.now(),env=process.env){
  if(!Number.isFinite(nowMs) || typeof state?.has_claimed!=="boolean" ||
     typeof state?.has_pending!=="boolean")
    throw Error("Media recovery deadline unavailable; retry shortly");
  // Keep minute-level quarantine and billing reconciliation for claimed sends.
  if(state.has_claimed)return MEDIA_ACTIVE_CHECK_MS;
- if(!state.has_pending)return alignedIdleRecoveryDelay(MEDIA_IDLE_CHECK_MS,nowMs,process.env,"Secondary WhatsApp AI media recovery");
+ if(!state.has_pending)return idleMediaRecoveryDelay(alignedIdleRecoveryDelay(MEDIA_IDLE_CHECK_MS,nowMs,env,"Secondary WhatsApp AI media recovery"),env,nowMs);
  const nextAt=new Date(state.next_pending_at).getTime();
  if(state.next_pending_at==null || !Number.isFinite(nextAt))
    throw Error("Pending media retry deadline unavailable; retry shortly");
@@ -897,7 +898,7 @@ function nextMediaRecoveryDelay(state,nowMs=Date.now()){
 }
 async function readMediaRecoveryDelay({database=pool,env=process.env,nowMs=Date.now()}={}){
  if(!enabled(env))return MEDIA_IDLE_CHECK_MS;
- return nextMediaRecoveryDelay(await readMediaRecoveryState({database,env}),nowMs);
+ return nextMediaRecoveryDelay(await readMediaRecoveryState({database,env}),nowMs,env);
 }
 async function readMediaRecoveryState({database=pool,env=process.env}={}){
  const result=await database.query(RECOVERY_DEADLINE_SQL,[
@@ -924,7 +925,7 @@ function start({env=process.env,run=runOnce,database=pool,...clock}={}){
        throw Error("Media recovery queue state unavailable; retry shortly");
      const hasJobs=recoveryState.has_claimed||recoveryState.has_pending_jobs;
      if(hasJobs)await run({env,database,recoveryState});
-     if(historicalAuditPending){
+     if(historicalAuditPending && !temporarySavingsUntil(env,(clock.now||Date.now)())){
        try{
          await reconcileRecentTerminalMediaAudit({database,env});
          historicalAuditPending=false;
@@ -938,10 +939,12 @@ function start({env=process.env,run=runOnce,database=pool,...clock}={}){
      // the adaptive timer; the hourly orphan sweep remains as a backstop.
      return {nextDelayMs:hasJobs?await readMediaRecoveryDelay({
        env,database,nowMs:(clock.now||Date.now)(),
-     }):nextMediaRecoveryDelay(recoveryState,(clock.now||Date.now)())};
+     }):nextMediaRecoveryDelay(recoveryState,(clock.now||Date.now)(),env)};
    },
    delayForResult:result=>result.nextDelayMs,
  });
+ const until=temporarySavingsUntil(env,(clock.now||Date.now)());
+ if(until)console.log(`Idle secondary-media checks deferred until ${new Date(until).toISOString()}; enqueue and pending retries remain active.`);
  worker.start(0);
  return true;
 }
