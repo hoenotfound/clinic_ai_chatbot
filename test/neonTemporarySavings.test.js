@@ -11,6 +11,21 @@ const until = Date.parse('2026-12-01T00:00:00Z');
 const env = {NEON_TEMPORARY_SAVINGS_UNTIL: new Date(until).toISOString()};
 const hour = 3600000;
 const blocked = () => assert.fail('paused path must not query or send');
+test('independent idle interval keeps media savings without pausing promotions', async () => {
+  const resumedEnv = {NEON_MEDIA_IDLE_CHECK_MS: String(6 * hour)};
+  const now = until + hour;
+  assert.equal(temporarySavingsUntil(resumedEnv, now), null);
+  assert.equal(media.nextMediaRecoveryDelay({has_claimed:false,has_pending:false}, now, resumedEnv), 6*hour);
+  assert.equal(media.nextMediaRecoveryDelay({has_claimed:true,has_pending:false}, now, resumedEnv), 60000);
+  assert.equal(media.nextMediaRecoveryDelay({has_claimed:false,has_pending:true,next_pending_at:new Date(now+120000).toISOString()}, now, resumedEnv), 120000);
+  assert.equal(await results.nextDelay({query:async()=>({rows:[{due_at:null}]})},{env:resumedEnv,now:()=>now}),6*hour);
+  assert.equal(await results.nextDelay({query:async()=>({rows:[{due_at:new Date(now+1500)}]})},{env:resumedEnv,now:()=>now}),1500);
+  for (const value of ['', 'bad', '-1', 'Infinity']) {
+    assert.equal(idleMediaRecoveryDelay(hour,{NEON_MEDIA_IDLE_CHECK_MS:value},now),hour);
+  }
+  assert.equal(idleMediaRecoveryDelay(hour,{NEON_MEDIA_IDLE_CHECK_MS:'1'},now),hour);
+  assert.equal(idleMediaRecoveryDelay(hour,{NEON_MEDIA_IDLE_CHECK_MS:String(100*hour)},now),24*hour);
+});
 function fakeClock(time = until - hour) {
   let id = 0;
   const timers = new Map();
