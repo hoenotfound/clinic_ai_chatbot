@@ -31,11 +31,17 @@ function createLeadScoringBatchRun({ scope, run, wake, batchSize = 5 }) {
   return async () => {
     const contactIds = scope.take(batchSize);
     const result = await run({ contactIds });
+    if (result?.pausedUntil) {
+      // Keep a global catch-up pending, but do not spin while paused.
+      scope.requestFull();
+      return result;
+    }
     if (result?.hasMore === true) {
       if (contactIds === undefined) scope.requestFull();
       else contactIds.forEach(id => scope.noteContact(id));
     }
     if (scope.hasPending()) wake();
+    return result;
   };
 }
 

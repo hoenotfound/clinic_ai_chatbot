@@ -1,3 +1,4 @@
+const { optionalWorkersPausedUntil, optionalWorkersPauseDelay } = require("../utils/optionalWorkersPause");
 const clinicConfig = require("../config/clinicConfig");
 const configRepo = require("../db/configRepo");
 const leadScoringRepo = require("../db/leadScoringRepo");
@@ -250,11 +251,14 @@ function createLeadScoringRunner({
   restoreModelCooldowns = repository === leadScoringRepo && scoreConversation === scoreLeadConversation
     ? restoreLeadScoringModelCooldowns : null,
   clock = Date.now,
+  env = process.env,
 } = {}) {
   let sweepRunning = false;
   let modelCooldownRestored = false;
 
   return async function runLeadScoring({ contactIds } = {}) {
+    const pausedUntil = optionalWorkersPausedUntil(env, clock());
+    if (pausedUntil) return { pausedUntil, hasMore: false };
     if (sweepRunning) return;
 
     if (typeof ensureAnalysisActivation === "function") {
@@ -621,10 +625,12 @@ function startLeadScoring() {
       wake: () => leadScoringTimer?.wake(0),
       batchSize: LEAD_SCORING_BATCH_SIZE,
     }),
-    delayForResult: () => null,
+    delayForResult: result => optionalWorkersPauseDelay(result),
     errorRetryDelayMs: LEAD_SCORING_CHECK_INTERVAL_MS,
     label: "Lead scoring worker",
   });
+  const pausedUntil = optionalWorkersPausedUntil();
+  if (pausedUntil) console.log(`Lead scoring and conversation summaries paused until ${new Date(pausedUntil).toISOString()}.`);
   const stopWorker = leadScoringTimer.start();
   scheduleInactivityCheck();
   scheduleStaleRecoveryCheck();
