@@ -66,7 +66,7 @@ function isTemporaryBillingBlock(result) {
   return Boolean(result && TEMPORARY_BILLING_CODES.has(result.code || result.policyCode));
 }
 
-async function enqueue({ contactId, inboundMessageId, items, kind="result", sequenceOffset=0 }, db = pool) {
+async function enqueue({ contactId, inboundMessageId, items, kind="result", sequenceOffset=0, campaignImageDedup=false }, db = pool) {
   if (!zeroCost.enabled()) return false;
   if (!Number.isSafeInteger(contactId) || !Number.isSafeInteger(inboundMessageId) ||
       !["result","promotion"].includes(kind) ||
@@ -79,7 +79,15 @@ async function enqueue({ contactId, inboundMessageId, items, kind="result", sequ
   const client = await db.connect();
   try {
     await client.query("BEGIN");
+    if(campaignImageDedup===true)await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[`rm68-primary-media:${contactId}`]);
     for (let index = 0; index < items.length; index++) {
+      if(campaignImageDedup===true){
+        const existing=await client.query(`SELECT 1 FROM whatsapp_result_media_queue
+          WHERE contact_id=$1 AND image_url=$2 AND media_kind='promotion'
+          AND (status IN ('pending','processing','unknown') OR
+            (status='sent' AND updated_at>=NOW()-INTERVAL '7 days')) LIMIT 1`,[contactId,items[index].imageUrl]);
+        if(existing.rows?.length)continue;
+      }
       await client.query(
         `INSERT INTO whatsapp_result_media_queue
            (contact_id,inbound_message_id,sequence_no,media_kind,image_url,caption,next_attempt_at)
