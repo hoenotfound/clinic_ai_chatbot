@@ -552,6 +552,32 @@ function preserveVerifiedTwoTreatmentDraft({reply,quote,customerText,promotions,
 // If Gemini ignores an already verified price question, reply using active
 // configured package prices. Do not depend on optional images being sent: the
 // WhatsApp RM0 gate may suppress media while still allowing the text answer.
+// Display labels only: canonical service identifiers remain unchanged for
+// promotion lookup, quote validation, and media authorization.
+function localizedPriceServiceName(name,locale){
+  const lang=String(locale||"").toLowerCase();
+  const names={
+    "骨盆调理":["Pelvic treatment","rawatan pelvis"],
+    "脉冲波调理":["Pulse Wave treatment","rawatan Pulse Wave"],
+    "3D 小颜术":["3D Facial Contouring","rawatan kontur wajah 3D"],
+    "9D 逆龄抗衰":["9D Anti-Ageing Treatment","rawatan antipenuaan 9D"],
+    "3D + 9D 组合":["3D + 9D combination","gabungan 3D + 9D"],
+    "徒手体态调理":["manual posture treatment","rawatan postur manual"],
+    "产后调理":["postnatal care","penjagaan selepas bersalin"],
+  };
+  return names[name]?.[lang.startsWith("en")?0:lang.startsWith("ms")?1:-1] || name;
+}
+function localizedPricePackageTitle(title,locale){
+  const value=String(title||"");
+  if(!/^(?:en|ms)/i.test(locale))return value;
+  const ms=locale.startsWith("ms");
+  return value
+    .replace(/尊享护理配套/g,ms?"Pakej penjagaan premium":"Premium Care Package")
+    .replace(/女性护理配套/g,ms?"Pakej penjagaan wanita":"Women's Care Package")
+    .replace(/(\d+)小时(\d+)分钟/g,(_,h,m)=>ms?h+" jam "+m+" minit":h+"h "+m+"min")
+    .replace(/(\d+)小时/g,(_,h)=>ms?h+" jam":h+"h")
+    .replace(/(\d+)分钟/g,(_,m)=>ms?m+" minit":m+"min");
+}
 function ensureVerifiedPriceReply({
   customerText, reply, treatment, clarifiedPriceService = null,
   verifiedNumberedSelection = null, verifiedShadowPriceService = null,
@@ -726,6 +752,7 @@ function ensureVerifiedPriceReply({
   // The active configuration, not the AI draft, names Neutro's 3D/9D
   // promotional price as a First Trial. A one-off trial must not be labelled
   // as a recurring package or a subsequent-session rate.
+  const displayTreatment = localizedPriceServiceName(treatment,locale);
   const firstTrialQuote = prices.length === 1 && getActivePromotions(promotions).some(p =>
     p?.linkedService === treatment && p?.sendOnPriceQuery === true &&
     /\bfirst[\s-]*trial\b/iu.test(String(p.name || ""))
@@ -738,7 +765,7 @@ function ensureVerifiedPriceReply({
     const item = prices[0];
     const amount = item.price;
     const namedPackage = item.name !== "Main offer" ? ` ${item.name}` : "";
-    const offerName = `${treatment}${namedPackage}`;
+    const offerName = `${displayTreatment}${namedPackage}`;
     const asksForOneSession = /(?:for|per|is\s+for)\s*(?:one|1|a)\s*(?:time|session|treatment|visit)|(?:一|1)次(?:护理|護理|疗程|療程)?/iu
       .test(String(customerText || ""));
     // Never infer per-session billing from a confirmed amount. A configured
@@ -761,17 +788,17 @@ function ensureVerifiedPriceReply({
               : " 这个配套包含几次护理，需要由门店确认哦。";
     const voucherNote = item.afterVoucher
       ? locale.startsWith("ms")
-        ? ` Harga ${item.name === "Main offer" ? treatment : item.name} adalah selepas baucar.`
+        ? ` Harga ${item.name === "Main offer" ? displayTreatment : item.name} adalah selepas baucar.`
         : locale.startsWith("en")
-          ? ` The listed ${item.name === "Main offer" ? treatment : item.name} price is after applying the voucher.`
-          : ` ${item.name === "Main offer" ? treatment : item.name} 的上述价格为使用优惠券后的价格。`
+          ? ` The listed ${item.name === "Main offer" ? displayTreatment : item.name} price is after applying the voucher.`
+          : ` ${item.name === "Main offer" ? displayTreatment : item.name} 的上述价格为使用优惠券后的价格。`
       : "";
     const answer = firstTrialQuote
       ? (locale.startsWith("ms")
-        ? `Ya, harga promosi First Trial untuk ${treatment} ialah ${amount} 😊${unitNote}${voucherNote}`
+        ? `Ya, harga promosi First Trial untuk ${displayTreatment} ialah ${amount} 😊${unitNote}${voucherNote}`
         : locale.startsWith("en")
-          ? `Yes, the First Trial promotional price for ${treatment} is ${amount} 😊${unitNote}${voucherNote}`
-          : `是的，${treatment} 的 First Trial 体验优惠价是 ${amount} 😊${unitNote}${voucherNote}`)
+          ? `Yes, the First Trial promotional price for ${displayTreatment} is ${amount} 😊${unitNote}${voucherNote}`
+          : `是的，${displayTreatment} 的 First Trial 体验优惠价是 ${amount} 😊${unitNote}${voucherNote}`)
       : locale.startsWith("ms")
         ? `Ya, harga promosi semasa untuk ${offerName} ialah ${amount} 😊${unitNote}${voucherNote}`
         : locale.startsWith("en")
@@ -783,10 +810,10 @@ function ensureVerifiedPriceReply({
     return { reply: [answer, recovery].filter(Boolean).join("\n\n"), restored: true };
   }
   const entries = prices.map((item) =>
-    `• ${item.name === "Main offer" ? treatment : item.name}${item.title && item.name !== "Main offer" ? `（${item.title}）` : ""}：${item.price}`
+    `• ${item.name === "Main offer" ? displayTreatment : item.name}${item.title && item.name !== "Main offer" ? `（${localizedPricePackageTitle(item.title,locale)}）` : ""}：${item.price}`
   ).join("\n");
   const voucherPackages = prices.filter((price) => price.afterVoucher)
-    .map((price) => price.name === "Main offer" ? treatment : price.name);
+    .map((price) => price.name === "Main offer" ? displayTreatment : price.name);
   const voucherNames = voucherPackages.join(", ");
   const voucherNote = voucherPackages.length
     ? (locale.startsWith("ms")
@@ -810,15 +837,15 @@ function ensureVerifiedPriceReply({
   const quote = firstTrialQuote &&
     !(aiLed && pricingDecision.source === "model_led_customer_context" && prices[0].name !== "Main offer")
     ? (locale.startsWith("ms")
-      ? `Harga promosi First Trial untuk ${treatment}: ${prices[0].price} 😊`
+      ? `Harga promosi First Trial untuk ${displayTreatment}: ${prices[0].price} 😊`
       : locale.startsWith("en")
-        ? `The First Trial promotional price for ${treatment} is ${prices[0].price} 😊`
-        : `${treatment} 的 First Trial 体验优惠价是 ${prices[0].price} 😊`)
+        ? `The First Trial promotional price for ${displayTreatment} is ${prices[0].price} 😊`
+        : `${displayTreatment} 的 First Trial 体验优惠价是 ${prices[0].price} 😊`)
     : locale.startsWith("ms")
-      ? `Untuk ${treatment}, harga promosi terkini ialah:\n${entries}${voucherNote ? "\n\n" + voucherNote : ""} 😊`
+      ? `Untuk ${displayTreatment}, harga promosi terkini ialah:\n${entries}${voucherNote ? "\n\n" + voucherNote : ""} 😊`
       : locale.startsWith("en")
-        ? `The current ${treatment} package prices are:\n${entries}${voucherNote ? "\n\n" + voucherNote : ""} 😊`
-        : `${treatment}目前的配套价格是：\n${entries}${voucherNote ? "\n\n" + voucherNote : ""} 😊`;
+        ? `The current ${displayTreatment} package prices are:\n${entries}${voucherNote ? "\n\n" + voucherNote : ""} 😊`
+        : `${displayTreatment}目前的配套价格是：\n${entries}${voucherNote ? "\n\n" + voucherNote : ""} 😊`;
   // A clinical/suitability question may need staff input. Do not reproduce
   // potentially unsafe model claims about pain, pregnancy or eligibility;
   // quote verified prices independently without authorizing marketing media.
@@ -861,10 +888,10 @@ function ensureVerifiedPriceReply({
   const adScope = aiLed && pricingDecision.source === "meta_ad" &&
     safeServiceFromCustomer(customerText, services, serviceAliases)?.name !== treatment
     ? locale.startsWith("ms")
-      ? `Jika awak maksudkan rawatan ${treatment} dalam iklan kami, ini harga pakej yang ditawarkan 😊`
+      ? `Jika awak maksudkan rawatan ${displayTreatment} dalam iklan kami, ini harga pakej yang ditawarkan 😊`
       : locale.startsWith("en")
-        ? `If you're asking about ${treatment} in our advertisement, these are its current package prices 😊`
-        : `如果你问的是我们广告里的${treatment}，目前有这些配套可以参考哦 😊`
+        ? `If you're asking about ${displayTreatment} in our advertisement, these are its current package prices 😊`
+        : `如果你问的是我们广告里的${displayTreatment}，目前有这些配套可以参考哦 😊`
     : "";
   // For model-led pricing, answer the requested price first, then retain
   // safe non-commercial wording from the same Gemini draft. Configured
@@ -966,4 +993,4 @@ function guardUnfulfilledPriceQuote(reply,language="zh",{validateMediaPromise=fa
   return {...quote,mediaChanged:media.changed,afterMediaReply};
 }
 
-module.exports = { verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
+module.exports = { localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
