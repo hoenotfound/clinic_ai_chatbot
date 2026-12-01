@@ -189,6 +189,7 @@ async function enqueue({
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[
         `rm68-media:${owner.rows[0].sender_id}:${contactId}`]);
     }
+    let insertedCount=0;
     for(let i=0;i<items.length;i++){
       if(campaignImageDedup===true){
         const existing=await client.query(`SELECT 1 FROM whatsapp_sender_ai_media_jobs
@@ -198,7 +199,7 @@ async function enqueue({
           [owner.rows[0].sender_id,contactId,items[i].imageUrl]);
         if(existing.rows?.length)continue;
       }
-      await client.query(
+      const inserted=await client.query(
         `INSERT INTO whatsapp_sender_ai_media_jobs
           (sender_id,contact_id,inbound_message_id,sequence_no,
            media_kind,solicited_pricing,image_url,caption,expires_at)
@@ -221,8 +222,10 @@ async function enqueue({
           kind,solicitedPricing === true,items[i].imageUrl,items[i].caption,
           owner.rows[0].created_at]
       );
+      insertedCount+=Number(inserted.rowCount||0);
     }
     await client.query("COMMIT");
+    if(campaignImageDedup===true && insertedCount===0)return "duplicate";
     // Only signal after the durable commit. The worker runs as soon as newly
     // queued images exist, without needing to wake an empty Neon every minute.
     wake();
