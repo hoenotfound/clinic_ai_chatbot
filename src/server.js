@@ -2301,9 +2301,12 @@ async function processIncomingMessage(
     // No extra model call, background scan or change to staff/clinical ownership.
     let engagedPriceHistory = commercialHistory;
     let engagedPriceCandidate = null;
+    const engagedInformationReview = flagged && reviewRequired && reviewType==="information" &&
+      modelPricingIntent?.structured===true && modelPricingIntent.outcome==="review_required" &&
+      modelPricingIntent.reviewType==="information" && !languageReviewRequired && !clinicalAcknowledgement;
     const engagedPriceEligible = aiPricingEnabled && clinicConfig.businessType === "tcm_clinic" &&
       /^neutro\s+sense\b/iu.test(String(clinicConfig.businessName || clinicConfig.clinicName || "")) &&
-      !flagged && !bookingReady && !keywordReason && !urgentSafety && !marketingStopQuestion &&
+      (!flagged || engagedInformationReview) && !bookingReady && !keywordReason && !urgentSafety && !marketingStopQuestion &&
       !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text) && !hasClinicalMediaRisk(text) &&
       !fixedAdFirstReply && !numberedPricingSelection && !scopedPackagePrice &&
       !twoTreatmentQuote && !repeatVisitPriceReply && modelPricingStage !== "subsequent_session" &&
@@ -2326,6 +2329,27 @@ async function processIncomingMessage(
           console.warn("[Pricing] bounded context unavailable",error?.code||"unknown");
         }
       }
+    }
+    // A structured informational review of an isolated, independently
+    // verified commercial question is not clinical clearance or staff
+    // takeover. Verify durable review evidence before recovering THIS turn.
+    // Existing clinical items remain pending and continue to veto media.
+    if (engagedPriceCandidate && engagedInformationReview) {
+      const evidence=await readRoutineReviewEvidence();
+      const proof=resolveApprovedPricingAssessment({mode:"enabled",aiDecision:engagedPriceCandidate,
+        customerText:text,conversationHistory:engagedPriceHistory,services:clinicConfig.services,
+        serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,resultMedia:clinicConfig.resultMedia});
+      if (typeof evidence?.pendingClinicalReview==="boolean" && proof.decision &&
+          !hasConflictingStaffPrice({treatment:proof.decision.treatment,conversationHistory:engagedPriceHistory,
+            services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions})) {
+        engagedPriceCandidate=Object.freeze({...proof.decision,
+          clinicalHistory:proof.decision.clinicalHistory===true || evidence.pendingClinicalReview});
+        flagged=false;reviewRequired=false;reviewType=null;
+        bookingReady=false;serviceQuery=false;serviceQuerySource=null;clinicalAcknowledgement=null;
+        priceQuery=true;packageQuery=false;
+        details={...details,treatment:engagedPriceCandidate.treatment};
+        replyOverrideAudit.note("verifiedEngagedInformationReviewRecovery");
+      } else engagedPriceCandidate=null;
     }
     const pricingDecision = ["shadow", "enabled"].includes(aiPricingMode) && !flagged
       ? (numberedPricingSelection ? numberedPricingDecision : scopedPackagePrice || resolveAiPricingDecision({
@@ -2350,18 +2374,22 @@ async function processIncomingMessage(
     // One approved result is shared by the outbound guard, verified text and
     // optional promo-media selector. Shadow observations never authorize sales;
     // only narrowly verified Shadow exceptions or explicit menu continuations do.
-    const protectedLegacyPrice = pricingDecision?.source === "customer_engaged_single_offer" || Boolean(shadowPriceException &&
+    const protectedLegacyPrice = Boolean(shadowPriceException &&
       ["customer_returning_treatment_price","confirmed_prior_quote",
         "customer_staff_result_price","customer_concern_both"].includes(shadowPriceException.source));
     const legacyPricingCandidate = aiPricingEnabled
-      ? (pricingDecision?.source === "customer_engaged_single_offer" ? pricingDecision : protectedLegacyPrice ? shadowPriceException : pricingDecision || shadowPriceException)
+      ? (protectedLegacyPrice ? shadowPriceException :
+        engagedPriceCandidate && (engagedInformationReview || engagedPriceCandidate.clinicalHistory===true ||
+          !pricingDecision || pricingDecision.source==="customer_engaged_single_offer") ? engagedPriceCandidate :
+        pricingDecision || shadowPriceException)
       : pricingDecision;
+    const protectedEngagedPrice = legacyPricingCandidate?.source==="customer_engaged_single_offer";
     const legacyPricingApproval = resolveApprovedPricingAssessment({
       mode: aiPricingMode, aiDecision: legacyPricingCandidate,
       shadowException: shadowPriceException,
       scopedPackageDecision: scopedPackagePrice,
       numberedMenuDecision: numberedPricingDecision,
-      customerText: text, conversationHistory: pricingDecision?.source === "customer_engaged_single_offer" ? engagedPriceHistory : commercialHistory,
+      customerText: text, conversationHistory: protectedEngagedPrice ? engagedPriceHistory : commercialHistory,
       services: clinicConfig.services, serviceAliases: clinicConfig.serviceAliases,
       resultMedia: clinicConfig.resultMedia,
       flagged, bookingReady, keywordReason, marketingStopQuestion,
@@ -2414,7 +2442,7 @@ async function processIncomingMessage(
         const apply = shouldApplyModelLedPricing({
           mode:aiPricingMode,legacyCandidate:legacyPricingCandidate,
           legacyApproval:legacyPricingApproval,semanticApproval,
-          hasSpecialDecision:protectedLegacyPrice,
+          hasSpecialDecision:protectedLegacyPrice || protectedEngagedPrice,
         });
         console.info("[Semantic pricing] "+JSON.stringify({
           contact:contact.id,inbound:savedInbound.id,mode:aiPricingMode,
@@ -2431,7 +2459,7 @@ async function processIncomingMessage(
         rejectedModelPricing = !staleModelPricing && shouldBlockRejectedModelPricing({
           mode:aiPricingMode,modelIntent:modelPricingIntent,semanticCandidate,
           semanticApproval,legacyApproval:legacyPricingApproval,
-          hasSpecialDecision:protectedLegacyPrice,customerText:text,
+          hasSpecialDecision:protectedLegacyPrice || protectedEngagedPrice,customerText:text,
           promotions:clinicConfig.promotions,
         });
       } catch (error) {
@@ -2471,7 +2499,7 @@ async function processIncomingMessage(
       !isActiveSafetyConcern(text) && !fixedAdFirstReply && !twoTreatmentQuote &&
       !isExplicitStaffRequest(text) && modelPricingStage !== "subsequent_session" &&
       Boolean(conflictTreatment) && hasConflictingStaffPrice({
-        treatment:conflictTreatment,conversationHistory: commercialHistory,
+        treatment:conflictTreatment,conversationHistory: protectedEngagedPrice ? engagedPriceHistory : commercialHistory,
         services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
         promotions:clinicConfig.promotions,
       });
@@ -3573,9 +3601,12 @@ async function processIncomingMessage(
     if (approvedPricingDecision?.source === "customer_engaged_single_offer" &&
         !flagged && !bookingReady && !urgentSafety && !keywordReason && !marketingStopQuestion &&
         !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text) && !hasClinicalMediaRisk(text) &&
-        !staffPriceConflict && !rm68CampaignContinuationTextOnly && !fixedAdFirstReply) {
+        !staffPriceConflict && !rejectedModelPricing && !unresolvedAssessmentPrice &&
+        !rm68CampaignContinuationTextOnly && !fixedAdFirstReply && !repeatVisitPriceReply &&
+        !pelvicPackageComparison && !twoTreatmentQuote && !comboOfferDecision && !recoveryOther) {
       const clinicalHistory=approvedPricingDecision.clinicalHistory===true;
-      if (clinicalHistory || !containsApprovedPriceAmount(reply,approvedPricingDecision)) {
+      const completeQuote=approvedPricingDecision.prices.every(p=>containsApprovedPriceAmount(reply,{prices:[p]}));
+      if (clinicalHistory || reviewContinuationTextOnly || !completeQuote) {
         const checked=ensureVerifiedPriceReply({customerText:text,reply:" "+approvedPricingDecision.treatment,
           treatment:approvedPricingDecision.treatment,pricingDecision:approvedPricingDecision,
           priceRequested:true,priceOnlyResponse:true,services:clinicConfig.services,
@@ -3590,6 +3621,14 @@ async function processIncomingMessage(
           reviewContinuationTextOnly=true;
         }
         replyOverrideAudit.change("verifiedEngagedPriceContinuity",before,reply);
+      }
+      // Restore only the commercial action for the verified price answer.
+      // The live ownership, pending-review, text acceptance, duplicate and
+      // provider gates still run. Do not restore optional result pictures.
+      if (!clinicalHistory && approvedPricingDecision.prices.every(p=>containsApprovedPriceAmount(reply,{prices:[p]})) &&
+          !clearReplyLanguageMismatch(reply,mediaLanguage)) {
+        reviewContinuationTextOnly=false;
+        priceQuery=true;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
       }
     }
     // Final append-only recovery: a later verified price formatter may have
@@ -4121,6 +4160,10 @@ async function processIncomingMessage(
       return { wasFirstMessage, keywordReason };
     }
 
+    if (approvedPricingDecision?.source==="customer_engaged_single_offer") {
+      await auditResultMediaEarlyExit("verified_engaged_price_no_result_media");
+      return { wasFirstMessage, keywordReason };
+    }
     // Result examples are optional social proof. Independently evaluate them
     // even after two promotion images; a separate pacing policy limits volume.
     // Keep errors isolated from the core AI reply path and never expose the
