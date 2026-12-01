@@ -702,7 +702,7 @@ function staleCommercialIntent({customerText,conversationHistory=[],services=[],
 // A standalone explicit price question can refer to the latest delivered
 // single-treatment explanation. A bounded scan allows same-topic messages,
 // but never treats automated copy, images or undelivered text as an anchor.
-function directDeliveredPriceReference({customerText,conversationHistory=[],services=[],serviceAliases=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}) {
+function directDeliveredPriceReference({customerText,conversationHistory=[],services=[],serviceAliases=[],resultMedia=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}) {
   const current=String(customerText||"").trim();
   if (!isStandalonePriceQuestion(current) || !hasCurrentPriceAmountRequest(current) ||
       hasClinicalMediaRisk(current) || SPECIFIC_ADMIN_FEE.test(current) ||
@@ -745,8 +745,16 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
         mentioned.length===1 && mentioned[0]==="1对1体态评估" &&
         /(?:安排|先|邀请|邀請|预约|預約|体验|體驗|\b(?:arrange|book|try|assessment|penilaian|tempah)\b)/iu.test(value);
       if(!intro && (mentioned.some(n=>n!==treatment)||hasCommercialReplyContent(value))) return null;
-      // An unlabelled image cannot establish which treatment it depicts.
-      if(t.verifiedOutboundImageUrl && !mentioned.includes(treatment)) return null;
+      // A caption can omit a service name. Bridge it ONLY using the exact
+      // stored delivered image URL, uniquely owned by that enabled service.
+      // The photo still cannot establish a treatment without customer/intro proof.
+      if(t.verifiedOutboundImageUrl && !mentioned.includes(treatment)){
+        const owners=[...new Set((Array.isArray(resultMedia)?resultMedia:[])
+          .filter(group=>group?.enabled===true && Array.isArray(group.items) &&
+            group.items.some(item=>item?.imageUrl===t.verifiedOutboundImageUrl))
+          .map(group=>group.service).filter(Boolean))];
+        if(owners.length!==1 || owners[0]!==treatment)return null;
+      }
     }
     // Require real customer participation before the explanation. Skip only
     // neutral acknowledgements, and never cross staff, a reset or a competing
@@ -778,7 +786,7 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
 
 function resolveModelLedPricingDecision({
   modelIntent, customerText, conversationHistory = [], services = [],
-  serviceAliases = [], promotions = [], allowOfferEnquiries = false,
+  serviceAliases = [], promotions = [], resultMedia = [], allowOfferEnquiries = false,
   complimentaryAssessmentExperienceEnabled = false, now = Date.now(),
 } = {}) {
   const original = String(customerText || "").trim();
@@ -790,7 +798,7 @@ function resolveModelLedPricingDecision({
   // apply; an invalid or contradictory model label is not replaced.
   let intent = modelIntent;
   const directReference=directDeliveredPriceReference({
-    customerText:original,conversationHistory,services,serviceAliases,complimentaryAssessmentExperienceEnabled,now,
+    customerText:original,conversationHistory,services,serviceAliases,resultMedia,complimentaryAssessmentExperienceEnabled,now,
   });
   // Recover missing commercial metadata only from an explicit customer
   // request and this independently verified delivered explanation. A bare
