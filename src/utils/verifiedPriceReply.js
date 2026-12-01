@@ -153,9 +153,9 @@ function requestedPricePackages(packages, customerText, conversationHistory = []
 }
 
 function verifiedPricesForService(treatment, promotions, customerText = "", conversationHistory = [], {
-  clarifiedPriceService = null, allowTextOnlyOffers = false,
+  clarifiedPriceService = null, allowTextOnlyOffers = false, now = Date.now(),
 } = {}) {
-  const related = getActivePromotions(promotions).filter((promotion) =>
+  const related = getActivePromotions(promotions,new Date(now)).filter((promotion) =>
     String(promotion.linkedService || "").trim() === treatment
   );
   const automatic = related.filter((promotion) => promotion.sendOnPriceQuery === true);
@@ -230,7 +230,7 @@ function verifiedPricesForService(treatment, promotions, customerText = "", conv
       if (!hasPriceEvidence) continue;
       const otherPrices = verifiedPricesForService(
         treatment, [other], customerText, conversationHistory,
-        { clarifiedPriceService, allowTextOnlyOffers: true }
+        { clarifiedPriceService, allowTextOnlyOffers: true, now }
       );
       if (!otherPrices?.length ||
           otherPrices.some(item => !approved.has(item.price))) return null;
@@ -586,7 +586,7 @@ function ensureVerifiedPriceReply({
   services = [], serviceAliases = [], promotions = [],
   resultMedia = [], conversationHistory = [], language = "zh",
   allowContinuedPriceContext = false, preserveNaturalReply = false,
-  verifiedTwoTreatmentQuote = null, aiFirstReplyAuthority = false,
+  verifiedTwoTreatmentQuote = null, aiFirstReplyAuthority = false, now = Date.now(),
 } = {}) {
   const original = String(reply || "").trim();
   // The clinic explicitly offers the introductory assessment + experience
@@ -712,18 +712,19 @@ function ensureVerifiedPriceReply({
   const prices = aiLed
     ? pricingDecision.prices
     : verifiedPricesForService(treatment, promotions, customerText, conversationHistory, {
-        clarifiedPriceService,
+        clarifiedPriceService, now,
       });
   const locale = String(language || "").toLowerCase();
+  const displayTreatment = localizedPriceServiceName(treatment,locale);
   if (!Array.isArray(prices) || prices.length === 0) {
     // Text-only service prices remain valid when the clinic has not configured
     // a promotion. This fallback can never authorize a promotional graphic.
     if (aiLed && pricingDecision.servicePrice) {
       const locale = String(language || "").toLowerCase();
       const text = locale.startsWith("ms")
-        ? `Harga untuk ${treatment}: ${pricingDecision.servicePrice} 😊`
+        ? `Harga untuk ${displayTreatment}: ${pricingDecision.servicePrice} 😊`
         : locale.startsWith("en")
-          ? `The price for ${treatment} is ${pricingDecision.servicePrice} 😊`
+          ? `The price for ${displayTreatment} is ${pricingDecision.servicePrice} 😊`
           : `${treatment} 的价格是 ${pricingDecision.servicePrice} 😊`;
       const recovery = recoveryPeriodGuidance(customerText, language);
       // A simple exact configured service-price answer can retain model wording.
@@ -732,7 +733,7 @@ function ensureVerifiedPriceReply({
         !SESSION_OR_DURATION_QUESTION.test(String(customerText || ""))
         ? preserveVerifiedModelQuote({reply:original,treatment,prices:[{name:"Main offer",price:pricingDecision.servicePrice}],firstTrialQuote:false})
         : null;
-      if(preserved) return {reply:preserved,restored:false,verifiedQuote:true};
+      if(preserved) return {reply:preserved.replaceAll(treatment,displayTreatment),restored:false,verifiedQuote:true};
       const otherAnswer=preserveNaturalReply && !hasClinicalMediaRisk(customerText) &&
         (hasSeparateNonPriceEnquiry(customerText)||SESSION_OR_DURATION_QUESTION.test(String(customerText||"")))
         ? safeNonPriceExplanation(customerText,original,language,services.find(s=>s.name===treatment),[],aiFirstReplyAuthority) : "";
@@ -752,8 +753,7 @@ function ensureVerifiedPriceReply({
   // The active configuration, not the AI draft, names Neutro's 3D/9D
   // promotional price as a First Trial. A one-off trial must not be labelled
   // as a recurring package or a subsequent-session rate.
-  const displayTreatment = localizedPriceServiceName(treatment,locale);
-  const firstTrialQuote = prices.length === 1 && getActivePromotions(promotions).some(p =>
+  const firstTrialQuote = prices.length === 1 && getActivePromotions(promotions,new Date(now)).some(p =>
     p?.linkedService === treatment && p?.sendOnPriceQuery === true &&
     /\bfirst[\s-]*trial\b/iu.test(String(p.name || ""))
   );
@@ -833,7 +833,7 @@ function ensureVerifiedPriceReply({
       (preserveNaturalReply && pricingDecision.source === "customer_current_offer"))
     ? preserveVerifiedModelQuote({reply:original,treatment,prices,firstTrialQuote})
     : null;
-  if (preservedModelQuote) return {reply:preservedModelQuote,restored:false,...(preserveNaturalReply?{verifiedQuote:true}:{})};
+  if (preservedModelQuote) return {reply:preservedModelQuote.replaceAll(treatment,displayTreatment),restored:false,...(preserveNaturalReply?{verifiedQuote:true}:{})};
   const quote = firstTrialQuote &&
     !(aiLed && pricingDecision.source === "model_led_customer_context" && prices[0].name !== "Main offer")
     ? (locale.startsWith("ms")
