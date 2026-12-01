@@ -958,3 +958,76 @@ test("Dec 1: an independently selected single offer survives a longer discussion
  assert.equal(resolveEngagedSingleServicePrice({...a,promotions:[]}),null);
  assert.equal(resolveEngagedSingleServicePrice({...a,conversationHistory:a.conversationHistory.map((t,i)=>i===0?{...t,pricingCreatedAtMs:now-4*3600000}:t)}),null);
 });
+
+
+test("Recovered treatment continuity supports multiple active packages and ordinary prompted concern answers",()=>{
+ const {resolveEngagedSingleServicePrice}=require("../src/utils/aiPricingIntentDecision");
+ const customerText="那样请问价格方面呢？";
+ const messages=[
+  ["user","我想了解骨盆调理"],
+  ["assistant","骨盆调理是我们的护理之一。你目前主要困扰是什么呢？"],
+  ["user","坐办公室太久觉得腰髋很紧"],
+  ["assistant","我们可以先了解你的身体情况。你哪一天方便呢？"],
+  ["user","星期六下午"],
+  ["assistant","好的，我们可以再确认时间。"],
+  ["user",customerText],
+ ];
+ const history=entries=>entries.map(([role,content],i)=>({...turn(role,content,(entries.length-1-i)*1000),...(role==="assistant"?{pricingDeliveredBotMessage:true}:{})}));
+ const opts={now,services,serviceAliases,promotions,customerText};
+ const run=entries=>resolveEngagedSingleServicePrice({...opts,conversationHistory:history(entries)});
+ const d=run(messages);
+ assert.equal(d?.treatment,"骨盆调理");
+ assert.deepEqual(d?.prices.map(p=>p.price),["RM388","RM268"]);
+ const withBridge=bridge=>[...messages.slice(0,-1),bridge,messages.at(-1)];
+ for(const bridge of [["user","我想了解Package B"],["user","第二次疗程多少钱"],["user","不要做了"],["user","还有其他疗程吗？"],["assistant","另一个是9D 逆龄抗衰"]]){
+  assert.equal(run(withBridge(bridge)),null,bridge[1]);
+ }
+ const missing=history(messages);
+ delete missing[1].pricingDeliveredBotMessage;
+ assert.equal(resolveEngagedSingleServicePrice({...opts,conversationHistory:missing}),null);
+});
+
+test("Actual server information-review recovery keeps clinical and handoff protections",async()=>{
+ const fs=require("node:fs"),vm=require("node:vm");
+ const {resolveEngagedSingleServicePrice,isolatedVerifiedAmountQuestion,hasConflictingStaffPrice}=require("../src/utils/aiPricingIntentDecision");
+ const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=source.indexOf("    let engagedPriceHistory = commercialHistory;");
+ const end=source.indexOf('    const pricingDecision = ["shadow", "enabled"]',start);
+ assert.ok(start>0&&end>start);
+ const fragment=source.slice(start,end)+"\nreturn {flagged,reviewRequired,reviewType,priceQuery,engagedPriceCandidate};";
+ const customerText="请问价格是多少？";
+ const name="3D 小颜术";
+ const history=[
+   {...turn("user",name,4000)},
+   {...turn("assistant",name+" 是我们的护理。主要想了解哪方面呢？",3000),pricingDeliveredBotMessage:true},
+   {...turn("user","想了解这个",2000)},
+   {...turn("assistant","你平日还是周末比较方便呢？",1000),pricingDeliveredBotMessage:true},
+   {...turn("user",customerText,0)}
+ ];
+ async function run({category="information",evidence={pendingClinicalReview:false},urgentSafety=false,keywordReason=null,reviewRequired=true,languageReviewRequired=false,clinicalAcknowledgement=null}={}){
+  const ctx={commercialHistory:history,returningPricingHistory:null,aiPricingEnabled:true,
+   clinicConfig:{businessType:"tcm_clinic",businessName:"Neutro Sense",services,serviceAliases,promotions,resultMedia:[]},
+   text:customerText,flagged:true,reviewRequired,reviewType:category,bookingReady:false,keywordReason,urgentSafety,
+   marketingStopQuestion:false,modelPricingIntent:{structured:true,outcome:"review_required",reviewType:category,promotionOption:null},
+   modelPricingStage:null,languageReviewRequired,clinicalAcknowledgement,fixedAdFirstReply:null,numberedPricingSelection:null,
+   scopedPackagePrice:null,twoTreatmentQuote:null,repeatVisitPriceReply:null,priceQuery:false,packageQuery:false,details:null,
+   serviceQuery:false,serviceQuerySource:null,isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,hasClinicalMediaRisk:()=>false,
+   readRoutineReviewEvidence:async()=>evidence,resolveEngagedSingleServicePrice,isolatedVerifiedAmountQuestion,
+   hasConflictingStaffPrice,resolveApprovedPricingAssessment,replyOverrideAudit:{note(){}}};
+  return vm.runInNewContext("(async()=>{"+fragment+"})()",ctx);
+ }
+ const recovered=await run();
+ assert.equal(recovered.flagged,false);
+ assert.equal(recovered.reviewRequired,false);
+ assert.equal(recovered.priceQuery,true);
+ assert.equal(recovered.engagedPriceCandidate.prices[0].price,"RM388");
+ const pending=await run({evidence:{pendingClinicalReview:true}});
+ assert.equal(pending.flagged,false);
+ assert.equal(pending.engagedPriceCandidate.clinicalHistory,true);
+ for(const options of [{category:"clinical"},{urgentSafety:true},{keywordReason:"handoff"},{reviewRequired:false},
+   {evidence:null},{languageReviewRequired:true},{clinicalAcknowledgement:"Clinical assessment pending"}]){
+  const blocked=await run(options);
+  assert.equal(blocked.flagged,true,JSON.stringify(options));
+  assert.equal(blocked.engagedPriceCandidate,null,JSON.stringify(options));
+ }
+});
