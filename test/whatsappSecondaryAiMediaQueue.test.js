@@ -788,7 +788,7 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
     hasUnconfirmedMediaDelivery:async()=>unconfirmed};
   const context={reply,text,channel:"whatsapp",mediaLanguage:language,clinicConfig,commercialHistory,
    contact:{id:21},savedInbound:{id:41},wasFirstMessage:false,keywordReason:null,marketingStopQuestion:optOut,
-   fixedAdFirstReply:null,rm68CampaignContinuationTextOnly:false,reviewContinuationTextOnly:textOnly,
+   fixedAdFirstReply:null,rm68CampaignContinuationTextOnly:false,rm68RecoveredOpening:null,urgentSafety:false,reviewContinuationTextOnly:textOnly,
    repeatVisitPriceReply:null,pelvicPackageComparison:null,twoTreatmentQuote:null,comboOfferDecision:null,
    approvedPricingDecision:decision,pricingAuthorityRequired:true,verifiedPriceService:decision?services[0]:null,
    priceQuery:true,packageQuery:false,metaAdContext:null,details:null,numberedPricingSelection:null,shadowPriceException:null,scopedPackagePrice:null,
