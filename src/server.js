@@ -3728,8 +3728,8 @@ async function processIncomingMessage(
           const imageId = Number(graphic.split("/").pop());
           const metadata = await promoImagesRepo.getPublicImageMetadata(imageId);
           if (metadata) {
-            const duplicate = rm68RecoveredOpening && (await messagesRepo.wasMediaRecentlySent(contact.id,graphic,168) ||
-              await messagesRepo.hasUnconfirmedMediaDelivery(contact.id,graphic));
+            const duplicate = await messagesRepo.wasMediaRecentlySent(contact.id,graphic,168) ||
+              await messagesRepo.hasUnconfirmedMediaDelivery(contact.id,graphic);
             const senderQueue = secondaryAiConversation
               ? secondaryAiMediaQueue
               : whatsappZeroCostGuard.enabled() ? whatsappResultMediaQueue : null;
@@ -3740,6 +3740,7 @@ async function processIncomingMessage(
                 contactId: contact.id,
                 inboundMessageId: savedInbound.id,
                 kind: "promotion",
+                campaignImageDedup: true,
                 items: [{
                   imageUrl: graphic,
                   caption: "",
