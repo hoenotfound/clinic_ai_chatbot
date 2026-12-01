@@ -2309,7 +2309,10 @@ async function processIncomingMessage(
       (!flagged || engagedInformationReview) && !bookingReady && !keywordReason && !urgentSafety && !marketingStopQuestion &&
       !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text) && !hasClinicalMediaRisk(text) &&
       !fixedAdFirstReply && !numberedPricingSelection && !scopedPackagePrice &&
-      !twoTreatmentQuote && !repeatVisitPriceReply && modelPricingStage !== "subsequent_session" &&
+      // repeatVisitPriceReply is resolved later; only the current isolated
+      // amount request and explicit model stage are evaluated here. The
+      // final price/media boundary still excludes repeat-visit pricing.
+      !twoTreatmentQuote && modelPricingStage !== "subsequent_session" &&
       modelPricingIntent?.promotionOption == null && isolatedVerifiedAmountQuestion(text);
     if (engagedPriceEligible) {
       const recover = history => resolveEngagedSingleServicePrice({
