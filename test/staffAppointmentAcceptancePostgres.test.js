@@ -59,6 +59,59 @@ test("Postgres accepts only the latest recent verified staff offer, preserves co
     // An intervening unrelated assistant answer also blocks stale inference.
     await client.query("INSERT INTO messages (id, contact_id, role, content) VALUES (1479, 372, 'assistant', 'You are welcome'), (1480, 372, 'user', 'Ok')");
     assert.equal(await service(372, 1480, "Ok"), null);
+
+    // The actual strict Neutro query must recover the two-message alternative
+    // only when all three messages belong to the same currently bound sender.
+    await client.query(`
+      ALTER TABLE contacts ADD COLUMN whatsapp_sender_id INT;
+      ALTER TABLE messages ADD COLUMN whatsapp_customer_mutation TEXT,
+        ADD COLUMN is_forwarded BOOLEAN DEFAULT FALSE,
+        ADD COLUMN media_mime_type TEXT, ADD COLUMN media_url TEXT;
+      CREATE TABLE whatsapp_sender_message_context(message_id INT PRIMARY KEY,conversation_id INT);
+      CREATE TABLE whatsapp_sender_conversations(id INT PRIMARY KEY,contact_id INT,sender_id INT,state TEXT);
+      CREATE TABLE whatsapp_sender_coexistence_history_messages(sender_id INT,message_id INT);
+    `);
+    const strictAlerts=[];
+    const strictService=createStaffAppointmentAcceptanceService({
+      database:{connect:async()=>({query:client.query.bind(client),release(){}})},
+      lockContactAlertQueue:async()=>{},
+      sendBookingReadyAlert:async input=>{strictAlerts.push(input);return {status:"queued"};},
+      wakeAlertQueue(){},sendWebPush(){},publish(){},
+      config:{businessType:"tcm_clinic",businessName:"Neutro Sense TCM Centre",
+        hours:{weekly:{sunday:{open:"10:00",close:"18:00"}}}},
+      now:()=>new Date("2026-11-29T07:32:00Z"),
+    });
+    for(const [i,kind] of ["same","other_sender","imported","same_rejected_time"].entries()){
+      const contactId=373+i, leadId=117+i, first=1500+i*10, conv=100+i*2;
+      await client.query("INSERT INTO contacts(id,mode,whatsapp_sender_id) VALUES($1,'ai',9)",[contactId]);
+      await client.query("INSERT INTO leads(id,contact_id,appointment_status,appointment_at,stage_id) VALUES($1,$2,'set','2026-11-29T03:32:00Z',3)",[leadId,contactId]);
+      await client.query("INSERT INTO whatsapp_sender_conversations VALUES($1,$2,9,'bound'),($3,$2,10,'bound')",[conv,contactId,conv+1]);
+      await client.query(`INSERT INTO messages(id,contact_id,role,content,sent_by_username,whatsapp_message_id,delivery_status,created_at) VALUES
+        ($1,$4,'assistant','Dear can u make it Dec 20 at 12pm?','WhatsApp Business App','wamid.offer','delivered','2026-11-29T07:25:00Z'),
+        ($2,$4,'assistant',$5,'WhatsApp Business App','wamid.rejection','delivered','2026-11-29T07:25:01Z'),
+        ($3,$4,'user','Can',NULL,'wamid.acceptance',NULL,'2026-11-29T07:32:00Z')`,
+        [first,first+1,first+2,contactId,kind==="same_rejected_time"?"12pm not available ya":"130pm not available ya"]);
+      await client.query("INSERT INTO whatsapp_sender_message_context VALUES($1,$4),($2,$5),($3,$5)",
+        [first,first+1,first+2,kind==="other_sender"?conv+1:conv,conv]);
+      if(kind==="imported")await client.query("INSERT INTO whatsapp_sender_coexistence_history_messages VALUES(9,$1)",[first]);
+      const outcome=await strictService(contactId,first+2,"Can");
+      const activities=(await client.query("SELECT metadata FROM lead_activities WHERE lead_id=$1",[leadId])).rows;
+      if(kind==="same"){
+        assert.equal(outcome?.leadId,leadId);
+        assert.equal(activities.length,1);
+        assert.equal(activities[0].metadata.staffMessageId,first);
+        assert.equal(strictAlerts.length,1);
+        assert.equal(await strictService(contactId,first+2,"Can"),null);
+      }else{
+        assert.equal(outcome,null,kind);
+        assert.equal(activities.length,0,kind);
+      }
+      const current=(await client.query("SELECT appointment_status,appointment_at FROM leads WHERE id=$1",[leadId])).rows[0];
+      assert.equal(current.appointment_status,"set");
+      assert.equal(current.appointment_at.toISOString(),"2026-11-29T03:32:00.000Z");
+    }
+    assert.equal(strictAlerts.length,1);
+
   } finally {
     try {
       if (created) {
