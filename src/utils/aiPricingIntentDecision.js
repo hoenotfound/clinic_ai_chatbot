@@ -307,7 +307,7 @@ function verifiedMetaAdPriceAnchor({
       AD_NEGATED_TOPIC.test(current) || SPECIFIC_ADMIN_FEE.test(current))
     return null;
 
-  const activePriced = new Set(getActivePromotions(promotions)
+  const activePriced = new Set(getActivePromotions(promotions,new Date(now))
     .filter(p => p?.sendOnPriceQuery === true).map(p => p.linkedService));
   if (!activePriced.has(name)) return null;
   const creative = {
@@ -427,7 +427,7 @@ function resolveAiPricingDecision({
     });
     if (selected) {
       const prices = verifiedPricesForService(selected.name, promotions, selected.priceText,
-        conversationHistory, { clarifiedPriceService: selected.name });
+        conversationHistory, { clarifiedPriceService: selected.name, now });
       if (prices?.length) return Object.freeze({
         type:"price", treatment:selected.name, source:"customer_staff_result_price",
         clarifiedPriceService:selected.name, prices, servicePrice:null,
@@ -518,12 +518,12 @@ function resolveAiPricingDecision({
     anchor.treatment, promotions,
     currentOfferService ? currentOfferRequestText(current,
       { modelOfferQuery: packageQuery === true }) : current,
-    conversationHistory, { clarifiedPriceService, allowTextOnlyOffers: true }
+    conversationHistory, { clarifiedPriceService, allowTextOnlyOffers: true, now }
   );
   // Some clients configure prices directly on SERVICES without promotions.
   // Reuse that verified service text only when there is no active offer for
   // this treatment. A conflicting/uncertain active offer must fail closed.
-  const activeOffer = getActivePromotions(promotions).some(p => p.linkedService === anchor.treatment);
+  const activeOffer = getActivePromotions(promotions,new Date(now)).some(p => p.linkedService === anchor.treatment);
   const rawServicePrice = !activeOffer
     ? services.find(s => s.name === anchor.treatment)?.priceRange : null;
   // SERVICE.priceRange may contain expired marketing copy or ambiguous ranges.
@@ -955,7 +955,7 @@ function resolveModelLedPricingDecision({
   if (active.length!==1) return null;
   const options=promotionPackages(active[0]);
   const all=verifiedPricesForService(intent.treatment,promotions,"",[],
-    {allowTextOnlyOffers:true});
+    {allowTextOnlyOffers:true,now});
   if (!all?.length || all.length!==options.length) return null;
   const mentioned=findMentionedPromotionPackages(options,current);
   let prices=all;
@@ -1044,7 +1044,7 @@ function hasConflictingStaffPrice({treatment,conversationHistory=[],services=[],
   serviceAliases=[],promotions=[],now=Date.now()}={}){
   if (!treatment || !Array.isArray(conversationHistory)) return false;
   const candidates=serviceCandidates(services,serviceAliases);
-  const verified=verifiedPricesForService(treatment,promotions,"",[],{allowTextOnlyOffers:true});
+  const verified=verifiedPricesForService(treatment,promotions,"",[],{allowTextOnlyOffers:true,now});
   for(let i=conversationHistory.length-2;i>=0;i--){
     const turn=conversationHistory[i],at=turn?.pricingCreatedAtMs;
     if(!Number.isFinite(at)||at<now-24*3600000||at>now+60_000) break;
