@@ -32,7 +32,7 @@ const {resolveModelAppointmentEvidence,appointmentRecognitionEnabled}=require(".
 const {recordModelConfirmationHold}=require("./services/staffBookingConfirmationService");
 const conversationStore = require("./utils/conversationStore");
 const { resolvePricePromotionForReply, selectPromoDuplicateCheck } = require("./utils/pricePromotionTrigger");
-const { resolveAiPricingDecision, resolveModelLedPricingDecision, shouldApplyModelLedPricing, shouldBlockRejectedModelPricing, shouldRewriteRejectedPricingReply, hasConflictingStaffPrice, hasCustomerRequestedPriceReply, staleCommercialIntent } = require("./utils/aiPricingIntentDecision");
+const { resolveEngagedSingleServicePrice, isolatedVerifiedAmountQuestion, resolveAiPricingDecision, resolveModelLedPricingDecision, shouldApplyModelLedPricing, shouldBlockRejectedModelPricing, shouldRewriteRejectedPricingReply, hasConflictingStaffPrice, hasCustomerRequestedPriceReply, staleCommercialIntent } = require("./utils/aiPricingIntentDecision");
 const { resolveScopedPackagePriceContinuation,
   resolveCurrentThreadPackageRequest } = require("./utils/scopedPackagePriceContinuation");
 const { resolveClarifiedPriceService } = require("./utils/priceClarificationContext");
@@ -2296,6 +2296,37 @@ async function processIncomingMessage(
           clarifiedPriceService: numberedPricingSelection.treatment,
           prices: numberedPrices, servicePrice: null,
         } : null;
+    // Only on a real standalone price enquiry, reuse existing bounded pricing
+    // history if the regular AI window no longer includes the original choice.
+    // No extra model call, background scan or change to staff/clinical ownership.
+    let engagedPriceHistory = commercialHistory;
+    let engagedPriceCandidate = null;
+    const engagedPriceEligible = aiPricingEnabled && clinicConfig.businessType === "tcm_clinic" &&
+      /^neutro\s+sense\b/iu.test(String(clinicConfig.businessName || clinicConfig.clinicName || "")) &&
+      !flagged && !bookingReady && !keywordReason && !urgentSafety && !marketingStopQuestion &&
+      !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text) && !hasClinicalMediaRisk(text) &&
+      !fixedAdFirstReply && !numberedPricingSelection && !scopedPackagePrice &&
+      !twoTreatmentQuote && !repeatVisitPriceReply && modelPricingStage !== "subsequent_session" &&
+      modelPricingIntent?.promotionOption == null && isolatedVerifiedAmountQuestion(text);
+    if (engagedPriceEligible) {
+      const recover = history => resolveEngagedSingleServicePrice({
+        customerText:text,conversationHistory:history,services:clinicConfig.services,
+        serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
+        complimentaryAssessmentExperienceEnabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true,
+      });
+      engagedPriceCandidate = recover(commercialHistory);
+      if (!engagedPriceCandidate && commercialHistory.length>=18) {
+        try {
+          const extended = await conversationStore.getPricingHistoryForContact(contact.id,{throughMessageId:savedInbound.id});
+          if(Array.isArray(extended)) {
+            engagedPriceHistory=secondaryAiConversation?scopeRecoveryCommercialHistory(extended):extended;
+            engagedPriceCandidate=recover(engagedPriceHistory);
+          }
+        } catch(error) {
+          console.warn("[Pricing] bounded context unavailable",error?.code||"unknown");
+        }
+      }
+    }
     const pricingDecision = ["shadow", "enabled"].includes(aiPricingMode) && !flagged
       ? (numberedPricingSelection ? numberedPricingDecision : scopedPackagePrice || resolveAiPricingDecision({
           priceQuery, packageQuery, treatment: details?.treatment || null,
@@ -2308,7 +2339,7 @@ async function processIncomingMessage(
           metaAdContext,
           allowVerifiedAdPricing: aiPricingEnabled && allowVerifiedAdPricing,
           allowStaffResultPriceContext: allowVerifiedAdPricing,
-        }))
+        }) || engagedPriceCandidate)
       : null;
     if (aiPricingMode === "shadow") {
       console.info("[AI pricing shadow] contact=" + contact.id +
@@ -2319,18 +2350,18 @@ async function processIncomingMessage(
     // One approved result is shared by the outbound guard, verified text and
     // optional promo-media selector. Shadow observations never authorize sales;
     // only narrowly verified Shadow exceptions or explicit menu continuations do.
-    const protectedLegacyPrice = Boolean(shadowPriceException &&
+    const protectedLegacyPrice = pricingDecision?.source === "customer_engaged_single_offer" || Boolean(shadowPriceException &&
       ["customer_returning_treatment_price","confirmed_prior_quote",
         "customer_staff_result_price","customer_concern_both"].includes(shadowPriceException.source));
     const legacyPricingCandidate = aiPricingEnabled
-      ? (protectedLegacyPrice ? shadowPriceException : pricingDecision || shadowPriceException)
+      ? (pricingDecision?.source === "customer_engaged_single_offer" ? pricingDecision : protectedLegacyPrice ? shadowPriceException : pricingDecision || shadowPriceException)
       : pricingDecision;
     const legacyPricingApproval = resolveApprovedPricingAssessment({
       mode: aiPricingMode, aiDecision: legacyPricingCandidate,
       shadowException: shadowPriceException,
       scopedPackageDecision: scopedPackagePrice,
       numberedMenuDecision: numberedPricingDecision,
-      customerText: text, conversationHistory: commercialHistory,
+      customerText: text, conversationHistory: pricingDecision?.source === "customer_engaged_single_offer" ? engagedPriceHistory : commercialHistory,
       services: clinicConfig.services, serviceAliases: clinicConfig.serviceAliases,
       resultMedia: clinicConfig.resultMedia,
       flagged, bookingReady, keywordReason, marketingStopQuestion,
@@ -2450,7 +2481,7 @@ async function processIncomingMessage(
     // Only a fully approved recovery may correct the turn's treatment.
     // Downstream duration, booking guard and result-media selection consume
     // the same verified identity; no new booking or service intent is created.
-    if (aiPricingEnabled && approvedPricingDecision?.directDeliveredPriceReference === true) {
+    if (aiPricingEnabled && (approvedPricingDecision?.directDeliveredPriceReference === true || approvedPricingDecision?.source === "customer_engaged_single_offer")) {
       details = {...details,treatment:approvedPricingDecision.treatment};
       priceQuery = true;
       packageQuery = false;
@@ -3535,6 +3566,31 @@ async function processIncomingMessage(
         (mediaLanguage==="ms" ? "Pihak pusat perlu mengesahkan maklumat ini dahulu 😊" :
           mediaLanguage==="zh" ? "这项资料需要由门店确认哦 😊" : "The clinic needs to confirm this first 😊");
       replyOverrideAudit.change("finalLanguageFallback",beforeFinalLanguage,reply);
+    }
+    // A verified isolated amount request must not be replaced by a later
+    // appointment reminder. Clinical history never grants permission to send
+    // sales artwork; the existing pending-review media checks remain intact.
+    if (approvedPricingDecision?.source === "customer_engaged_single_offer" &&
+        !flagged && !bookingReady && !urgentSafety && !keywordReason && !marketingStopQuestion &&
+        !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text) && !hasClinicalMediaRisk(text) &&
+        !staffPriceConflict && !rm68CampaignContinuationTextOnly && !fixedAdFirstReply) {
+      const clinicalHistory=approvedPricingDecision.clinicalHistory===true;
+      if (clinicalHistory || !containsApprovedPriceAmount(reply,approvedPricingDecision)) {
+        const checked=ensureVerifiedPriceReply({customerText:text,reply:" "+approvedPricingDecision.treatment,
+          treatment:approvedPricingDecision.treatment,pricingDecision:approvedPricingDecision,
+          priceRequested:true,priceOnlyResponse:true,services:clinicConfig.services,
+          serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
+          resultMedia:clinicConfig.resultMedia,conversationHistory:engagedPriceHistory,language:mediaLanguage});
+        const before=reply;
+        reply=checked.reply;
+        if(clinicalHistory) {
+          reply += mediaLanguage==="ms" ? "\\n\\nHarga ini bukan pengesahan kesesuaian rawatan. Pihak pusat perlu menilai kesesuaian dahulu." :
+            mediaLanguage==="en" ? "\\n\\nThis is the price only. The practitioner still needs to assess whether the treatment is suitable for you." :
+            "\\n\\n以上只是疗程收费，是否适合进行护理仍需由中医师评估哦。";
+          reviewContinuationTextOnly=true;
+        }
+        replyOverrideAudit.change("verifiedEngagedPriceContinuity",before,reply);
+      }
     }
     // Final append-only recovery: a later verified price formatter may have
     // discarded an earlier address or hours answer. Do not alter commercial
