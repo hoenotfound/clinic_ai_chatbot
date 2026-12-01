@@ -2363,7 +2363,7 @@ async function processIncomingMessage(
         const semanticCandidate = resolveModelLedPricingDecision({
           modelIntent:modelPricingIntent,customerText:text,conversationHistory: commercialHistory,
           services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
-          promotions:clinicConfig.promotions,
+          promotions:clinicConfig.promotions,resultMedia:clinicConfig.resultMedia,
           allowOfferEnquiries:clinicConfig.aiPricingOfferEnquiriesEnabled===true,
           complimentaryAssessmentExperienceEnabled:
             clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true,
