@@ -1047,6 +1047,9 @@ test("Longer generic fee questions distinguish a separate complimentary assessme
   const clarification=ambiguousAssessmentOrTreatmentFeeReply(question,history,language);
   assert.match(clarification,language==="zh"?/免费/u:language==="ms"?/percuma/u:/free/u);
   assert.doesNotMatch(clarification,/RM388/u);
+  const staleLanguage=language==="zh"?"en":"zh";
+  assert.match(ambiguousAssessmentOrTreatmentFeeReply(question,history,staleLanguage),
+    language==="zh"?/免费/u:language==="ms"?/percuma/u:/free/u);
   assert.equal(unresolvedIntroAssessmentPriceReference({...input,enabled:false}),false);
   assert.equal(unresolvedIntroAssessmentPriceReference({...input,conversationHistory:history.map((t,i)=>i===1?{...t,pricingDeliveredBotMessage:false}:t)}),false);
  }
