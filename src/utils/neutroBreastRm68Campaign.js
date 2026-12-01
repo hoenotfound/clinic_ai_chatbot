@@ -60,9 +60,9 @@ function campaignCreativeMatches(metaAdContext) {
   return /\b(?:RM|MYR)\s*68\b/iu.test(source) &&
     /(?:胸部|乳腺|乳房|breast|payudara)/iu.test(source);
 }
-function campaignDay(now = Date.now()) {
+function campaignDay(now = Date.now(), config) {
   const time = now instanceof Date ? now.getTime() : Number(now);
-  const {valid,campaign}=rm68CampaignSettings();
+  const {valid,campaign}=rm68CampaignSettings(config);
   if (!valid || !Number.isFinite(time)) return "expired";
   if (time >= Date.parse(campaign.expiresAt)) return "expired";
   if (time >= Date.parse(campaign.lastDayStartsAt)) return "dec6";
@@ -549,7 +549,8 @@ function candidateIsCampaign(candidate) {
     campaignCreativeMatches(ad);
   return verifiedAd && (exactPrefill || recognizedOpener);
 }
-function secondaryCampaignServiceReminder({candidate,now=Date.now(),language}={}){
+function secondaryCampaignServiceReminder({candidate,now=Date.now(),language,config}={}){
+  if(config && (config.businessType!=="tcm_clinic" || !isNeutro(config.businessName||config.clinicName)))return null;
   const texts=Array.isArray(candidate?.customer_texts)?candidate.customer_texts:[];
   const anchor=texts.findIndex(isExactPrefill);
   if(anchor<0 || candidate.verified_meta_ad!==true || candidate.ad_followup_source!=="meta_ads" ||
@@ -558,8 +559,9 @@ function secondaryCampaignServiceReminder({candidate,now=Date.now(),language}={}
   // Only neutral admin bridges. Anything clinical, another date, withdrawal,
   // or another topic belongs to the existing ordinary follow-up policy.
   if(newer.some(t=>!campaignAdministrativeKind(t)))return null;
-  const day=campaignDay(now);
+  const day=campaignDay(now,config);
   if(day==="expired")return {stop:true};
+  if(candidate.staff_reply===true || candidate.recovery_staff_has_replied===true)return null;
   const lang=localeFor([],null,language);
   const dates=day==="dec6"?["12月6日","6 December","6 Disember"]:["12月5日及6日","5 and 6 December","5 dan 6 Disember"];
   return {message:localized(lang,
