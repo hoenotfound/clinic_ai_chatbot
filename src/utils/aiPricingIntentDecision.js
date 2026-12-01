@@ -78,6 +78,7 @@ function hasCurrentPriceAmountRequest(customerText) {
     CURRENT_PRICE_AMOUNT_REQUEST.test(current) ||
     PRICE_QUESTION_CLAUSE.test(current) || DIRECT_PRICE_LOOKUP.test(current) ||
     isFirstTrialAmountQuestion(current) ||
+    ISOLATED_AMOUNT.test(current) ||
     LOCAL_WHATSAPP_PRICE.test(current)
   );
 }
@@ -702,6 +703,109 @@ function staleCommercialIntent({customerText,conversationHistory=[],services=[],
 // A standalone explicit price question can refer to the latest delivered
 // single-treatment explanation. A bounded scan allows same-topic messages,
 // but never treats automated copy, images or undelivered text as an anchor.
+// An independent amount question after sustained, customer-led single-service
+// discussion must not depend on the last assistant's booking wording or the
+// model repeating the service label. Keep all pricing and clinical authority
+// separate. Historical symptoms can only support a text-only factual quote.
+const ISOLATED_AMOUNT = /^(?:(?:那样|那樣|那么|那麼|那|所以|请问|請問|想问|想問|请告诉我|請告訴我)\s*){0,3}(?:价格|價格|价钱|價錢|收费|收費|费用|費用)(?:\s*(?:方面|是|要|大概|多少|几多|幾多|如何|呢|吗|嗎|呀|啊)){0,5}[\s?？。!！]*$/u;
+const ENGAGED_BRIDGE = /^(?:(?:请问|請問)\s*)?(?:想了解这个|想了解這個|想了解|全身|整体|整體|全部都有|都有|全部|有|好的明白|好明白|好的|明白了?|了解了?|可以|ok(?:ay)?|yes|noted|baik|faham|(?:平日|周末|週末|weekday|weekend)(?:吧|呢|可以|方便)?|(?:可以|能)(?:先)?(?:尝试|嘗試|体验|體驗|试做|試做)(?:吗|嗎|呢)?|(?:can|could)\s+i\s+(?:try|book)(?:\s+it)?|(?:nak|boleh)\s+cuba)[\s?？。!！😊]*$/iu;
+const PERIOD_HISTORY = /(?:月经|月經|经期|經期|来例假|來例假|menstruat|on (?:my|the) period|haid)/iu;
+function isolatedVerifiedAmountQuestion(text) {
+  const value=String(text||"").normalize("NFKC").trim();
+  return Boolean(value && value.length<=70 && hasExplicitPriceRequest(value) &&
+    (ISOLATED_AMOUNT.test(value) || (isStandalonePriceQuestion(value) && hasCurrentPriceAmountRequest(value))));
+}
+function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],services=[],serviceAliases=[],promotions=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}) {
+  const current=String(customerText||"").trim();
+  if(!isolatedVerifiedAmountQuestion(current) || hasClinicalMediaRisk(current) ||
+     isPurePriceObjection(current) || REFUSAL.test(current) || RESET.test(current) ||
+     SPECIFIC_ADMIN_FEE.test(current) || hasFuturePromotionPermissionWithoutPrice(current) ||
+     isComplimentaryAssessmentFeeQuestion(current,complimentaryAssessmentExperienceEnabled,conversationHistory) ||
+     unresolvedIntroAssessmentPriceReference({customerText:current,conversationHistory,services,serviceAliases,enabled:complimentaryAssessmentExperienceEnabled,now}))return null;
+  const turns=Array.isArray(conversationHistory)?conversationHistory:[];
+  if(turns.at(-1)?.role!=="user" || pricingMessageText(turns.at(-1)).trim()!==current)return null;
+  const candidates=serviceCandidates(services,serviceAliases);
+  if(findServicesInText(current,candidates).length)return null;
+  const end=turns.length-1;
+  // At most three hours and the most recent 30 trusted messages.
+  const floor=Math.max(0,end-29);
+  let clinicalHistory=false,engaged=false;
+  for(let i=end-1;i>=floor;i--){
+    const turn=turns[i],value=pricingMessageText(turn).trim();
+    if(!value || isVerifiedStaffTurn(turn) || !Number.isFinite(turn.pricingCreatedAtMs) ||
+       turn.pricingCreatedAtMs<now-3*3600000 || turn.pricingCreatedAtMs>now+60000)return null;
+    if(turn.role==="assistant")continue;
+    if(turn.role!=="user" || typeof turn.content!=="string" || RESET.test(value)||REFUSAL.test(value)||SPECIFIC_ADMIN_FEE.test(value))return null;
+    // A current or previous explicit safety/ownership request is never
+    // commercial authority. Historical non-urgent suitability is text only.
+    if(require("./attentionTriggers").checkKeywordTriggers(value))return null;
+    const stripped=stripFutureFollowUpPermission(value);
+    const source=stripped.hasFuturePermission?stripped.text:value;
+    const names=[...new Set(findServicesInText(source,candidates))];
+    if(names.length>1)return null;
+    const selected=safeServiceFromCustomer(source,services,serviceAliases);
+    if(names.length===1){
+      if(!selected || selected.name!==names[0] || !engaged ||
+         hasClinicalMediaRisk(source) || !isRecentPricingThread(turns,i,now))return null;
+      const between=turns.slice(i+1,end);
+      const replies=between.filter(t=>t.role==="assistant");
+      const confirmed=replies.filter(t=>t.pricingDeliveredBotMessage===true &&
+        !t.verifiedOutboundImageUrl && findServicesInText(pricingMessageText(t),candidates).includes(selected.name));
+      if(!confirmed.length)return null;
+      for(const reply of replies){
+        if(isVerifiedStaffTurn(reply))return null;
+        const copy=pricingMessageText(reply);
+        let competing=findServicesInText(copy,candidates).filter(n=>n!==selected.name);
+        // The configured free introductory assessment is not another paid
+        // service; do not ignore an independently charged assessment.
+        if(complimentaryAssessmentExperienceEnabled && !hasTreatmentPriceContent(copy) &&
+           /(?:先|评估|評估|assessment|penilaian)/iu.test(copy))
+          competing=competing.filter(n=>n!=="1对1体态评估");
+        if(competing.length && assistantIntroducesCompetingPaidService(reply,selected.name,candidates))return null;
+      }
+      const active=getActivePromotions(promotions,new Date(now)).filter(p=>p.linkedService===selected.name && p.sendOnPriceQuery===true);
+      if(active.length!==1)return null;
+      const options=promotionPackages(active[0]);
+      // A generic amount question may show all packages of ONE established
+      // treatment. Do not widen a previous specific package selection or
+      // substitute another offer for a later-session price.
+      if(options.length>1 && between.some(t=>t.role==="user" &&
+        findMentionedPromotionPackages(options,pricingMessageText(t)).length>0))return null;
+      if(between.some(t=>t.role==="user" &&
+        /(?:下次|之后每次|之後每次|第二次|后续疗程|後續療程|subsequent|next session|second session|sesi seterusnya|sesi kedua)/iu.test(pricingMessageText(t))))return null;
+      const prices=verifiedPricesForService(selected.name,promotions,current,turns,{allowTextOnlyOffers:true,now});
+      if(!prices?.length || prices.length!==options.length)return null;
+      return Object.freeze({type:"price",treatment:selected.name,source:"customer_engaged_single_offer",
+        prices,servicePrice:null,clinicalHistory,clarifiedPriceService:selected.name});
+    }
+    if(hasFuturePromotionPermissionWithoutPrice(value))return null;
+    if(hasClinicalMediaRisk(value)||PERIOD_HISTORY.test(value)){clinicalHistory=true;continue;}
+    if(isolatedVerifiedAmountQuestion(value))continue;
+    // Ordinary answers to a delivered concern/scheduling prompt can carry
+    // context without enumerating each possible answer. Independent questions
+    // about another topic, commercial terms, refusal and unknown attachments
+    // cannot establish continuity. Current clinical and staff gates remain.
+    const previous=turns[i-1];
+    const prompt=pricingMessageText(previous);
+    const promptedAnswer=typeof turn.content==="string" && value.length<=100 &&
+      previous?.role==="assistant" && previous.pricingDeliveredBotMessage===true &&
+      !previous.verifiedOutboundImageUrl && !isVerifiedStaffTurn(previous) &&
+      /[?？]/u.test(prompt) &&
+      /(?:在意|困扰|困擾|想改善|主要|部位|情况|情況|方便|哪天|哪一天|星期|时间|時間|concern|improve|area|symptom|convenient|weekday|weekend|masa|bahagian|masalah|sesuai)/iu.test(prompt) &&
+      !/[?？]/u.test(value) && !hasExplicitPriceRequest(value) &&
+      !hasExplicitPackageOptionsRequest(value) && !AD_NEGATED_TOPIC.test(value) &&
+      !UNRELATED.test(value) &&
+      !/(?:另外|其他|其它|改做|换|換|\b(?:another|different|instead|switch)\b|\b(?:lain|tukar)\b)/iu.test(value);
+    if(!ENGAGED_BRIDGE.test(value) && !isBriefLocationHoursQuestion(value) && !promptedAnswer)return null;
+    // A bare "all" describes concerns only after a real delivered question.
+    if(/^(?:全部|都有|全部都有)/u.test(value) &&
+       !(turns[i-1]?.role==="assistant" && turns[i-1].pricingDeliveredBotMessage===true &&
+         /[?？]/u.test(pricingMessageText(turns[i-1]))))return null;
+    engaged=true;
+  }
+  return null;
+}
+
 function directDeliveredPriceReference({customerText,conversationHistory=[],services=[],serviceAliases=[],resultMedia=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}) {
   const current=String(customerText||"").trim();
   if (!isStandalonePriceQuestion(current) || !hasCurrentPriceAmountRequest(current) ||
@@ -1184,4 +1288,4 @@ function shouldRewriteRejectedPricingReply({reply,customerText,services=[],servi
 }
 
 // Compatibility alias for existing imports in downstream tests.
-module.exports = { shouldRewriteRejectedPricingReply, staleCommercialIntent, shouldBlockRejectedModelPricing, hasConflictingStaffPrice, shouldApplyModelLedPricing, resolveModelLedPricingDecision, resolveAiPricingDecision, verifiedServiceAnchor, verifiedMetaAdPriceAnchor, isPurePriceObjection, hasCurrentPriceAmountRequest, hasCustomerRequestedPriceReply };
+module.exports = { resolveEngagedSingleServicePrice, isolatedVerifiedAmountQuestion, shouldRewriteRejectedPricingReply, staleCommercialIntent, shouldBlockRejectedModelPricing, hasConflictingStaffPrice, shouldApplyModelLedPricing, resolveModelLedPricingDecision, resolveAiPricingDecision, verifiedServiceAnchor, verifiedMetaAdPriceAnchor, isPurePriceObjection, hasCurrentPriceAmountRequest, hasCustomerRequestedPriceReply };

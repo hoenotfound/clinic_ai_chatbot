@@ -743,7 +743,7 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
  const {resolveModelLedPricingDecision}=require("../src/utils/aiPricingIntentDecision");
  const {resolveApprovedPricingAssessment}=require("../src/utils/approvedPricingDecision");
  const {resolvePricePromotionForReply,selectPromoDuplicateCheck}=require("../src/utils/pricePromotionTrigger");
- const {containsApprovedPriceAmount,allowsApprovedPromotionWithoutTextQuote}=require("../src/utils/verifiedPriceReply");
+ const {containsApprovedPriceAmount,allowsApprovedPromotionWithoutTextQuote,ensureVerifiedPriceReply,preserveVerifiedModelQuote,revalidateEngagedPriceDecision}=require("../src/utils/verifiedPriceReply");
  const {resolveAiReplyAuthorityMode}=require("../src/utils/neutroAiReplyAuthority");
  const {planPromotionMediaPacing}=require("../src/utils/resultMediaPacing");
  const {resolveNeutroComboMediaPricingDecision}=require("../src/utils/neutroComboOfferReply");
@@ -755,6 +755,10 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
  // queue call, stopping just before the direct-primary send loop. The
  // real secondary enqueue implementation runs against a database stub.
  const fragment=source.slice(start,end)+"\n} }\nreturn {automaticPromoMediaSent,queuedPromotionCount};";
+ const finalPriceStart=source.indexOf("    // A verified isolated amount request must not be replaced");
+ const finalPriceEnd=source.indexOf("    // Final append-only recovery",finalPriceStart);
+ assert.ok(finalPriceStart>0&&finalPriceEnd>finalPriceStart);
+ const finalPriceFragment=source.slice(finalPriceStart,finalPriceEnd);
  const services=[{name:"骨盆调理"}],serviceAliases=[{alias:"pelvic care",officialService:"骨盆调理"}];
  const packages=[{name:"Package A",imageUrl:"https://example.test/a.jpg",caption:"骨盆调理 Package A RM388",pricing:{offer:388,currency:"MYR"},
    mediaTranslations:{en:{caption:"Pelvic care Package A RM388",imageUrl:"https://example.test/a-en.jpg"},ms:{caption:"Penjagaan pelvis Package A RM388"}}},
@@ -771,7 +775,8 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
  assert.equal(approval.reason,"approved");
  async function run({reply="目前有两个护理配套哦 😊",language="zh",mode="enabled",decision=approval.decision,
    accepted=true,attention=false,queueOwner=true,duplicate=false,unconfirmed=false,optOut=false,
-   textOnly=false,expired=false,disabled=false}={}){
+   textOnly=false,expired=false,disabled=false,recovered=false,clinical=false,priceChanged=false,wrongAmount=false,changedBeforeText=false}={}){
+  if(recovered)decision={...decision,source:"customer_engaged_single_offer",clinicalHistory:clinical};
   const writes=[],audits=[],queueCalls=[];
   const client={query:async(sql,args)=>{
    if(sql.includes("SELECT c.whatsapp_sender_id AS sender_id"))
@@ -803,8 +808,21 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
    whatsappResultMediaQueue:{enqueue:async()=>assert.fail("primary queue must not receive secondary promotion")},
    whatsappZeroCostGuard:{enabled:()=>false},console:{info(){},warn(){},error(){}}
   };
+  if(recovered){
+   Object.assign(context,{engagedPriceHistory:commercialHistory,staffPriceConflict:false,rejectedModelPricing:false,
+    unresolvedAssessmentPrice:false,recoveryOther:false,serviceQuery:true,serviceQuerySource:"customer_message",
+    isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,hasClinicalMediaRisk:()=>false,
+    clearReplyLanguageMismatch:()=>false,ensureVerifiedPriceReply,preserveVerifiedModelQuote,revalidateEngagedPriceDecision,
+    replyOverrideAudit:{change(){}}});
+   if(wrongAmount)context.reply="骨盆调理 Package A RM388, Package B RM268, RM999";
+   const changePrice=()=>{clinicConfig.promotions=promotions.map(p=>({...p,packages:p.packages.map((v,i)=>
+    i===0?{...v,pricing:{...v.pricing,offer:399},caption:v.caption.replace("388","399"),mediaTranslations:{}}:v)}));};
+   if(changedBeforeText)changePrice();
+   vm.runInNewContext(finalPriceFragment,context);
+   if(priceChanged)changePrice();
+  }
   await vm.runInNewContext("(async()=>{\n"+fragment+"\n})()",context);
-  return {writes,audits,queueCalls};
+  return {writes,audits,queueCalls,reply:context.reply,textOnly:context.reviewContinuationTextOnly};
  }
  for(const [language,reply] of [["zh","目前有两个护理配套哦 😊"],["en","Of course, we have two care packages."],["ms","Boleh, kami ada dua pakej penjagaan."]]){
   const r=await run({language,reply});
@@ -828,6 +846,26 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
   assert.equal(r.queueCalls.length,1);
   assert.equal(r.writes.length,0,JSON.stringify(options));
   assert.ok(r.audits.some(x=>x.reason==="secondary_media_not_enabled"));
+ }
+ // Exercise the actual final price recovery and actual queue boundary together.
+ const recovered=await run({recovered:true,textOnly:true,reply:"周末什么时候方便？"});
+ assert.match(recovered.reply,/RM388/);
+ assert.match(recovered.reply,/RM268/);
+ assert.equal(recovered.textOnly,false);
+ assert.equal(recovered.writes.length,2);
+ const corrected=await run({recovered:true,wrongAmount:true});
+ assert.doesNotMatch(corrected.reply,/RM999/);
+ assert.equal(corrected.writes.length,2);
+ for(const options of [{clinical:true},{attention:true},{accepted:false},{duplicate:true},{unconfirmed:true},{optOut:true},{expired:true},{priceChanged:true},{queueOwner:false},{disabled:true}]){
+  const blocked=await run({recovered:true,textOnly:true,...options});
+  assert.equal(blocked.writes.length,0,JSON.stringify(options));
+ }
+ for(const options of [{expired:true},{changedBeforeText:true}]){
+  const outdated=await run({recovered:true,reply:"骨盆调理 Package A RM388，Package B RM268",...options});
+  assert.doesNotMatch(outdated.reply,/RM(?:388|268|399)/u);
+  assert.match(outdated.reply,/重新确认/u);
+  assert.equal(outdated.textOnly,true);
+  assert.equal(outdated.writes.length,0);
  }
  const quoted=await run({mode:"legacy",reply:"骨盆调理 Package A RM388，Package B RM268"});
  assert.equal(quoted.writes.length,2);

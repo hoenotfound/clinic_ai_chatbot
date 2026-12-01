@@ -903,3 +903,159 @@ test("Verified price fallback localizes canonical service and package display na
  assert.match(out.reply,/RM268/u);
  assert.doesNotMatch(out.reply,/骨盆调理/u);
 });
+
+
+test("Dec 1: an independently selected single offer survives a longer discussion and a later non-urgent suitability enquiry",async()=>{
+ const {resolveEngagedSingleServicePrice,isolatedVerifiedAmountQuestion}=require("../src/utils/aiPricingIntentDecision");
+ const name="脉冲波调理";
+ const sv=[...services,{name},{name:"1对1体态评估"}];
+ const aliases=[...serviceAliases,{alias:"黄金脉冲技术",officialService:name},{alias:"脉冲波",officialService:name}];
+ const offer=promo(name,388);
+ const messages=[
+  ["user","Hi～我对 Neutro Sense TCM 黄金脉冲技术有兴趣，可以跟进我，有优惠也发我看看 😊"],
+  ["assistant","脉冲波调理属于全身护理，中医师会根据情况加强指定部位。你主要想了解哪方面呢？"],
+  ["assistant","这是脉冲波调理的顾客 Before & After 参考图 😊"],
+  ["assistant","再分享一组脉冲波调理的参考图 😊"],
+  ["user","想了解这个"],
+  ["assistant","脉冲波调理属于全身护理，亲爱的，你目前主要是在意腹部还是肌肉紧绷呢？"],
+  ["user","全身"],
+  ["assistant","脉冲波调理是全身性护理。你平时主要觉得紧绷疲劳、水肿，还是想整体带到线条体态呢？"],
+  ["user","全部都有"],
+  ["assistant","脉冲波调理是全身性护理。我们可以先安排中医师评估。"],
+  ["user","请问可以先尝试吗？"],
+  ["assistant","我们会先安排中医师为你做1对1评估，了解你的整体状态和想加强的部位，再进行体验 ❤️ 你这星期哪一天比较方便过来呢？"],
+  ["user","请问价格是多少？"],
+ ];
+ const history=entries=>entries.map(([role,content],i)=>({...turn(role,content,(entries.length-1-i)*1000),...(role==="assistant"?{pricingDeliveredBotMessage:true}:{})}));
+ const opts={now,services:sv,serviceAliases:aliases,promotions:[offer],complimentaryAssessmentExperienceEnabled:true};
+ const run=entries=>resolveEngagedSingleServicePrice({...opts,customerText:entries.at(-1)[1],conversationHistory:history(entries)});
+ const first=run(messages);
+ assert.equal(first?.treatment,name);
+ assert.equal(first?.prices?.[0]?.price,"RM388");
+ assert.equal(first?.clinicalHistory,false);
+ const second=[...messages,["assistant","请问你平时还是周末比较方便过来呢？"],
+  ["user","如果我现在来月经 可以进行吗？"],["user","周末吧"],
+  ["assistant","是否适合护理需要专业确认。"],["user","好的明白"],
+  ["assistant","等经期结束后再请中医师评估安排。"],["user","那样请问价格方面呢？"]];
+ assert.equal(isolatedVerifiedAmountQuestion(second.at(-1)[1]),true);
+ const next=run(second);
+ assert.equal(next?.treatment,name);
+ assert.equal(next?.prices?.[0]?.price,"RM388");
+ assert.equal(next?.clinicalHistory,true);
+ const a={...opts,customerText:second.at(-1)[1],conversationHistory:history(second),mode:"enabled",aiDecision:next};
+ assert.equal(resolveApprovedPricingAssessment(a).reason,"approved");
+ const quote=ensureVerifiedPriceReply({...a,reply:"Let me check",pricingDecision:next,treatment:name,priceRequested:true,priceOnlyResponse:true,language:"zh"});
+ assert.match(quote.reply,/RM388/);
+ const media=await resolvePricePromotionForReply({...a,aiPricingEnabled:true,pricingDecision:next,treatment:name,
+  verifiedServiceFromText:name,needsAttention:true,textSendSucceeded:true,contactId:1});
+ assert.equal(media,null);
+ for(const q of ["好的谢谢你","价格太贵了","我来月经可以做吗？","押金多少钱？","多久一次？"]){
+  assert.equal(run([...messages.slice(0,-1),["user",q]]),null,q);
+ }
+ for(const bridge of [["user","想换其他疗程"],["user","3D 9D 都想知道"],["assistant","也可以做9D 逆龄抗衰"]]){
+  assert.equal(run([...messages.slice(0,-1),bridge,messages.at(-1)]),null,bridge[1]);
+ }
+ assert.equal(resolveEngagedSingleServicePrice({...a,promotions:[]}),null);
+ assert.equal(resolveEngagedSingleServicePrice({...a,conversationHistory:a.conversationHistory.map((t,i)=>i===0?{...t,pricingCreatedAtMs:now-4*3600000}:t)}),null);
+});
+
+
+test("Recovered treatment continuity supports multiple active packages and ordinary prompted concern answers",()=>{
+ const {resolveEngagedSingleServicePrice}=require("../src/utils/aiPricingIntentDecision");
+ const customerText="那样请问价格方面呢？";
+ const messages=[
+  ["user","我想了解骨盆调理"],
+  ["assistant","骨盆调理是我们的护理之一。你目前主要困扰是什么呢？"],
+  ["user","坐办公室太久觉得腰髋很紧"],
+  ["assistant","我们可以先了解你的身体情况。你哪一天方便呢？"],
+  ["user","星期六下午"],
+  ["assistant","好的，我们可以再确认时间。"],
+  ["user",customerText],
+ ];
+ const history=entries=>entries.map(([role,content],i)=>({...turn(role,content,(entries.length-1-i)*1000),...(role==="assistant"?{pricingDeliveredBotMessage:true}:{})}));
+ const opts={now,services,serviceAliases,promotions,customerText};
+ const run=entries=>resolveEngagedSingleServicePrice({...opts,conversationHistory:history(entries)});
+ const d=run(messages);
+ assert.equal(d?.treatment,"骨盆调理");
+ assert.deepEqual(d?.prices.map(p=>p.price),["RM388","RM268"]);
+ const withBridge=bridge=>[...messages.slice(0,-1),bridge,messages.at(-1)];
+ for(const bridge of [["user","我想了解Package B"],["user","第二次疗程多少钱"],["user","不要做了"],["user","还有其他疗程吗？"],["assistant","另一个是9D 逆龄抗衰"]]){
+  assert.equal(run(withBridge(bridge)),null,bridge[1]);
+ }
+ const missing=history(messages);
+ delete missing[1].pricingDeliveredBotMessage;
+ assert.equal(resolveEngagedSingleServicePrice({...opts,conversationHistory:missing}),null);
+});
+
+test("Actual server information-review recovery keeps clinical and handoff protections",async()=>{
+ const fs=require("node:fs"),vm=require("node:vm");
+ const {resolveEngagedSingleServicePrice,isolatedVerifiedAmountQuestion,hasConflictingStaffPrice}=require("../src/utils/aiPricingIntentDecision");
+ const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=source.indexOf("    let engagedPriceHistory = commercialHistory;");
+ const end=source.indexOf('    const pricingDecision = ["shadow", "enabled"]',start);
+ assert.ok(start>0&&end>start);
+ const fragment=source.slice(start,end)+"\nreturn {flagged,reviewRequired,reviewType,priceQuery,engagedPriceCandidate};";
+ const customerText="请问价格是多少？";
+ const name="3D 小颜术";
+ const history=[
+   {...turn("user",name,4000)},
+   {...turn("assistant",name+" 是我们的护理。主要想了解哪方面呢？",3000),pricingDeliveredBotMessage:true},
+   {...turn("user","想了解这个",2000)},
+   {...turn("assistant","你平日还是周末比较方便呢？",1000),pricingDeliveredBotMessage:true},
+   {...turn("user",customerText,0)}
+ ];
+ async function run({category="information",evidence={pendingClinicalReview:false},urgentSafety=false,keywordReason=null,reviewRequired=true,languageReviewRequired=false,clinicalAcknowledgement=null}={}){
+  const ctx={commercialHistory:history,returningPricingHistory:null,aiPricingEnabled:true,
+   clinicConfig:{businessType:"tcm_clinic",businessName:"Neutro Sense",services,serviceAliases,promotions,resultMedia:[]},
+   text:customerText,flagged:true,reviewRequired,reviewType:category,bookingReady:false,keywordReason,urgentSafety,
+   marketingStopQuestion:false,modelPricingIntent:{structured:true,outcome:"review_required",reviewType:category,promotionOption:null},
+   modelPricingStage:null,languageReviewRequired,clinicalAcknowledgement,fixedAdFirstReply:null,numberedPricingSelection:null,
+   scopedPackagePrice:null,twoTreatmentQuote:null,repeatVisitPriceReply:null,priceQuery:false,packageQuery:false,details:null,
+   serviceQuery:false,serviceQuerySource:null,isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,hasClinicalMediaRisk:()=>false,
+   readRoutineReviewEvidence:async()=>evidence,resolveEngagedSingleServicePrice,isolatedVerifiedAmountQuestion,
+   hasConflictingStaffPrice,resolveApprovedPricingAssessment,replyOverrideAudit:{note(){}}};
+  return vm.runInNewContext("(async()=>{"+fragment+"})()",ctx);
+ }
+ const recovered=await run();
+ assert.equal(recovered.flagged,false);
+ assert.equal(recovered.reviewRequired,false);
+ assert.equal(recovered.priceQuery,true);
+ assert.equal(recovered.engagedPriceCandidate.prices[0].price,"RM388");
+ const pending=await run({evidence:{pendingClinicalReview:true}});
+ assert.equal(pending.flagged,false);
+ assert.equal(pending.engagedPriceCandidate.clinicalHistory,true);
+ for(const options of [{category:"clinical"},{urgentSafety:true},{keywordReason:"handoff"},{reviewRequired:false},
+   {evidence:null},{languageReviewRequired:true},{clinicalAcknowledgement:"Clinical assessment pending"}]){
+  const blocked=await run(options);
+  assert.equal(blocked.flagged,true,JSON.stringify(options));
+  assert.equal(blocked.engagedPriceCandidate,null,JSON.stringify(options));
+ }
+});
+
+
+test("Longer generic fee questions distinguish a separate complimentary assessment from established paid treatment",()=>{
+ const {unresolvedIntroAssessmentPriceReference,ambiguousAssessmentOrTreatmentFeeReply}=require("../src/utils/complimentaryAssessmentExperience");
+ for(const [question,language,intro] of [
+  ["请问价格是多少？","zh","我们可以安排免费的1对1体态评估+体验，正式疗程会另外收费。"],
+  ["那样请问价格方面呢？","zh","先做1对1体态评估+体验，之后再决定正式护理疗程。"],
+  ["What is the price?","en","Our 1-on-1 assessment and introductory experience is free. Full treatment is separate."],
+  ["Berapa harga?","ms","Penilaian postur bersama sesi pengenalan adalah percuma. Rawatan penuh berasingan."],
+ ]){
+  const history=[turn("user","3D 小颜术",3000),{...turn("assistant",intro,1000),pricingDeliveredBotMessage:true},turn("user",question,0)];
+  const input={customerText:question,conversationHistory:history,services,serviceAliases,enabled:true,now};
+  assert.equal(unresolvedIntroAssessmentPriceReference(input),true,question);
+  const clarification=ambiguousAssessmentOrTreatmentFeeReply(question,history,language);
+  assert.match(clarification,language==="zh"?/免费/u:language==="ms"?/percuma/u:/free/u);
+  assert.doesNotMatch(clarification,/RM388/u);
+  const staleLanguage=language==="zh"?"en":"zh";
+  assert.match(ambiguousAssessmentOrTreatmentFeeReply(question,history,staleLanguage),
+    language==="zh"?/免费/u:language==="ms"?/percuma/u:/free/u);
+  assert.equal(unresolvedIntroAssessmentPriceReference({...input,enabled:false}),false);
+  assert.equal(unresolvedIntroAssessmentPriceReference({...input,conversationHistory:history.map((t,i)=>i===1?{...t,pricingDeliveredBotMessage:false}:t)}),false);
+ }
+ const question="请问价格是多少？";
+ const history=[turn("user","3D 小颜术",3000),{...turn("assistant","先安排中医师为你做1对1评估，了解你的整体状态，再进行体验。你这星期哪一天方便？",1000),pricingDeliveredBotMessage:true},turn("user",question,0)];
+ assert.equal(unresolvedIntroAssessmentPriceReference({customerText:question,conversationHistory:history,enabled:true,services,serviceAliases,now}),false);
+ const explicit="正式疗程价格是多少？";
+ assert.equal(unresolvedIntroAssessmentPriceReference({customerText:explicit,conversationHistory:[...history.slice(0,-1),turn("user",explicit,0)],enabled:true,services,serviceAliases,now}),false);
+});

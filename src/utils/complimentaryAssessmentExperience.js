@@ -83,6 +83,17 @@ function complimentaryAssessmentFeeReply(language = "zh") {
   return "是的～我们中医师的1对1体态评估 + 体验是免费的 😊 如果之后选择正式疗程或其他付费配套，费用才会另外计算。";
 }
 
+// Generic price paraphrases must not become a paid quote if the preceding
+// message actually offered a distinct introductory experience. Do not treat
+// routine assessment before an established paid treatment as a new offer.
+const BARE_ASSESSMENT_PRICE = /^(?:(?:请问|請問|nak\s+tahu)\s*)?(?:how\s+much|price|cost|harga|berapa|brapa|brp|berapa\s+ya|多少钱|多少錢|几多钱|幾多錢|几钱|幾錢|价钱|價錢|价格|價格|价位|價位)[\s?？。.!！]*$/iu;
+const EXTENDED_ASSESSMENT_PRICE = /^(?:(?:那样|那樣|那么|那麼|那|所以|请问|請問|想问|想問)\s*){0,3}(?:价钱|價錢|价格|價格|价位|價位|收费|收費|费用|費用)(?:\s*(?:方面|是|要|大概|多少|几多|幾多|如何|怎么|怎麼|算|呢|吗|嗎|呀|啊)){0,6}[\s?？。.!！]*$|^(?:(?:and|so|may i ask|please)\s+)?(?:what(?:'s| is)\s+(?:the\s+)?(?:price|cost|fee)|how much (?:is it|does it cost)|(?:price|cost|fee)\s+(?:please|then)|berapa\s+(?:harga|kos|bayaran)(?:nya)?|harga(?:nya)?\s+berapa)[\s?？。.!！]*$/iu;
+const DISTINCT_INTRO_OFFER = /(?:免费|免費|complimentary|\bfree\b|percuma|(?:评估|評估|assessment|penilaian)\s*(?:\+|＋|加|和|与|與|及|and|bersama)\s*(?:体验|體驗|(?:introductory\s+)?experience|sesi\s+(?:pengalaman|pengenalan))|正式(?:疗程|療程|护理|護理|调理|調理)|full\s+treatment|rawatan\s+penuh|另(?:外)?收[费費]|priced separately|harga berasingan)/iu;
+function genericIntroPriceReference(current,answer){
+  return BARE_ASSESSMENT_PRICE.test(current) ||
+    (EXTENDED_ASSESSMENT_PRICE.test(current) && DISTINCT_INTRO_OFFER.test(answer));
+}
+
 // A bare price question immediately after a delivered introductory offer
 // can refer to the assessment rather than to an earlier paid treatment.
 // A generic automated reminder may bridge an explicitly customer-selected
@@ -90,7 +101,7 @@ function complimentaryAssessmentFeeReply(language = "zh") {
 function unresolvedIntroAssessmentPriceReference({customerText,conversationHistory=[],services=[],serviceAliases=[],enabled=false,now=Date.now()}={}){
   if(!enabled)return false;
   const current=String(customerText||"").normalize("NFKC").trim();
-  if(!/^(?:(?:请问|請問|nak\s+tahu)\s*)?(?:how\s+much|price|cost|harga|berapa|brapa|brp|berapa\s+ya|多少钱|多少錢|几多钱|幾多錢|几钱|幾錢|价钱|價錢|价格|價格|价位|價位)[\s?？。.!！]*$/iu.test(current))return false;
+  if(!BARE_ASSESSMENT_PRICE.test(current) && !EXTENDED_ASSESSMENT_PRICE.test(current))return false;
   const turns=Array.isArray(conversationHistory)?conversationHistory:[];
   const last=turns.at(-1), preceding=turns.at(-2);
   if(last?.role!=="user" || String(last.content||"").normalize("NFKC").trim()!==current ||
@@ -98,7 +109,7 @@ function unresolvedIntroAssessmentPriceReference({customerText,conversationHisto
      STAFF_MESSAGE.test(String(preceding.content||"").trim()) || preceding.verifiedOutboundImageUrl ||
      !(preceding.pricingDeliveredBotMessage===true || preceding.pricingDeliveredAssessmentFollowUp===true))return false;
   const answer=String(preceding.content||"");
-  if(!ASSESSMENT.test(answer)||!INTRO_EXPERIENCE.test(answer))return false;
+  if(!ASSESSMENT.test(answer)||!INTRO_EXPERIENCE.test(answer)||!genericIntroPriceReference(current,answer))return false;
   const {isRecentPricingThread}=require("./priceFollowUpContext");
   if(!isRecentPricingThread(turns,turns.length-2,now))return false;
   if(preceding.pricingDeliveredAssessmentFollowUp===true){
@@ -128,22 +139,30 @@ function introAssessmentPriceClarification(language="zh"){
 // pelvic package or describe a full treatment as free.
 function ambiguousAssessmentOrTreatmentFeeReply(customerText, conversationHistory = [], language = "en") {
   const current = String(customerText || "").normalize("NFKC").trim();
-  if (!/^(?:how\s+much|berapa|brapa|brp|多少钱|多少錢|几多钱|幾多錢|几钱|幾錢)[\s?？。!！]*$/iu.test(current)) return null;
+  const bareFee = /^(?:how\s+much|berapa|brapa|brp|多少钱|多少錢|几多钱|幾多錢|几钱|幾錢)[\s?？。!！]*$/iu.test(current);
+  if (!bareFee && !EXTENDED_ASSESSMENT_PRICE.test(current)) return null;
   const turns = (Array.isArray(conversationHistory) ? conversationHistory : [])
     .filter(x => x?.role === "user" || x?.role === "assistant");
   const last = turns.at(-1), preceding = turns.at(-2);
-  if (!last || last.role !== "user" || String(last.content || "").trim() !== current ||
+  if (!last || last.role !== "user" || String(last.content || "").normalize("NFKC").trim() !== current ||
       !preceding || preceding.role !== "assistant" ||
       preceding.pricingStaffAuthored === true ||
       STAFF_MESSAGE.test(String(preceding.content || "").trim())) return null;
   const answer = String(preceding.content || "");
   if (!ASSESSMENT.test(answer) || !INTRO_EXPERIENCE.test(answer) ||
+      (!bareFee && !DISTINCT_INTRO_OFFER.test(answer)) ||
       !/(?:调理|調理|疗程|療程|护理|護理|放松|放鬆|treatment|rawatan)/iu.test(answer)) return null;
   const stamp = last.pricingCreatedAtMs, previous = preceding.pricingCreatedAtMs;
   if (!Number.isFinite(stamp) || !Number.isFinite(previous) ||
       stamp < previous || stamp - previous > 24 * 60 * 60 * 1000) return null;
-  const locale = /^[a-z\s?!.]+$/iu.test(current) ? "en" : String(language || "").toLowerCase();
-  return locale.startsWith("ms") && /^(?:berapa|brapa|brp)/iu.test(current)
+  // The current unambiguous fee question is stronger language evidence than
+  // a stale conversation-language default. Malay must not be treated as
+  // English merely because both use Latin characters.
+  const explicitMalay = /^(?:(?:nak\s+tahu|boleh\s+tahu)\s+)?(?:berapa|brapa|brp|harga|kos|bayaran)\b/iu.test(current);
+  const explicitEnglish = /^(?:(?:and|so|may i ask|please)\s+)?(?:how\s+much|what(?:'s| is)\s+(?:the\s+)?(?:price|cost|fee)|(?:price|cost|fee)(?:\s+(?:please|then))?)[\s?.!]*(?:is it|does it cost)?[\s?.!]*$/iu.test(current);
+  const locale = explicitMalay ? "ms" : explicitEnglish ? "en" :
+    /\p{Script=Han}/u.test(current) ? "zh" : String(language || "en").toLowerCase();
+  return locale.startsWith("ms")
     ? "Penilaian postur 1-ke-1 + sesi pengenalan adalah percuma 😊 Rawatan penuh adalah berasingan dan harganya perlu disahkan. Awak tanya tentang penilaian atau rawatan penuh?"
     : locale.startsWith("en")
       ? "Our 1-on-1 posture assessment + introductory experience is free 😊 A separate full treatment has its own price, which the centre can confirm. Did you mean the assessment or the full treatment?"
