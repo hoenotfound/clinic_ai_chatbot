@@ -752,7 +752,13 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
     // neutral acknowledgements, and never cross staff, a reset or a competing
     // named service. This keeps a cold welcome or random offer from pricing.
     for(let j=i-1;j>=floor;j--){
-      const prior=turns[j],before=pricingMessageText(prior).trim();
+      const prior=turns[j],rawBefore=pricingMessageText(prior).trim();
+      // A named ad prefill can also grant future-contact permission. Strip
+      // only that clause for historical evidence; the current-price gate is unchanged.
+      const permission=stripFutureFollowUpPermission(rawBefore);
+      const before=prior?.role==="user" && permission.hasFuturePermission &&
+        safeServiceFromCustomer(permission.text,services,serviceAliases)?.name===treatment
+        ? permission.text : rawBefore;
       if(isVerifiedStaffTurn(prior)) return null;
       if(prior?.role==="assistant"){
         if(namesOf(prior).some(n=>n!==treatment)) return null;
@@ -875,7 +881,10 @@ function resolveModelLedPricingDecision({
       if (at<now-24*3600000) break;
       if (turn.role!=="user") continue;
       if (typeof turn.content!=="string") return null;
-      const prior=pricingMessageText(turn).trim();
+      const rawPrior=pricingMessageText(turn).trim();
+      const permission=stripFutureFollowUpPermission(rawPrior);
+      const prior=permission.hasFuturePermission && safeServiceFromCustomer(permission.text,services,serviceAliases)?.name===intent.treatment
+        ? permission.text : rawPrior;
       if (!prior || RESET.test(prior) || REFUSAL.test(prior) ||
           AD_NEGATED_TOPIC.test(prior) || AD_BROAD_TOPIC.test(prior) ||
           hasClinicalMediaRisk(prior)) return null;
