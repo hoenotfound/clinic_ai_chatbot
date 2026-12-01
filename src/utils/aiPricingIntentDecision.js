@@ -735,7 +735,7 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
     if(!value || isVerifiedStaffTurn(turn) || !Number.isFinite(turn.pricingCreatedAtMs) ||
        turn.pricingCreatedAtMs<now-3*3600000 || turn.pricingCreatedAtMs>now+60000)return null;
     if(turn.role==="assistant")continue;
-    if(turn.role!=="user" || RESET.test(value)||REFUSAL.test(value)||SPECIFIC_ADMIN_FEE.test(value))return null;
+    if(turn.role!=="user" || typeof turn.content!=="string" || RESET.test(value)||REFUSAL.test(value)||SPECIFIC_ADMIN_FEE.test(value))return null;
     // A current or previous explicit safety/ownership request is never
     // commercial authority. Historical non-urgent suitability is text only.
     if(require("./attentionTriggers").checkKeywordTriggers(value))return null;
@@ -765,17 +765,38 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
       }
       const active=getActivePromotions(promotions,new Date(now)).filter(p=>p.linkedService===selected.name && p.sendOnPriceQuery===true);
       if(active.length!==1)return null;
+      const options=promotionPackages(active[0]);
+      // A generic amount question may show all packages of ONE established
+      // treatment. Do not widen a previous specific package selection or
+      // substitute another offer for a later-session price.
+      if(options.length>1 && between.some(t=>t.role==="user" &&
+        findMentionedPromotionPackages(options,pricingMessageText(t)).length>0))return null;
+      if(between.some(t=>t.role==="user" &&
+        /(?:下次|之后每次|之後每次|第二次|后续疗程|後續療程|subsequent|next session|second session|sesi seterusnya|sesi kedua)/iu.test(pricingMessageText(t))))return null;
       const prices=verifiedPricesForService(selected.name,promotions,current,turns,{allowTextOnlyOffers:true,now});
-      // This fallback deliberately handles only a single configured offer.
-      // Multi-package and subsequent-session decisions retain their own rules.
-      if(prices?.length!==1 || promotionPackages(active[0]).length!==1)return null;
+      if(!prices?.length || prices.length!==options.length)return null;
       return Object.freeze({type:"price",treatment:selected.name,source:"customer_engaged_single_offer",
         prices,servicePrice:null,clinicalHistory,clarifiedPriceService:selected.name});
     }
     if(hasFuturePromotionPermissionWithoutPrice(value))return null;
     if(hasClinicalMediaRisk(value)||PERIOD_HISTORY.test(value)){clinicalHistory=true;continue;}
     if(isolatedVerifiedAmountQuestion(value))continue;
-    if(!ENGAGED_BRIDGE.test(value) && !isBriefLocationHoursQuestion(value))return null;
+    // Ordinary answers to a delivered concern/scheduling prompt can carry
+    // context without enumerating each possible answer. Independent questions
+    // about another topic, commercial terms, refusal and unknown attachments
+    // cannot establish continuity. Current clinical and staff gates remain.
+    const previous=turns[i-1];
+    const prompt=pricingMessageText(previous);
+    const promptedAnswer=typeof turn.content==="string" && value.length<=100 &&
+      previous?.role==="assistant" && previous.pricingDeliveredBotMessage===true &&
+      !previous.verifiedOutboundImageUrl && !isVerifiedStaffTurn(previous) &&
+      /[?？]/u.test(prompt) &&
+      /(?:在意|困扰|困擾|想改善|主要|部位|情况|情況|方便|哪天|哪一天|星期|时间|時間|concern|improve|area|symptom|convenient|weekday|weekend|masa|bahagian|masalah|sesuai)/iu.test(prompt) &&
+      !/[?？]/u.test(value) && !hasExplicitPriceRequest(value) &&
+      !hasExplicitPackageOptionsRequest(value) && !AD_NEGATED_TOPIC.test(value) &&
+      !UNRELATED.test(value) &&
+      !/(?:另外|其他|其它|改做|换|換|\b(?:another|different|instead|switch)\b|\b(?:lain|tukar)\b)/iu.test(value);
+    if(!ENGAGED_BRIDGE.test(value) && !isBriefLocationHoursQuestion(value) && !promptedAnswer)return null;
     // A bare "all" describes concerns only after a real delivered question.
     if(/^(?:全部|都有|全部都有)/u.test(value) &&
        !(turns[i-1]?.role==="assistant" && turns[i-1].pricingDeliveredBotMessage===true &&
