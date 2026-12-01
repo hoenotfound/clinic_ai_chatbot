@@ -105,7 +105,7 @@ function isCampaignOpening(text) {
   const {valid,campaign}=rm68CampaignSettings();
   // Retain legacy recognition for already delivered campaign conversations.
   if(valid && ["both","dec6"].some(day=>
-    Object.values(campaign.firstReply[day]).some(copy=>normalize(copy)===normalize(raw))))return true;
+    Object.values(campaign.firstReply[day]).some(copy=>normalize(copy)===normalize(raw) || (raw.includes("\n\n") && normalize(raw.split("\n\n").slice(1).join("\n\n"))===normalize(copy)))))return true;
   return (raw.includes(INTRO_MARKER) && raw.includes("首次体验只需 RM68") &&
     raw.includes("全程约 1小时30分钟")) ||
     (raw.includes("Our limited-time breast wellness assessment + gentle pulse wave care offer") && raw.includes("First trial: RM68") && raw.includes("1 hour 30 minutes")) ||
@@ -155,7 +155,7 @@ function stillDiscussingCampaign(history, customerText) {
 // Campaign history supplies context for a complete short location question,
 // never a symptom location, treatment duration, or mixed booking/price request.
 function campaignAdministrativeKind(text){
-  if(standaloneLocationQuestion(text)||/^at where(?:\s+(?:ya|ah|lah|leh))?[?!.\s]*$/iu.test(String(text||"").trim()))return "location";
+  if(standaloneLocationQuestion(text,true)||/^at where(?:\s+(?:ya|ah|lah|leh))?[?!.\s]*$/iu.test(String(text||"").trim()))return "location";
   if(standaloneBusinessHoursQuestion(text))return "hours";
   return null;
 }
@@ -471,12 +471,14 @@ function selectCampaignReply({reply,fallback,history,customerText,language,now=D
 // gets its own reply. Only exact, recent, unanswered customer prefills count.
 // Ordinary location-only continuations remain text-only.
 function unansweredCampaignPrefill(history,customerText,now=Date.now()){
-  if(!campaignAdministrativeKind(customerText))return false;
+  if(!campaignAdministrativeKind(customerText)||isOtherTreatmentQuery(customerText))return false;
   const prior=priorCampaignTurns(history,customerText);
   const last=prior.at(-1);
   if(last?.role!=="user" || !isExactPrefill(last.content))return false;
+  if(prior.slice(0,-1).some(t=>t?.role==="assistant"&&isCampaignOpening(t.content)))return false;
   const at=last.pricingCreatedAtMs??Date.parse(last.created_at||last.createdAt||"");
   const end=Array.isArray(history)?history.at(-1):null;
+  if(end?.role!=="user" || normalize(end.content)!==normalize(customerText))return false;
   const currentAt=end?.pricingCreatedAtMs??Date.parse(end?.created_at||end?.createdAt||"");
   return Number.isFinite(at)&&Number.isFinite(currentAt)&&currentAt>=at&&
     currentAt-at<=15000&&currentAt<=Number(now)+60000&&Number(now)-currentAt<=300000;
@@ -500,7 +502,8 @@ function campaignContinuationPolicy({history,customerText,reply,now=Date.now(),v
     // availability request. Use the validated event copy only for the
     // genuinely unanswered burst, never for ordinary location questions.
     return {reply:pendingPrefill?[adminAnswer,firstReply(now,locale)].filter(Boolean).join("\n\n"):adminAnswer,
-      textOnly:true,blocksBooking:true,administrativeKind:adminKind};
+      textOnly:true,blocksBooking:true,administrativeKind:adminKind,
+      ...(pendingPrefill&&campaignDay(now)!=="expired"?{recoveredCampaignOpening:true}:{})};
   }
   const answer=campaignContextReply({history,customerText,now,language});
   // An old ad is context, not permission to control every later reply.
