@@ -1054,7 +1054,7 @@ async function runOnce({
           forceGeneral:generalOnly,
         });
     const campaignReminder=!unsafeTopic && !resetDecision && !candidate.staff_reply && !candidate.recovery_no_selection
-      ? secondaryCampaignServiceReminder({candidate,now:Number(now),language:replyLanguage}) : null;
+      ? secondaryCampaignServiceReminder({candidate,now:Number(now),language:replyLanguage,config:clinicConfig}) : null;
     // A question from staff gets one low-pressure nudge, not a treatment ad.
     const safeText=campaignReminder?.message || (candidate.recovery_no_selection
       ? recoveryNoSelectionReminderText(slot,replyLanguage,candidate.recovery_staff_has_replied===true || candidate.staff_reply===true)
