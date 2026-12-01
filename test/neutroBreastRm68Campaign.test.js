@@ -605,3 +605,25 @@ test("RM68 history does not reinterpret verified addresses, postcodes or busines
     assert.notEqual(result?.administrativeKind,"hours",customerText);
   }
 });
+
+test("Nov 30 rapid RM68 prefill and location retains unanswered campaign facts",()=>{
+ const now=Date.parse("2026-11-30T08:45:30Z");
+ const current="在哪里";
+ const burst=[{role:"user",content:FOLLOWUP_PREFILL,pricingCreatedAtMs:now-9000},{role:"user",content:current,pricingCreatedAtMs:now-8000}];
+ const {unansweredCampaignPrefill,secondaryCampaignServiceReminder}=require("../src/utils/neutroBreastRm68Campaign");
+ assert.equal(unansweredCampaignPrefill(burst,current,now),true);
+ assert.equal(unansweredCampaignPrefill([burst[0],{role:"assistant",content:firstReply(now)},burst[1]],current,now),false);
+ assert.equal(unansweredCampaignPrefill(burst,current,now+600000),false);
+ const result=campaignContinuationPolicy({history:burst,customerText:current,reply:"",now,language:"zh",branches:[{name:"PJ",address:"C-12-6, Dataran 3 Two Business Centre, Petaling Jaya"}]});
+ assert.match(result.reply,/RM68/u);
+ assert.match(result.reply,/12月5日/u);
+ assert.equal(result.blocksBooking,true);
+ assert.equal(result.textOnly,true);
+ const candidate={customer_texts:[current,FOLLOWUP_PREFILL],verified_meta_ad:true,ad_followup_source:"meta_ads",ad_followup_headline:creative.headline,ad_followup_body:creative.body};
+ const reminder=secondaryCampaignServiceReminder({candidate,now,language:"zh"});
+ assert.match(reminder.message,/12月5日/u);
+ assert.doesNotMatch(reminder.message,/RM68/u);
+ assert.equal(secondaryCampaignServiceReminder({candidate:{...candidate,customer_texts:["骨盆调理",FOLLOWUP_PREFILL]},now,language:"zh"}),null);
+ assert.equal(secondaryCampaignServiceReminder({candidate:{...candidate,verified_meta_ad:false},now,language:"zh"}),null);
+ assert.deepEqual(secondaryCampaignServiceReminder({candidate,now:expired,language:"zh"}),{stop:true});
+});

@@ -65,12 +65,12 @@ function recentVerifiedPricingSession(conversationHistory = [], customerText, no
 
 function shadowVerifiedPrice({
   source, treatment, customerText, conversationHistory, promotions,
-  clarifiedPriceService = null,
+  clarifiedPriceService = null, now = Date.now(),
 }) {
   if (!treatment || !source) return null;
   const prices = verifiedPricesForService(
     treatment, promotions, customerText, conversationHistory,
-    { clarifiedPriceService }
+    { clarifiedPriceService, now }
   );
   if (!prices?.length) return null;
   return Object.freeze({
@@ -130,7 +130,7 @@ const PRICE_TOPIC_CHANGE = /(?:换个|換個|另外|不要|不想|不考虑|不�
 // A standalone ad name, assistant suggestion or old staff message is not enough.
 function resolveDirectCustomerPackageRequest({
   customerText, conversationHistory, services, serviceAliases, promotions,
-  allowOfferEnquiries = false,
+  allowOfferEnquiries = false, now = Date.now(),
 } = {}) {
   const text = String(customerText || "").trim();
   // Keep the existing opt-in for package-only enquiries authoritative.
@@ -177,7 +177,7 @@ function resolveDirectCustomerPackageRequest({
       !responses.some(item => pricingMessageText(item).includes(service.name) ||
         (service.name === "骨盆调理" && pricingMessageText(item).includes("骨盆"))))
     return null;
-  const prices = verifiedPricesForService(service.name, promotions, text, turns);
+  const prices = verifiedPricesForService(service.name, promotions, text, turns,{now});
   if (!prices?.length) return null;
   return Object.freeze({
     source: "direct_customer_package_request", treatment: service.name,
@@ -185,7 +185,7 @@ function resolveDirectCustomerPackageRequest({
   });
 }
 function resolvePreviouslyQuotedSessionPrice({
-  customerText, conversationHistory, services, serviceAliases, promotions,
+  customerText, conversationHistory, services, serviceAliases, promotions, now=Date.now(),
 } = {}) {
   const confirmation = priorQuoteConfirmationPart(customerText);
   if (!confirmation) return null;
@@ -211,7 +211,7 @@ function resolvePreviouslyQuotedSessionPrice({
   }
   if (!service) return null;
   const prices = verifiedPricesForService(
-    service.name, promotions, customerText, turns
+    service.name, promotions, customerText, turns,{now}
   );
   const matched = prices?.filter(item => item.price === "RM" + amount) || [];
   // An amount that belongs to multiple packages is ambiguous, never guess.
@@ -275,6 +275,8 @@ function resolveShadowPriceException({
       source: "customer_returning_treatment_price", treatment: returning.name,
       customerText: text,
       conversationHistory: returningPricingHistory || conversationHistory, promotions,
+      now,
+
     });
   }
 
@@ -290,6 +292,8 @@ function resolveShadowPriceException({
         source:"customer_staff_result_price",treatment:selected.name,
         customerText:selected.priceText,conversationHistory,promotions,
         clarifiedPriceService:selected.name,
+        now,
+
       });
       if (verified)return verified;
     }
@@ -314,6 +318,8 @@ function resolveShadowPriceException({
       source: "customer_current_offer", treatment: currentOfferService.name,
       customerText: currentOfferRequestText(text, { modelOfferQuery }),
       conversationHistory: session, promotions,
+      now,
+
     });
     if (offer) return offer;
   }
@@ -338,6 +344,8 @@ function resolveShadowPriceException({
     const verified = shadowVerifiedPrice({
       source: "current_customer", treatment: mixed.treatment,
       customerText: mixed.priceText, conversationHistory: session, promotions,
+      now,
+
     });
     return verified ? Object.freeze({
       ...verified,
@@ -358,6 +366,8 @@ function resolveShadowPriceException({
       source: "customer_price_clarification", treatment: clarification,
       customerText: text, conversationHistory: session, promotions,
       clarifiedPriceService: clarification,
+      now,
+
     });
   }
   // Recover a service the customer explicitly chose after the bot provided
@@ -370,19 +380,21 @@ function resolveShadowPriceException({
       source:"customer_price_selection", treatment:recentSelection.name,
       customerText:text, conversationHistory:session, promotions,
       clarifiedPriceService:recentSelection.name,
+      now,
+
     });
     if (decision) return decision;
   }
 
   const packageRequest = resolveDirectCustomerPackageRequest({
     customerText: text, conversationHistory: session, services, serviceAliases,
-    promotions, allowOfferEnquiries,
+    promotions, allowOfferEnquiries, now,
   });
   if (packageRequest) return packageRequest;
 
   const quotedPriceConfirmation = resolvePreviouslyQuotedSessionPrice({
     customerText: text, conversationHistory: session, services, serviceAliases,
-    promotions,
+    promotions, now,
   });
   if (quotedPriceConfirmation) return quotedPriceConfirmation;
   // After a wrongly repeated "which treatment price?" question, "both"
@@ -397,6 +409,8 @@ function resolveShadowPriceException({
     const result = shadowVerifiedPrice({
       source: "customer_concern_both", treatment: bothContinuation.name,
       customerText: text, conversationHistory: session, promotions,
+      now,
+
     });
     if (result) return result;
   }
@@ -410,6 +424,8 @@ function resolveShadowPriceException({
     const result = shadowVerifiedPrice({
       source: "customer_concern_continuation", treatment: concernContinuation.name,
       customerText: text, conversationHistory: session, promotions,
+      now,
+
     });
     if (result) return result;
   }
@@ -422,6 +438,8 @@ function resolveShadowPriceException({
     const result = shadowVerifiedPrice({
       source: "recent_first_customer", treatment: first.name,
       customerText: text, conversationHistory: session, promotions,
+      now,
+
     });
     if (result) return result;
   }
@@ -434,6 +452,8 @@ function resolveShadowPriceException({
     const result = shadowVerifiedPrice({
       source: "continued_customer", treatment: continued.name,
       customerText: text, conversationHistory: session, promotions,
+      now,
+
     });
     if (result) return result;
   }
@@ -449,6 +469,8 @@ function resolveShadowPriceException({
     const verified=shadowVerifiedPrice({
       source:"customer_facial_concern_selection",treatment:facialChoice.name,
       customerText:text,conversationHistory:session,promotions,
+      now,
+
     });
     if(verified)return verified;
   }
@@ -463,6 +485,8 @@ function resolveShadowPriceException({
     const verified=shadowVerifiedPrice({
       source:"customer_engaged_single_treatment",treatment:engaged.name,
       customerText:text,conversationHistory:session,promotions,
+      now,
+
     });
     if(verified)return verified;
   }
@@ -474,6 +498,8 @@ function resolveShadowPriceException({
     const result = shadowVerifiedPrice({
       source:"customer_established_treatment", treatment:established.name,
       customerText:text, conversationHistory:session, promotions,
+      now,
+
     });
     if (result) return result;
   }
@@ -493,6 +519,8 @@ function resolveShadowPriceException({
     const quote = shadowVerifiedPrice({
       source: "meta_ad", treatment: advertised.treatment,
       customerText: text, conversationHistory: session, promotions,
+      now,
+
     });
     if (quote) return quote;
   }
@@ -523,6 +551,8 @@ function resolveShadowPriceException({
     source: decision.source, treatment: decision.treatment,
     customerText: text, conversationHistory: session, promotions,
     clarifiedPriceService: decision.clarifiedPriceService,
+    now,
+
   });
 }
 

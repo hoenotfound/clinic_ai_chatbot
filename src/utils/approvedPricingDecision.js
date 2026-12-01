@@ -134,7 +134,7 @@ function resolveApprovedPricingAssessment({
       customerText, conversationHistory, services, serviceAliases, now,
     });
     const confirmed = proof && verifiedPricesForService(proof.name, promotions,
-      proof.priceText, conversationHistory, {clarifiedPriceService:proof.name});
+      proof.priceText, conversationHistory, {clarifiedPriceService:proof.name,now});
     if (!proof || proof.name!==candidate.treatment ||
         candidate.clarifiedPriceService!==proof.name || !confirmed?.length ||
         confirmed.length!==prices.length ||

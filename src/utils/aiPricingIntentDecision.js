@@ -307,7 +307,7 @@ function verifiedMetaAdPriceAnchor({
       AD_NEGATED_TOPIC.test(current) || SPECIFIC_ADMIN_FEE.test(current))
     return null;
 
-  const activePriced = new Set(getActivePromotions(promotions)
+  const activePriced = new Set(getActivePromotions(promotions,new Date(now))
     .filter(p => p?.sendOnPriceQuery === true).map(p => p.linkedService));
   if (!activePriced.has(name)) return null;
   const creative = {
@@ -427,7 +427,7 @@ function resolveAiPricingDecision({
     });
     if (selected) {
       const prices = verifiedPricesForService(selected.name, promotions, selected.priceText,
-        conversationHistory, { clarifiedPriceService: selected.name });
+        conversationHistory, { clarifiedPriceService: selected.name, now });
       if (prices?.length) return Object.freeze({
         type:"price", treatment:selected.name, source:"customer_staff_result_price",
         clarifiedPriceService:selected.name, prices, servicePrice:null,
@@ -518,12 +518,12 @@ function resolveAiPricingDecision({
     anchor.treatment, promotions,
     currentOfferService ? currentOfferRequestText(current,
       { modelOfferQuery: packageQuery === true }) : current,
-    conversationHistory, { clarifiedPriceService, allowTextOnlyOffers: true }
+    conversationHistory, { clarifiedPriceService, allowTextOnlyOffers: true, now }
   );
   // Some clients configure prices directly on SERVICES without promotions.
   // Reuse that verified service text only when there is no active offer for
   // this treatment. A conflicting/uncertain active offer must fail closed.
-  const activeOffer = getActivePromotions(promotions).some(p => p.linkedService === anchor.treatment);
+  const activeOffer = getActivePromotions(promotions,new Date(now)).some(p => p.linkedService === anchor.treatment);
   const rawServicePrice = !activeOffer
     ? services.find(s => s.name === anchor.treatment)?.priceRange : null;
   // SERVICE.priceRange may contain expired marketing copy or ambiguous ranges.
@@ -702,7 +702,7 @@ function staleCommercialIntent({customerText,conversationHistory=[],services=[],
 // A standalone explicit price question can refer to the latest delivered
 // single-treatment explanation. A bounded scan allows same-topic messages,
 // but never treats automated copy, images or undelivered text as an anchor.
-function directDeliveredPriceReference({customerText,conversationHistory=[],services=[],serviceAliases=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}) {
+function directDeliveredPriceReference({customerText,conversationHistory=[],services=[],serviceAliases=[],resultMedia=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}) {
   const current=String(customerText||"").trim();
   if (!isStandalonePriceQuestion(current) || !hasCurrentPriceAmountRequest(current) ||
       hasClinicalMediaRisk(current) || SPECIFIC_ADMIN_FEE.test(current) ||
@@ -745,14 +745,28 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
         mentioned.length===1 && mentioned[0]==="1对1体态评估" &&
         /(?:安排|先|邀请|邀請|预约|預約|体验|體驗|\b(?:arrange|book|try|assessment|penilaian|tempah)\b)/iu.test(value);
       if(!intro && (mentioned.some(n=>n!==treatment)||hasCommercialReplyContent(value))) return null;
-      // An unlabelled image cannot establish which treatment it depicts.
-      if(t.verifiedOutboundImageUrl && !mentioned.includes(treatment)) return null;
+      // A caption can omit a service name. Bridge it ONLY using the exact
+      // stored delivered image URL, uniquely owned by that enabled service.
+      // The photo still cannot establish a treatment without customer/intro proof.
+      if(t.verifiedOutboundImageUrl && !mentioned.includes(treatment)){
+        const owners=[...new Set((Array.isArray(resultMedia)?resultMedia:[])
+          .filter(group=>group?.enabled===true && Array.isArray(group.items) &&
+            group.items.some(item=>item?.imageUrl===t.verifiedOutboundImageUrl))
+          .map(group=>group.service).filter(Boolean))];
+        if(owners.length!==1 || owners[0]!==treatment)return null;
+      }
     }
     // Require real customer participation before the explanation. Skip only
     // neutral acknowledgements, and never cross staff, a reset or a competing
     // named service. This keeps a cold welcome or random offer from pricing.
     for(let j=i-1;j>=floor;j--){
-      const prior=turns[j],before=pricingMessageText(prior).trim();
+      const prior=turns[j],rawBefore=pricingMessageText(prior).trim();
+      // A named ad prefill can also grant future-contact permission. Strip
+      // only that clause for historical evidence; the current-price gate is unchanged.
+      const permission=stripFutureFollowUpPermission(rawBefore);
+      const before=prior?.role==="user" && permission.hasFuturePermission &&
+        safeServiceFromCustomer(permission.text,services,serviceAliases)?.name===treatment
+        ? permission.text : rawBefore;
       if(isVerifiedStaffTurn(prior)) return null;
       if(prior?.role==="assistant"){
         if(namesOf(prior).some(n=>n!==treatment)) return null;
@@ -772,7 +786,7 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
 
 function resolveModelLedPricingDecision({
   modelIntent, customerText, conversationHistory = [], services = [],
-  serviceAliases = [], promotions = [], allowOfferEnquiries = false,
+  serviceAliases = [], promotions = [], resultMedia = [], allowOfferEnquiries = false,
   complimentaryAssessmentExperienceEnabled = false, now = Date.now(),
 } = {}) {
   const original = String(customerText || "").trim();
@@ -784,7 +798,7 @@ function resolveModelLedPricingDecision({
   // apply; an invalid or contradictory model label is not replaced.
   let intent = modelIntent;
   const directReference=directDeliveredPriceReference({
-    customerText:original,conversationHistory,services,serviceAliases,complimentaryAssessmentExperienceEnabled,now,
+    customerText:original,conversationHistory,services,serviceAliases,resultMedia,complimentaryAssessmentExperienceEnabled,now,
   });
   // Recover missing commercial metadata only from an explicit customer
   // request and this independently verified delivered explanation. A bare
@@ -875,7 +889,10 @@ function resolveModelLedPricingDecision({
       if (at<now-24*3600000) break;
       if (turn.role!=="user") continue;
       if (typeof turn.content!=="string") return null;
-      const prior=pricingMessageText(turn).trim();
+      const rawPrior=pricingMessageText(turn).trim();
+      const permission=stripFutureFollowUpPermission(rawPrior);
+      const prior=permission.hasFuturePermission && safeServiceFromCustomer(permission.text,services,serviceAliases)?.name===intent.treatment
+        ? permission.text : rawPrior;
       if (!prior || RESET.test(prior) || REFUSAL.test(prior) ||
           AD_NEGATED_TOPIC.test(prior) || AD_BROAD_TOPIC.test(prior) ||
           hasClinicalMediaRisk(prior)) return null;
@@ -946,7 +963,7 @@ function resolveModelLedPricingDecision({
   if (active.length!==1) return null;
   const options=promotionPackages(active[0]);
   const all=verifiedPricesForService(intent.treatment,promotions,"",[],
-    {allowTextOnlyOffers:true});
+    {allowTextOnlyOffers:true,now});
   if (!all?.length || all.length!==options.length) return null;
   const mentioned=findMentionedPromotionPackages(options,current);
   let prices=all;
@@ -1035,7 +1052,7 @@ function hasConflictingStaffPrice({treatment,conversationHistory=[],services=[],
   serviceAliases=[],promotions=[],now=Date.now()}={}){
   if (!treatment || !Array.isArray(conversationHistory)) return false;
   const candidates=serviceCandidates(services,serviceAliases);
-  const verified=verifiedPricesForService(treatment,promotions,"",[],{allowTextOnlyOffers:true});
+  const verified=verifiedPricesForService(treatment,promotions,"",[],{allowTextOnlyOffers:true,now});
   for(let i=conversationHistory.length-2;i>=0;i--){
     const turn=conversationHistory[i],at=turn?.pricingCreatedAtMs;
     if(!Number.isFinite(at)||at<now-24*3600000||at>now+60_000) break;
@@ -1081,7 +1098,7 @@ function hasConflictingStaffPrice({treatment,conversationHistory=[],services=[],
 // customer package selections that exactly match a verified legacy quote.
 function shouldBlockRejectedModelPricing({mode,modelIntent,semanticCandidate,
   semanticApproval,legacyApproval,hasSpecialDecision=false,customerText,
-  promotions=[]}={}){
+  promotions=[],now=Date.now()}={}){
   // Returning-treatment recovery proves the treatment, not permission to
   // widen a verified or requested package. Other protected paths stay intact.
   const returning=legacyApproval?.decision?.source==="customer_returning_treatment_price";
@@ -1093,7 +1110,7 @@ function shouldBlockRejectedModelPricing({mode,modelIntent,semanticCandidate,
   const legacy=legacyApproval?.decision;
   if(semanticCandidate)return true; // final commercial rejection
   if(modelIntent.promotionOption!=null){
-    const active=getActivePromotions(promotions)
+    const active=getActivePromotions(promotions,new Date(now))
       .filter(p=>p.linkedService===modelIntent.treatment && p.sendOnPriceQuery===true);
     const named=active.length===1
       ? findMentionedPromotionPackages(promotionPackages(active[0]),customerText):[];
@@ -1102,7 +1119,7 @@ function shouldBlockRejectedModelPricing({mode,modelIntent,semanticCandidate,
       legacy.prices[0].name===named[0].name);
   }
   if (Object.values(relativePackageReference(String(customerText||""))).some(Boolean)) {
-    const active=getActivePromotions(promotions)
+    const active=getActivePromotions(promotions,new Date(now))
       .filter(p=>p.linkedService===modelIntent.treatment && p.sendOnPriceQuery===true);
     if(active.length===1 && promotionPackages(active[0]).length>1) return true;
   }

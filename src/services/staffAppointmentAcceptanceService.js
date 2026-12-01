@@ -6,6 +6,7 @@ const webPushNotifications = require("./webPushNotificationService");
 const { markBookingReadyForContact } = require("./bookingReadyOutcomeService");
 const clinicConfig=require("../config/clinicConfig");
 const {verifiedStaffSlot}=require("../utils/verifiedStaffAppointmentSlot");
+const {localParts}=require("../utils/appointmentHoursGuard");
 
 const AGREED_TIME_REASON =
   "Booking ready: customer accepted a staff-offered time; clinic should finalize the appointment.";
@@ -30,7 +31,9 @@ function hasSpecificStaffTimeOffer(value) {
   const date = /(?:\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b|星期[一二三四五六日天]|周[一二三四五六日天]|週[一二三四五六日天]|\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|isnin|selasa|rabu|khamis|jumaat|sabtu|ahad)\b)/iu;
   const time = /(?:\b(?:[01]?\d|2[0-3])[:：.][0-5]\d\s*(?:a\.?m\.?|p\.?m\.?)?\b|\b(?:1[0-2]|0?[1-9])\s*(?:a\.?m\.?|p\.?m\.?)\b|(?:[一二三四五六七八九十]|\d{1,2})\s*[点點](?:半|[0-5]?\d\s*分)?)/iu;
   const isSchedulingOffer = /(?:方便吗|方便嗎|可以吗|可以嗎|合适吗|合適嗎|这个时间|這個時間|预约|預約|安排|时间你|時間你|works?\??|\bok(?:ay)?\s*[?？]|availab|time\s*slot|appointment|booking|temujanji|boleh\s*(?:tak|ke)|sesuai\s*(?:tak|ke))/iu;
-  return date.test(text) && time.test(text) && isSchedulingOffer.test(text);
+  const namedDate=/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}\b|\b\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/iu;
+  const directOffer=/\b(?:can|could)\s+(?:you|u)\s+make\s+it\b/iu;
+  return (date.test(text)||namedDate.test(text)) && time.test(text) && (isSchedulingOffer.test(text)||directOffer.test(text));
 }
 
 function isExplicitRescheduleOffer(value) {
@@ -138,6 +141,20 @@ function sameSpecificOfferedSlot(staffText, relayText) {
     (!offered.daypart || !relayed.daypart || offered.daypart === relayed.daypart);
 }
 
+// Only a short, explicitly rejected DIFFERENT clock time may bridge an
+// authenticated staff offer and a brief customer acceptance. Never use it
+// to infer a slot or silently confirm a CRM appointment.
+function recoverSplitStaffOffer(row,config,now){
+  if(!row?.prior_staff_message_id || !row.prior_staff_text || !row.prior_staff_at)return null;
+  const rejected=String(row.staff_text||"").normalize("NFKC").trim().match(/^(1[0-2]|0?[1-9])(?:(?:[:.]?)([0-5][0-9]))?\s*(am|pm)\s+(?:is\s+)?not\s+available(?:\s+ya)?[.!\s]*$/iu);
+  if(!rejected || !hasSpecificStaffTimeOffer(row.prior_staff_text))return null;
+  const slot=verifiedStaffSlot(row.prior_staff_text,new Date(row.prior_staff_at),now,config.hours);
+  if(!slot)return null;
+  const rejectedMinute=(Number(rejected[1])%12+(rejected[3].toLowerCase()==="pm"?12:0))*60+Number(rejected[2]||0);
+  if(localParts(slot)?.minute===rejectedMinute)return null;
+  return {...row,staff_message_id:row.prior_staff_message_id,staff_text:row.prior_staff_text,staff_at:row.prior_staff_at};
+}
+
 function createStaffAppointmentAcceptanceService({
   database = pool,
   publish = realtimeEvents.publish,
@@ -180,7 +197,8 @@ function createStaffAppointmentAcceptanceService({
       const selected = await client.query(
         [
           "SELECT staff.id AS staff_message_id, staff.content AS staff_text, staff.created_at AS staff_at,",
-          "       lead.id AS lead_id, lead.appointment_status, lead.stage_id AS old_stage_id, lead.appointment_at",
+          "       lead.id AS lead_id, lead.appointment_status, lead.stage_id AS old_stage_id, lead.appointment_at"+
+          (strictEvidence&&!modelStaffEvidence?", prior_offer.id AS prior_staff_message_id, prior_offer.content AS prior_staff_text, prior_offer.created_at AS prior_staff_at":""),
           "FROM messages inbound",
           "JOIN LATERAL (",
           "  SELECT m.id, m.content, m.sent_by_username, m.created_at",
@@ -197,6 +215,27 @@ function createStaffAppointmentAcceptanceService({
           "  WHERE l.contact_id = inbound.contact_id AND l.is_closed = false",
           "  ORDER BY l.created_at DESC, l.id DESC LIMIT 1",
           ") lead ON true",
+          ...(strictEvidence&&!modelStaffEvidence?[
+          "LEFT JOIN LATERAL (",
+          "  SELECT p.id,p.content,p.created_at FROM messages p WHERE p.contact_id=inbound.contact_id",
+          "    AND p.id=(SELECT max(q.id) FROM messages q WHERE q.contact_id=inbound.contact_id AND q.id<staff.id)",
+          "    AND p.role='assistant' AND p.sent_by_username=staff.sent_by_username",
+          "    AND p.sent_by_username NOT IN ('Follow-up automation','Consent request automation')",
+          "    AND p.whatsapp_message_id LIKE 'wamid.%' AND p.whatsapp_customer_mutation IS NULL",
+          "    AND p.is_forwarded IS DISTINCT FROM TRUE AND p.is_automated_follow_up IS DISTINCT FROM TRUE",
+          "    AND p.media_mime_type IS NULL AND p.media_url IS NULL",
+          "    AND COALESCE(p.delivery_status,'pending') IN ('pending','sent','delivered','read')",
+          "    AND p.created_at>=staff.created_at-interval '5 minutes' AND p.created_at<=staff.created_at",
+          // Only the newly added split-offer path requires three authenticated
+          // same-sender records; preserve existing direct-offer behaviour.
+          "    AND EXISTS (SELECT 1 FROM whatsapp_sender_message_context ic",
+          "      JOIN whatsapp_sender_message_context sc ON sc.conversation_id=ic.conversation_id AND sc.message_id=staff.id",
+          "      JOIN whatsapp_sender_message_context pc ON pc.conversation_id=ic.conversation_id AND pc.message_id=p.id",
+          "      JOIN whatsapp_sender_conversations conv ON conv.id=ic.conversation_id AND conv.contact_id=inbound.contact_id AND conv.state='bound'",
+          "      JOIN contacts owner ON owner.id=inbound.contact_id AND owner.whatsapp_sender_id=conv.sender_id",
+          "      WHERE ic.message_id=inbound.id AND NOT EXISTS (SELECT 1 FROM whatsapp_sender_coexistence_history_messages imported",
+          "        WHERE imported.sender_id=conv.sender_id AND imported.message_id IN (inbound.id,staff.id,p.id)))",
+          ") prior_offer ON true",]:[]),
           "WHERE inbound.id = $2 AND inbound.contact_id = $1 AND inbound.role = 'user'",
           "  AND staff.sent_by_username IS NOT NULL",
           "  AND staff.id = (SELECT MAX(previous.id) FROM messages previous",
@@ -216,6 +255,9 @@ function createStaffAppointmentAcceptanceService({
         [contactId, inboundMessageId]
       );
       let offer = selected.rows[0];
+      if(strictEvidence && !modelStaffEvidence && isBriefAcceptance(customerText) && offer && !hasSpecificStaffTimeOffer(offer.staff_text)) {
+        offer=recoverSplitStaffOffer(offer,config,now()) || offer;
+      }
       if (!offer && !modelStaffEvidence) {
         // The immediately preceding message may be an AI relay of an actual
         // staff offer. Require a same-slot staff message within 24 hours.
@@ -299,6 +341,7 @@ function createStaffAppointmentAcceptanceService({
         // to overwrite a booked slot. Staff must confirm the replacement.
         const changedConfirmedSlot = offer.appointment_status === "set" &&
           (isExplicitRescheduleOffer(offer.staff_text) ||
+            (strictEvidence && Number.isFinite(Date.parse(offer.appointment_at)) && Number.isFinite(Date.parse(verifiedStaffSlot(offer.staff_text,new Date(offer.staff_at),now(),config.hours))) && Date.parse(verifiedStaffSlot(offer.staff_text,new Date(offer.staff_at),now(),config.hours))!==Date.parse(offer.appointment_at)) ||
             conflictsWithConfirmedSlot(offer.staff_text, offer.appointment_at));
         if (offer.appointment_status !== "set" || changedConfirmedSlot) {
           const attentionUpdate = await client.query(
@@ -343,7 +386,7 @@ function createStaffAppointmentAcceptanceService({
 }
 const recordStaffAppointmentAcceptance = createStaffAppointmentAcceptanceService();
 module.exports = {
-  AGREED_TIME_REASON, isBriefAcceptance, isDirectBookingIntent, hasSpecificStaffTimeOffer,
+  AGREED_TIME_REASON, recoverSplitStaffOffer, isBriefAcceptance, isDirectBookingIntent, hasSpecificStaffTimeOffer,
   isExplicitRescheduleOffer, conflictsWithConfirmedSlot, sameSpecificOfferedSlot,
   createStaffAppointmentAcceptanceService,
   recordStaffAppointmentAcceptance,

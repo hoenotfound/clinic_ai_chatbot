@@ -774,7 +774,8 @@ test("verified 131060 recovery keeps neutral 2h, 6h and 20h messages after an or
   assert.ok(saved);
   assert.doesNotMatch(saved[2],/刚才的问题/,
    "verified recovery must use its neutral sequence rather than a one-time staff nudge");
-  assert.match(saved[2],/护理|评估/);
+  assert.match(saved[2],/资料|评估/);
+  assert.doesNotMatch(saved[2],/选择|选项|哪方面/);
   assert.equal(saved[8].mediaKey,null);
   assert.equal(saved[8].whatsappTemplate.recoveryNoSelection,true);
  }
@@ -1254,4 +1255,57 @@ test("generic staff messages mentioning video do not suppress 2h or 6h",()=>{
  assert.match(worker.CANDIDATES_SQL,/🎥.*这段影片简单介绍/);
  assert.match(worker.CANDIDATES_SQL,/跟你分享一位顾客/);
  assert.doesNotMatch(worker.CANDIDATES_SQL,/staff_caption\.content.*'\(\^\|\[\^\[:alpha:\]\]\)video/);
+});
+
+test("Secondary RM68 rapid-location follow-up uses approved event dates and no optional media or AI",async()=>{
+ const {FOLLOWUP_PREFILL}=require("../src/utils/neutroBreastRm68Campaign");
+ const row={...candidate,customer_texts:["在哪里",FOLLOWUP_PREFILL],
+  verified_meta_ad:true,ad_followup_source:"meta_ads",ad_followup_headline:"胸部护理 RM68",
+  ad_followup_body:"12月5日及6日 胸部评估 RM68",reply_language_preference:"zh"};
+ const f=fake({rows:[row]});
+ const config={businessName:"Neutro Sense TCM Centre",businessType:"tcm_clinic",services:[],serviceAliases:[]};
+ const result=await worker.runOnce({...f,env,now:new Date("2026-12-01T08:00:00Z"),getConfig:()=>config,
+  personalize20h:async()=>{throw Error("Campaign should not need AI");}});
+ assert.equal(result.accepted,1);
+ const saved=f.calls.find(x=>x.save)?.save;
+ assert.match(saved[2],/12月5日及6日/);
+ assert.doesNotMatch(saved[2],/RM68/);
+ assert.equal(saved[8].mediaKey,null);
+ const expiredRun=fake({rows:[row]});
+ const expiredResult=await worker.runOnce({...expiredRun,env,now:new Date("2026-12-07T08:00:00Z"),getConfig:()=>config});
+ assert.equal(expiredResult.accepted,0);
+ assert.equal(expiredRun.sends,0);
+ assert.ok(expiredRun.calls.some(x=>x.args?.includes("rm68_campaign_expired")));
+ // All service-window stages should preserve the event topic and skip generic video.
+ for(const slot of [6,20]){
+  const other=fake({rows:[{...row,slot_hours:slot}]});
+  await worker.runOnce({...other,env,now:new Date("2026-12-01T08:00:00Z"),getConfig:()=>config,
+   personalize20h:async()=>{throw Error("Campaign must not need AI");}});
+  const sent=other.calls.find(x=>x.save)?.save;
+  assert.match(sent[2],/12月5日及6日/);
+  assert.equal(sent[8].mediaKey,null);
+ }
+ const {secondaryCampaignServiceReminder}=require("../src/utils/neutroBreastRm68Campaign");
+ const base={candidate:row,now:Date.parse("2026-12-01T08:00:00Z"),language:"zh",config};
+ assert.equal(secondaryCampaignServiceReminder({...base,config:{...config,businessName:"Other TCM Centre"}}),null);
+ assert.equal(secondaryCampaignServiceReminder({...base,candidate:{...row,staff_reply:true}}),null);
+ assert.equal(secondaryCampaignServiceReminder({...base,candidate:{...row,customer_texts:["骨盆调理多少钱",FOLLOWUP_PREFILL]}}),null);
+ const otherClinic=fake({rows:[row]});
+ await worker.runOnce({...otherClinic,env,now:new Date("2026-12-01T08:00:00Z"),getConfig:()=>({...config,businessName:"Other TCM Centre"})});
+ assert.doesNotMatch(otherClinic.calls.find(x=>x.save)?.save?.[2]||"",/12月5日及6日/);
+ const stopped=fake({rows:[row],fresh:false});
+ await worker.runOnce({...stopped,env,now:new Date("2026-12-01T08:00:00Z"),getConfig:()=>config});
+ assert.equal(stopped.sends,0);
+});
+test("Secondary recovery follows information already shared by authenticated staff, without inferring treatment",async()=>{
+ const row={...candidate,recovery_no_selection:true,recovery_staff_has_replied:true,staff_reply:false,
+  customer_texts:["📎 [Customer sent a WhatsApp message that could not be displayed]"],reply_language_preference:"zh"};
+ const f=fake({rows:[row]});
+ assert.equal((await worker.runOnce({...f,env})).accepted,1);
+ const saved=f.calls.find(x=>x.save)?.save;
+ assert.match(saved[2],/资料/);
+ assert.doesNotMatch(saved[2],/选择|选项|骨盆|脉冲/);
+ assert.equal(saved[8].mediaKey,null);
+ assert.match(worker.CANDIDATES_SQL,/staff_context.conversation_id=sc.id/);
+ assert.match(worker.CANDIDATES_SQL,/imported_staff.message_id=staff_response.id/);
 });

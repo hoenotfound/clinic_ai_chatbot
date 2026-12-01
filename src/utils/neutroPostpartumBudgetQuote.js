@@ -57,7 +57,7 @@ function verifiedOptions(treatment, promotions, turns, now, customerText = "") {
   const campaign = active[0];
   const options = promotionPackages(campaign);
   const priced = verifiedPricesForService(
-    treatment, promotions, customerText, turns, { allowTextOnlyOffers: true }
+    treatment, promotions, customerText, turns, { allowTextOnlyOffers: true, now }
   );
   if (!priced?.length || !options.length || priced.length > 4 ||
       // The currently configured pelvic promotion is explicitly a two-package

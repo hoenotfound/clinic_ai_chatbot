@@ -252,3 +252,18 @@ test("model-interpreted acceptance requires the exact authenticated staff offer 
   const cancelled=harness({offerText,bookingStatus:"cancelled"});
   assert.equal(await cancelled.service(372,1476,"That works perfectly",{modelStaffEvidence:{id:1475,text:offerText}}),null);
 });
+
+test("Nov 29 split staff alternative is pending acceptance, not an automatic CRM write",()=>{
+ const {recoverSplitStaffOffer,hasSpecificStaffTimeOffer}=require("../src/services/staffAppointmentAcceptanceService");
+ const row={staff_message_id:25480,staff_text:"130pm not available ya",staff_at:"2026-11-29T07:25:00Z",
+   prior_staff_message_id:25479,prior_staff_text:"Dear can u make it Dec 20 at 12pm?",prior_staff_at:"2026-11-29T07:25:00Z"};
+ const config={hours:{weekly:{sunday:{open:"10:00",close:"18:00"}}}};
+ const at=new Date("2026-11-29T07:32:00Z");
+ assert.equal(hasSpecificStaffTimeOffer(row.prior_staff_text),true);
+ const {verifiedStaffSlot}=require("../src/utils/verifiedStaffAppointmentSlot");
+ const slot=verifiedStaffSlot(row.prior_staff_text,new Date(row.prior_staff_at),at,config.hours);
+ assert.equal(slot,"2026-12-20T04:00:00.000Z");
+ assert.equal(recoverSplitStaffOffer(row,config,at)?.staff_message_id,25479);
+ assert.equal(recoverSplitStaffOffer({...row,staff_text:"12pm not available ya"},config,at),null);
+ assert.equal(recoverSplitStaffOffer({...row,staff_text:"Sorry cannot make it"},config,at),null);
+});

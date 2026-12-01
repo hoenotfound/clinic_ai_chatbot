@@ -223,7 +223,7 @@ async function resolvePricePromotionForReply({
       // Settings may change while the accepted reply is in flight. Do not
       // attach artwork with different configured amounts to the text quote.
       const currentPrices=verifiedPricesForService(treatment,promotions,"",[],
-        {allowTextOnlyOffers:true});
+        {allowTextOnlyOffers:true,now});
       if (!currentPrices?.length || pricingDecision.prices.some(item =>
         !currentPrices.some(p=>p.name===item.name && p.price===item.price)))
         return skip("approved_package_price_changed");
@@ -237,7 +237,7 @@ async function resolvePricePromotionForReply({
   } else if (clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled === true) {
     const verified = verifiedPricesForService(
       treatment, promotions, customerText, conversationHistory,
-      { clarifiedPriceService: clarificationService }
+      { clarifiedPriceService: clarificationService, now }
     );
     if (!verified?.length) return skip("active_price_unverified");
     const requested = requestedPricePackages(

@@ -788,7 +788,7 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
     hasUnconfirmedMediaDelivery:async()=>unconfirmed};
   const context={reply,text,channel:"whatsapp",mediaLanguage:language,clinicConfig,commercialHistory,
    contact:{id:21},savedInbound:{id:41},wasFirstMessage:false,keywordReason:null,marketingStopQuestion:optOut,
-   fixedAdFirstReply:null,rm68CampaignContinuationTextOnly:false,reviewContinuationTextOnly:textOnly,
+   fixedAdFirstReply:null,rm68CampaignContinuationTextOnly:false,rm68RecoveredOpening:null,urgentSafety:false,reviewContinuationTextOnly:textOnly,
    repeatVisitPriceReply:null,pelvicPackageComparison:null,twoTreatmentQuote:null,comboOfferDecision:null,
    approvedPricingDecision:decision,pricingAuthorityRequired:true,verifiedPriceService:decision?services[0]:null,
    priceQuery:true,packageQuery:false,metaAdContext:null,details:null,numberedPricingSelection:null,shadowPriceException:null,scopedPackagePrice:null,
@@ -831,4 +831,43 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
  }
  const quoted=await run({mode:"legacy",reply:"骨盆调理 Package A RM388，Package B RM268"});
  assert.equal(quoted.writes.length,2);
+});
+
+
+test("RM68 enqueue deduplicates concurrent requests for the same sender/contact/artwork and reports skips",async()=>{
+ const records=[],checks=[],locks=[];
+ let tail=Promise.resolve();
+ const database={
+  query:async()=>({rows:[{eligible:true}],rowCount:1}),
+  connect:async()=>{
+   let unlock;
+   return {query:async(sql,args)=>{
+    if(sql.includes("SELECT c.whatsapp_sender_id AS sender_id"))return {rows:[{sender_id:9,created_at:new Date()}],rowCount:1};
+    if(sql.includes("pg_advisory_xact_lock")){
+     locks.push(args[0]); const prev=tail;tail=new Promise(resolve=>{unlock=resolve;});await prev;
+     return {rows:[],rowCount:1};
+    }
+    if(sql.includes("SELECT 1 FROM whatsapp_sender_ai_media_jobs")){
+     checks.push({sql,args});return {rows:records.filter(r=>r.sender===args[0]&&r.contact===args[1]&&r.image===args[2])};
+    }
+    if(sql.includes("INSERT INTO whatsapp_sender_ai_media_jobs")){
+     records.push({sender:args[0],contact:args[1],image:args[6]});return {rowCount:1,rows:[]};
+    }
+    if(sql==="COMMIT"||sql==="ROLLBACK"){unlock?.();unlock=null;}
+    return {rows:[],rowCount:1};
+   },release(){unlock?.();}};
+  },
+ };
+ const input={contactId:21,inboundMessageId:41,items:[{imageUrl:"/promo-images/45",caption:""}],kind:"promotion",campaignImageDedup:true};
+ // The real automation eligibility gate permits only the Neutro secondary sender.
+ const opts={database,env:{...approved,WHATSAPP_SECONDARY_SENDER_KEY:"neutro_secondary"}};
+ assert.equal(await worker.enqueue(input,{database,env:approved}),false);
+ const results=await Promise.all([worker.enqueue(input,opts),worker.enqueue({...input,inboundMessageId:42},opts)]);
+ assert.deepEqual(results.sort((a,b)=>String(a).localeCompare(String(b))),["duplicate",true]);
+ assert.equal(records.length,1);
+ assert.equal(await worker.enqueue({...input,inboundMessageId:43},opts),"duplicate");
+ assert.equal(locks[0],locks[1]);
+ assert.ok(checks.every(x=>x.sql.includes("sender_id=$1")&&x.sql.includes("state='pending'")&&x.sql.includes("state='claimed'")&&x.sql.includes("state='accepted'")));
+ assert.equal(await worker.enqueue({...input,contactId:22,inboundMessageId:44},opts),true);
+ assert.equal(records.length,2);
 });

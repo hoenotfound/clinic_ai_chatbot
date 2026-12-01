@@ -2363,7 +2363,7 @@ async function processIncomingMessage(
         const semanticCandidate = resolveModelLedPricingDecision({
           modelIntent:modelPricingIntent,customerText:text,conversationHistory: commercialHistory,
           services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
-          promotions:clinicConfig.promotions,
+          promotions:clinicConfig.promotions,resultMedia:clinicConfig.resultMedia,
           allowOfferEnquiries:clinicConfig.aiPricingOfferEnquiriesEnabled===true,
           complimentaryAssessmentExperienceEnabled:
             clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true,
@@ -3259,6 +3259,7 @@ async function processIncomingMessage(
     // Independent customer service evidence, not the old campaign or an AI
     // label alone, permits an ordinary treatment to resume its own media path.
     let rm68CampaignContinuationTextOnly = false;
+    let rm68RecoveredOpening = null;
     let rm68BlocksBooking = false;
     if (!flagged && !marketingStopQuestion && !keywordReason && !urgentSafety &&
         !isActiveSafetyConcern(text) && !hasClinicalMediaRisk(text) &&
@@ -3278,6 +3279,7 @@ async function processIncomingMessage(
         replyOverrideAudit.change("campaignContinuationPolicy",reply,campaign.reply);
         reply = campaign.reply;
         rm68CampaignContinuationTextOnly=campaign.textOnly;
+        if(campaign.recoveredCampaignOpening) rm68RecoveredOpening=campaign.reply;
         rm68BlocksBooking=campaign.blocksBooking;
         if (rm68BlocksBooking) {
           bookingReady=false;
@@ -3713,7 +3715,9 @@ async function processIncomingMessage(
     // send the fixed welcome text first, then use the sender-specific durable
     // WhatsApp image queue. Do not reuse the generic RM388 promo selector or
     // bypass billing/receipt, ownership, opt-out, or staff takeover checks.
-    if (!reviewContinuationTextOnly && fixedAdFirstReply?.campaignKey === "neutro_breast_rm68_2026") {
+    if (!reviewContinuationTextOnly && !flagged && !bookingReady && !urgentSafety &&
+        (fixedAdFirstReply?.campaignKey === "neutro_breast_rm68_2026" ||
+         (rm68RecoveredOpening && reply===rm68RecoveredOpening))) {
       const graphic = configuredFirstReplyImage({
         config: clinicConfig,
         businessName: clinicConfig.businessName,
@@ -3724,22 +3728,29 @@ async function processIncomingMessage(
           const imageId = Number(graphic.split("/").pop());
           const metadata = await promoImagesRepo.getPublicImageMetadata(imageId);
           if (metadata) {
+            const duplicate = await messagesRepo.wasMediaRecentlySent(contact.id,graphic,168) ||
+              await messagesRepo.hasUnconfirmedMediaDelivery(contact.id,graphic);
             const senderQueue = secondaryAiConversation
               ? secondaryAiMediaQueue
               : whatsappZeroCostGuard.enabled() ? whatsappResultMediaQueue : null;
-            if (senderQueue) {
+            if (duplicate) {
+              mediaReason = "neutro_breast_rm68_campaign_graphic_already_sent_or_pending";
+            } else if (senderQueue) {
               const queued = await senderQueue.enqueue({
                 contactId: contact.id,
                 inboundMessageId: savedInbound.id,
                 kind: "promotion",
+                campaignImageDedup: true,
                 items: [{
                   imageUrl: graphic,
                   caption: "",
                 }],
               });
-              mediaReason = queued
-                ? "neutro_breast_rm68_campaign_graphic_queued"
-                : "neutro_breast_rm68_campaign_media_not_enabled";
+              mediaReason = queued === "duplicate"
+                ? "neutro_breast_rm68_campaign_graphic_already_sent_or_pending"
+                : queued === true
+                  ? "neutro_breast_rm68_campaign_graphic_queued"
+                  : "neutro_breast_rm68_campaign_media_not_enabled";
             } else {
               mediaReason = "neutro_breast_rm68_campaign_media_queue_unavailable";
             }

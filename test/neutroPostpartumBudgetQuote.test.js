@@ -11,7 +11,9 @@ const { recentVerifiedPricingSession } =
 const { canRecoverTwoPriceInformationReview } =
   require("../src/utils/priceConversationRecovery");
 
-const now = Date.now();
+// Replay the historical offer while it was valid; the separate expiry case
+// explicitly evaluates December 1.
+const now = Date.parse("2026-11-17T08:00:00Z");
 const turn = (role, content, secondsBefore, staff = false) => ({
   role, content, pricingCreatedAtMs: now - secondsBefore * 1000,
   pricingStaffAuthored: staff,

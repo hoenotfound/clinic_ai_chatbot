@@ -788,7 +788,7 @@ test("Nov 27 Pulse Wave price replay resolves the delivered conversation in thre
    assert.match(reply.reply,/RM388/u);
    assert.match(reply.reply,localized);
    assert.ok(!reply.reply.includes(draft));
-   assert.equal(format(good).reply,good);
+   assert.equal(format(good).reply,good.replace("脉冲波调理",language==="en"?"Pulse Wave treatment":language==="ms"?"rawatan Pulse Wave":"脉冲波调理"));
    assert.equal(format(good).restored,false);
    assert.ok(!format(good+"\n"+draft).reply.includes(draft));
    const media=await resolvePricePromotionForReply({...input,language,aiPricingEnabled:true,pricingDecision:approval.decision,treatment:name,verifiedServiceFromText:name,textSendSucceeded:true,contactId:1,wasPromoRecentlySent:async()=>false,hasUnconfirmedMediaDelivery:async()=>false,now:new Date(now)});
@@ -863,4 +863,43 @@ test("Nov 27 Pulse Wave price replay resolves the delivered conversation in thre
  for(const reply of ["Harga satu ratus ringgit","Harga dua ratus","Harga untuk rawatan yang mana satu ya? RM388","Harga untuk rawatan yang mana satu ya? Harga satu ratus"]){
    assert.equal(isSafeUnquotedReply(reply),false,reply);
  }
+});
+
+test("Dec 1 pelvic ad prefill plus result photos preserves explicit price context",()=>{
+ const name="骨盆调理",current="多少钱？";
+ const intro="Hi～欢迎来到 Neutro Sense 😊\n\n想了解骨盆调理对吗～\n\n想问下，你目前比较困扰的是小腹凸、腰髋紧，还是体态不平衡呢？";
+ const bot=(content,ms,extra={})=>({...turn("assistant",content,ms),pricingDeliveredBotMessage:true,...extra});
+ const prior=turn("user","Hi～我对 Neutro Sense TCM 骨盆调理有兴趣，可以跟进我，有优惠也发我看看 😊",240000);
+ const input=args(current,name,{serviceAliases:[...serviceAliases,{alias:"骨盆",officialService:name}],
+   resultMedia:[{service:name,enabled:true,items:[{imageUrl:"/api/config/result-media/image/56"},{imageUrl:"/api/config/result-media/image/57"}]}],
+   conversationHistory:[prior,bot(intro,239000),
+    bot("这个是我们顾客护理后的 Before & After 😊\n从照片可以参考她当次在骨盆/下半身线条和整体体态视觉上的变化。每个人基础状态不同，实际变化会不一样哦～",238000,{verifiedOutboundImageUrl:"/api/config/result-media/image/56"}),
+    bot("再给你看一个顾客护理后的 Before & After 😊\n可以参考她当次在体态、下半身线条和整体视觉上的变化。实际效果还是会看每个人本身的状态哦～",237000,{verifiedOutboundImageUrl:"/api/config/result-media/image/57"}),turn("user",current,0)]});
+ for(const metadata of [{treatment:null,priceQuery:false},{treatment:"3D 小颜术",priceQuery:true}]){
+  const a={...input,modelIntent:{...input.modelIntent,...metadata}};
+  const d=resolveModelLedPricingDecision(a);
+  assert.equal(d?.treatment,name);
+  assert.deepEqual(d?.prices.map(p=>p.price),["RM388","RM268"]);
+  assert.equal(resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:d}).reason,"approved");
+ }
+ const withoutProof={...input,resultMedia:[],modelIntent:{...input.modelIntent,treatment:null,priceQuery:false}};
+ assert.equal(resolveModelLedPricingDecision(withoutProof),null);
+ const conflict={...withoutProof,resultMedia:[...input.resultMedia,{service:"3D 小颜术",enabled:true,items:[{imageUrl:"/api/config/result-media/image/57"}]}]};
+ assert.equal(resolveModelLedPricingDecision(conflict),null);
+ const consentOnly={...input,customerText:prior.content,conversationHistory:[prior]};
+ assert.equal(resolveModelLedPricingDecision(consentOnly),null);
+});
+test("Verified price fallback localizes canonical service and package display names",()=>{
+ const {localizedPriceServiceName,localizedPricePackageTitle}=require("../src/utils/verifiedPriceReply");
+ assert.equal(localizedPriceServiceName("脉冲波调理","en"),"Pulse Wave treatment");
+ assert.equal(localizedPriceServiceName("骨盆调理","ms"),"rawatan pelvis");
+ assert.equal(localizedPriceServiceName("骨盆调理","zh"),"骨盆调理");
+ assert.equal(localizedPricePackageTitle("尊享护理配套｜2小时30分钟","en"),"Premium Care Package｜2h 30min");
+ const a=args("How much?","骨盆调理");
+ const d=resolveModelLedPricingDecision(a);
+ const out=ensureVerifiedPriceReply({...a,reply:"Let me check.",treatment:d.treatment,pricingDecision:d,priceRequested:true,language:"en",priceOnlyResponse:true});
+ assert.match(out.reply,/Pelvic treatment/u);
+ assert.match(out.reply,/RM388/u);
+ assert.match(out.reply,/RM268/u);
+ assert.doesNotMatch(out.reply,/骨盆调理/u);
 });
