@@ -77,6 +77,7 @@ async function enqueue({ contactId, inboundMessageId, items, kind="result", sequ
     throw new Error("Invalid strict-RM0 result image plan");
   }
   const client = await db.connect();
+  let insertedCount=0;
   try {
     await client.query("BEGIN");
     if(campaignImageDedup===true)await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[`rm68-primary-media:${contactId}`]);
@@ -88,13 +89,14 @@ async function enqueue({ contactId, inboundMessageId, items, kind="result", sequ
             (status='sent' AND updated_at>=NOW()-INTERVAL '7 days')) LIMIT 1`,[contactId,items[index].imageUrl]);
         if(existing.rows?.length)continue;
       }
-      await client.query(
+      const inserted=await client.query(
         `INSERT INTO whatsapp_result_media_queue
            (contact_id,inbound_message_id,sequence_no,media_kind,image_url,caption,next_attempt_at)
          VALUES ($1,$2,$3,$4,$5,$6,now()+interval '1 second')
          ON CONFLICT(inbound_message_id,sequence_no) DO NOTHING`,
         [contactId,inboundMessageId,index+sequenceOffset,kind,items[index].imageUrl,items[index].caption||""]
       );
+      insertedCount+=Number(inserted.rowCount||0);
     }
     await client.query("COMMIT");
   } catch (error) {
@@ -103,6 +105,7 @@ async function enqueue({ contactId, inboundMessageId, items, kind="result", sequ
   } finally {
     client.release();
   }
+  if(campaignImageDedup===true && insertedCount===0)return "duplicate";
   wake(1000);
   return true;
 }
