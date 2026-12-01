@@ -197,8 +197,8 @@ function createStaffAppointmentAcceptanceService({
       const selected = await client.query(
         [
           "SELECT staff.id AS staff_message_id, staff.content AS staff_text, staff.created_at AS staff_at,",
-          "       lead.id AS lead_id, lead.appointment_status, lead.stage_id AS old_stage_id, lead.appointment_at,",
-          "       prior_offer.id AS prior_staff_message_id, prior_offer.content AS prior_staff_text, prior_offer.created_at AS prior_staff_at",
+          "       lead.id AS lead_id, lead.appointment_status, lead.stage_id AS old_stage_id, lead.appointment_at"+
+          (strictEvidence&&!modelStaffEvidence?", prior_offer.id AS prior_staff_message_id, prior_offer.content AS prior_staff_text, prior_offer.created_at AS prior_staff_at":""),
           "FROM messages inbound",
           "JOIN LATERAL (",
           "  SELECT m.id, m.content, m.sent_by_username, m.created_at",
@@ -215,6 +215,7 @@ function createStaffAppointmentAcceptanceService({
           "  WHERE l.contact_id = inbound.contact_id AND l.is_closed = false",
           "  ORDER BY l.created_at DESC, l.id DESC LIMIT 1",
           ") lead ON true",
+          ...(strictEvidence&&!modelStaffEvidence?[
           "LEFT JOIN LATERAL (",
           "  SELECT p.id,p.content,p.created_at FROM messages p WHERE p.contact_id=inbound.contact_id",
           "    AND p.id=(SELECT max(q.id) FROM messages q WHERE q.contact_id=inbound.contact_id AND q.id<staff.id)",
@@ -225,7 +226,7 @@ function createStaffAppointmentAcceptanceService({
           "    AND p.media_mime_type IS NULL AND p.media_url IS NULL",
           "    AND COALESCE(p.delivery_status,'pending') IN ('pending','sent','delivered','read')",
           "    AND p.created_at>=staff.created_at-interval '5 minutes' AND p.created_at<=staff.created_at",
-          ") prior_offer ON true",
+          ") prior_offer ON true",]:[]),
           "WHERE inbound.id = $2 AND inbound.contact_id = $1 AND inbound.role = 'user'",
           "  AND staff.sent_by_username IS NOT NULL",
           "  AND staff.id = (SELECT MAX(previous.id) FROM messages previous",
@@ -331,7 +332,7 @@ function createStaffAppointmentAcceptanceService({
         // to overwrite a booked slot. Staff must confirm the replacement.
         const changedConfirmedSlot = offer.appointment_status === "set" &&
           (isExplicitRescheduleOffer(offer.staff_text) ||
-            (strictEvidence && verifiedStaffSlot(offer.staff_text,new Date(offer.staff_at),now(),config.hours)!==new Date(offer.appointment_at).toISOString()) ||
+            (strictEvidence && Number.isFinite(Date.parse(offer.appointment_at)) && Date.parse(verifiedStaffSlot(offer.staff_text,new Date(offer.staff_at),now(),config.hours))!==Date.parse(offer.appointment_at)) ||
             conflictsWithConfirmedSlot(offer.staff_text, offer.appointment_at));
         if (offer.appointment_status !== "set" || changedConfirmedSlot) {
           const attentionUpdate = await client.query(
