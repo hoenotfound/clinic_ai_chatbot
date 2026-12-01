@@ -24,6 +24,7 @@ const {classifyVerifiedTreatmentTurn,isStoppedDecision,
 const {resolveAdFollowUpTreatment,neutralMixedAdFollowUp}=
   require("../utils/adFollowUpTreatment");
 const {detectConversationLanguage}=require("../utils/chatLanguage");
+const {secondaryCampaignServiceReminder}=require("../utils/neutroBreastRm68Campaign");
 const {adaptNeutroAppointmentInvitation}=require("../utils/appointmentInviteContinuity");
 const {resolveStaffDiscussedFollowUpTopic,assessFollowUpTopicSafety,staffTopicFeatureEnabled}=
   require("../utils/followUpCurrentTopic");
@@ -1032,18 +1033,21 @@ async function runOnce({
           clinicConfig,
           forceGeneral:generalOnly,
         });
+    const campaignReminder=!unsafeTopic && !resetDecision && !candidate.staff_reply && !candidate.recovery_no_selection
+      ? secondaryCampaignServiceReminder({candidate,now:Date.now(),language:replyLanguage}) : null;
+    if(campaignReminder?.stop)continue;
     // A question from staff gets one low-pressure nudge, not a treatment ad.
-    const safeText=candidate.recovery_no_selection
-      ? recoveryNoSelectionReminderText(slot,replyLanguage)
+    const safeText=campaignReminder?.message || (candidate.recovery_no_selection
+      ? (candidate.staff_reply ? gentleStaffQuestionNudge(replyLanguage) : recoveryNoSelectionReminderText(slot,replyLanguage))
       : candidate.staff_reply && candidate.staff_question
-        ? gentleStaffQuestionNudge(replyLanguage) : localized;
+        ? gentleStaffQuestionNudge(replyLanguage) : localized);
     // Do not burn a one-shot attempt for a language we cannot establish.
     if(!safeText)continue;
     const staffVideoSent=candidate.staff_video_sent===true ||
       candidate.staff_video_placeholder_sent===true;
     // Do not consume a one-shot follow-up attempt or send media from a
     // configured 2h/6h rule until secondary media has independent approval.
-    if(candidate.media_key && !staffVideoSent && !generalOnly && !candidate.staff_reply &&
+    if(!campaignReminder && candidate.media_key && !staffVideoSent && !generalOnly && !candidate.staff_reply &&
        !candidate.recovery_no_selection &&
        env.WHATSAPP_SECONDARY_AI_MEDIA_ENABLED!=="true")continue;
     // Atomic unique one-shot claim across Render worker instances.
@@ -1101,14 +1105,14 @@ async function runOnce({
       }
       if(!await preSendCheck()){await fail("sender_followup_policy_changed");continue;}
       phase="media_selection";
-      const selectedVideo=!staffVideoSent && !candidate.recovery_no_selection &&
+      const selectedVideo=!campaignReminder && !staffVideoSent && !candidate.recovery_no_selection &&
         !candidate.staff_reply && !generalOnly &&
         !candidate.media_key && slot!==20 &&
         env.WHATSAPP_SECONDARY_AI_MEDIA_ENABLED==="true" ? videoSelection({
           slot,treatmentInterest:followupTreatment,
           env,clinicConfig,storage:mediaStorage,
         }) : null;
-      let key=(staffVideoSent || generalOnly || candidate.staff_reply ||
+      let key=(campaignReminder || staffVideoSent || generalOnly || candidate.staff_reply ||
         candidate.recovery_no_selection) ? null
         : candidate.media_key || selectedVideo?.mediaKey || null;
       // Stop reusing an immutable video that Meta already rejected with a
@@ -1166,7 +1170,7 @@ async function runOnce({
         ?textWithoutVideo(replyLanguage):safeText;
       let aiMode=null;
       phase="ai_generation";
-      const contextualAiEnabled = !candidate.recovery_no_selection && !generalOnly &&
+      const contextualAiEnabled = !campaignReminder && !candidate.recovery_no_selection && !generalOnly &&
         (slot===20
           ? env.WHATSAPP_SECONDARY_20H_AI_PERSONALIZATION_ENABLED==="true"
           : env.WHATSAPP_SECONDARY_EARLY_AI_FOLLOWUPS_ENABLED==="true");
