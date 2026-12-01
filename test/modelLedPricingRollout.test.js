@@ -1031,3 +1031,28 @@ test("Actual server information-review recovery keeps clinical and handoff prote
   assert.equal(blocked.engagedPriceCandidate,null,JSON.stringify(options));
  }
 });
+
+
+test("Longer generic fee questions distinguish a separate complimentary assessment from established paid treatment",()=>{
+ const {unresolvedIntroAssessmentPriceReference,ambiguousAssessmentOrTreatmentFeeReply}=require("../src/utils/complimentaryAssessmentExperience");
+ for(const [question,language,intro] of [
+  ["请问价格是多少？","zh","我们可以安排免费的1对1体态评估+体验，正式疗程会另外收费。"],
+  ["那样请问价格方面呢？","zh","先做1对1体态评估+体验，之后再决定正式护理疗程。"],
+  ["What is the price?","en","Our 1-on-1 assessment and introductory experience is free. Full treatment is separate."],
+  ["Berapa harga?","ms","Penilaian postur bersama sesi pengenalan adalah percuma. Rawatan penuh berasingan."],
+ ]){
+  const history=[turn("user","3D 小颜术",3000),{...turn("assistant",intro,1000),pricingDeliveredBotMessage:true},turn("user",question,0)];
+  const input={customerText:question,conversationHistory:history,services,serviceAliases,enabled:true,now};
+  assert.equal(unresolvedIntroAssessmentPriceReference(input),true,question);
+  const clarification=ambiguousAssessmentOrTreatmentFeeReply(question,history,language);
+  assert.match(clarification,language==="zh"?/免费/u:language==="ms"?/percuma/u:/free/u);
+  assert.doesNotMatch(clarification,/RM388/u);
+  assert.equal(unresolvedIntroAssessmentPriceReference({...input,enabled:false}),false);
+  assert.equal(unresolvedIntroAssessmentPriceReference({...input,conversationHistory:history.map((t,i)=>i===1?{...t,pricingDeliveredBotMessage:false}:t)}),false);
+ }
+ const question="请问价格是多少？";
+ const history=[turn("user","3D 小颜术",3000),{...turn("assistant","先安排中医师为你做1对1评估，了解你的整体状态，再进行体验。你这星期哪一天方便？",1000),pricingDeliveredBotMessage:true},turn("user",question,0)];
+ assert.equal(unresolvedIntroAssessmentPriceReference({customerText:question,conversationHistory:history,enabled:true,services,serviceAliases,now}),false);
+ const explicit="正式疗程价格是多少？";
+ assert.equal(unresolvedIntroAssessmentPriceReference({customerText:explicit,conversationHistory:[...history.slice(0,-1),turn("user",explicit,0)],enabled:true,services,serviceAliases,now}),false);
+});
