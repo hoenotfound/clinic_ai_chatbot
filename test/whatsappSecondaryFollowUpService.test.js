@@ -1276,6 +1276,23 @@ test("Secondary RM68 rapid-location follow-up uses approved event dates and no o
  assert.equal(expiredResult.accepted,0);
  assert.equal(expiredRun.sends,0);
  assert.ok(expiredRun.calls.some(x=>x.args?.includes("rm68_campaign_expired")));
+ // All service-window stages should preserve the event topic and skip generic video.
+ for(const slot of [6,20]){
+  const other=fake({rows:[{...row,slot_hours:slot}]});
+  await worker.runOnce({...other,env,now:new Date("2026-12-01T08:00:00Z"),getConfig:()=>config,
+   personalize20h:async()=>{throw Error("Campaign must not need AI");}});
+  const sent=other.calls.find(x=>x.save)?.save;
+  assert.match(sent[2],/12月5日及6日/);
+  assert.equal(sent[8].mediaKey,null);
+ }
+ const {secondaryCampaignServiceReminder}=require("../src/utils/neutroBreastRm68Campaign");
+ const base={candidate:row,now:Date.parse("2026-12-01T08:00:00Z"),language:"zh",config};
+ assert.equal(secondaryCampaignServiceReminder({...base,config:{...config,businessName:"Other TCM Centre"}}),null);
+ assert.equal(secondaryCampaignServiceReminder({...base,candidate:{...row,staff_reply:true}}),null);
+ assert.equal(secondaryCampaignServiceReminder({...base,candidate:{...row,customer_texts:["骨盆调理多少钱",FOLLOWUP_PREFILL]}}),null);
+ const otherClinic=fake({rows:[row]});
+ await worker.runOnce({...otherClinic,env,now:new Date("2026-12-01T08:00:00Z"),getConfig:()=>({...config,businessName:"Other TCM Centre"})});
+ assert.doesNotMatch(otherClinic.calls.find(x=>x.save)?.save?.[2]||"",/12月5日及6日/);
  const stopped=fake({rows:[row],fresh:false});
  await worker.runOnce({...stopped,env,now:new Date("2026-12-01T08:00:00Z"),getConfig:()=>config});
  assert.equal(stopped.sends,0);
