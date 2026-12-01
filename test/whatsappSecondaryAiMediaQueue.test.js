@@ -743,7 +743,7 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
  const {resolveModelLedPricingDecision}=require("../src/utils/aiPricingIntentDecision");
  const {resolveApprovedPricingAssessment}=require("../src/utils/approvedPricingDecision");
  const {resolvePricePromotionForReply,selectPromoDuplicateCheck}=require("../src/utils/pricePromotionTrigger");
- const {containsApprovedPriceAmount,allowsApprovedPromotionWithoutTextQuote,ensureVerifiedPriceReply,preserveVerifiedModelQuote}=require("../src/utils/verifiedPriceReply");
+ const {containsApprovedPriceAmount,allowsApprovedPromotionWithoutTextQuote,ensureVerifiedPriceReply,preserveVerifiedModelQuote,revalidateEngagedPriceDecision}=require("../src/utils/verifiedPriceReply");
  const {resolveAiReplyAuthorityMode}=require("../src/utils/neutroAiReplyAuthority");
  const {planPromotionMediaPacing}=require("../src/utils/resultMediaPacing");
  const {resolveNeutroComboMediaPricingDecision}=require("../src/utils/neutroComboOfferReply");
@@ -775,7 +775,7 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
  assert.equal(approval.reason,"approved");
  async function run({reply="目前有两个护理配套哦 😊",language="zh",mode="enabled",decision=approval.decision,
    accepted=true,attention=false,queueOwner=true,duplicate=false,unconfirmed=false,optOut=false,
-   textOnly=false,expired=false,disabled=false,recovered=false,clinical=false,priceChanged=false,wrongAmount=false}={}){
+   textOnly=false,expired=false,disabled=false,recovered=false,clinical=false,priceChanged=false,wrongAmount=false,changedBeforeText=false}={}){
   if(recovered)decision={...decision,source:"customer_engaged_single_offer",clinicalHistory:clinical};
   const writes=[],audits=[],queueCalls=[];
   const client={query:async(sql,args)=>{
@@ -812,12 +812,14 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
    Object.assign(context,{engagedPriceHistory:commercialHistory,staffPriceConflict:false,rejectedModelPricing:false,
     unresolvedAssessmentPrice:false,recoveryOther:false,serviceQuery:true,serviceQuerySource:"customer_message",
     isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,hasClinicalMediaRisk:()=>false,
-    clearReplyLanguageMismatch:()=>false,ensureVerifiedPriceReply,preserveVerifiedModelQuote,
+    clearReplyLanguageMismatch:()=>false,ensureVerifiedPriceReply,preserveVerifiedModelQuote,revalidateEngagedPriceDecision,
     replyOverrideAudit:{change(){}}});
    if(wrongAmount)context.reply="骨盆调理 Package A RM388, Package B RM268, RM999";
+   const changePrice=()=>{clinicConfig.promotions=promotions.map(p=>({...p,packages:p.packages.map((v,i)=>
+    i===0?{...v,pricing:{...v.pricing,offer:399},caption:v.caption.replace("388","399"),mediaTranslations:{}}:v)}));};
+   if(changedBeforeText)changePrice();
    vm.runInNewContext(finalPriceFragment,context);
-   if(priceChanged)clinicConfig.promotions=promotions.map(p=>({...p,packages:p.packages.map((v,i)=>
-    i===0?{...v,pricing:{...v.pricing,offer:399},caption:v.caption.replace("388","399"),mediaTranslations:{}}:v)}));
+   if(priceChanged)changePrice();
   }
   await vm.runInNewContext("(async()=>{\n"+fragment+"\n})()",context);
   return {writes,audits,queueCalls,reply:context.reply,textOnly:context.reviewContinuationTextOnly};
@@ -857,6 +859,13 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
  for(const options of [{clinical:true},{attention:true},{accepted:false},{duplicate:true},{unconfirmed:true},{optOut:true},{expired:true},{priceChanged:true},{queueOwner:false},{disabled:true}]){
   const blocked=await run({recovered:true,textOnly:true,...options});
   assert.equal(blocked.writes.length,0,JSON.stringify(options));
+ }
+ for(const options of [{expired:true},{changedBeforeText:true}]){
+  const outdated=await run({recovered:true,reply:"骨盆调理 Package A RM388，Package B RM268",...options});
+  assert.doesNotMatch(outdated.reply,/RM(?:388|268|399)/u);
+  assert.match(outdated.reply,/重新确认/u);
+  assert.equal(outdated.textOnly,true);
+  assert.equal(outdated.writes.length,0);
  }
  const quoted=await run({mode:"legacy",reply:"骨盆调理 Package A RM388，Package B RM268"});
  assert.equal(quoted.writes.length,2);
