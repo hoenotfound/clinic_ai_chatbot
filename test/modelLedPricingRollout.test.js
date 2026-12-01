@@ -864,3 +864,37 @@ test("Nov 27 Pulse Wave price replay resolves the delivered conversation in thre
    assert.equal(isSafeUnquotedReply(reply),false,reply);
  }
 });
+
+test("Dec 1 pelvic ad prefill plus result photos preserves explicit price context",()=>{
+ const name="骨盆调理",current="多少钱？";
+ const intro="Hi～欢迎来到 Neutro Sense 😊\n\n想了解骨盆调理对吗～\n\n想问下，你目前比较困扰的是小腹凸、腰髋紧，还是体态不平衡呢？";
+ const bot=(content,ms,extra={})=>({...turn("assistant",content,ms),pricingDeliveredBotMessage:true,...extra});
+ const prior=turn("user","Hi～我对 Neutro Sense TCM 骨盆调理有兴趣，可以跟进我，有优惠也发我看看 😊",240000);
+ const input=args(current,name,{serviceAliases:[...serviceAliases,{alias:"骨盆",officialService:name}],
+   conversationHistory:[prior,bot(intro,239000),
+    bot("这个是我们顾客护理后的 Before & After 😊 从照片可以参考她当次在骨盆/下半身线条和整体体态视觉上的变化。",238000,{verifiedOutboundImageUrl:"https://example.test/a-result"}),
+    bot("再给你看一个顾客护理后的 Before & After 😊 可以参考她当次在骨盆、下半身线条和整体视觉上的变化。",237000,{verifiedOutboundImageUrl:"https://example.test/b-result"}),turn("user",current,0)]});
+ for(const metadata of [{treatment:null,priceQuery:false},{treatment:"3D 小颜术",priceQuery:true}]){
+  const a={...input,modelIntent:{...input.modelIntent,...metadata}};
+  const d=resolveModelLedPricingDecision(a);
+  assert.equal(d?.treatment,name);
+  assert.deepEqual(d?.prices.map(p=>p.price),["RM388","RM268"]);
+  assert.equal(resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:d}).reason,"approved");
+ }
+ const consentOnly={...input,customerText:prior.content,conversationHistory:[prior]};
+ assert.equal(resolveModelLedPricingDecision(consentOnly),null);
+});
+test("Verified price fallback localizes canonical service and package display names",()=>{
+ const {localizedPriceServiceName,localizedPricePackageTitle}=require("../src/utils/verifiedPriceReply");
+ assert.equal(localizedPriceServiceName("脉冲波调理","en"),"Pulse Wave treatment");
+ assert.equal(localizedPriceServiceName("骨盆调理","ms"),"rawatan pelvis");
+ assert.equal(localizedPriceServiceName("骨盆调理","zh"),"骨盆调理");
+ assert.equal(localizedPricePackageTitle("尊享护理配套｜2小时30分钟","en"),"Premium Care Package｜2h 30min");
+ const a=args("How much?","骨盆调理");
+ const d=resolveModelLedPricingDecision(a);
+ const out=ensureVerifiedPriceReply({...a,reply:"Let me check.",treatment:d.treatment,pricingDecision:d,priceRequested:true,language:"en",priceOnlyResponse:true});
+ assert.match(out.reply,/Pelvic treatment/u);
+ assert.match(out.reply,/RM388/u);
+ assert.match(out.reply,/RM268/u);
+ assert.doesNotMatch(out.reply,/骨盆调理/u);
+});
