@@ -496,7 +496,7 @@ function preserveVerifiedModelQuote({reply,treatment,prices,firstTrialQuote}={})
 // Preserve a bounded multi-service quote only when every line independently
 // passes the same fact validator as a single quote. No inferred price, voucher
 // condition, combined package or treatment identity can be added by the model.
-function preserveVerifiedTwoTreatmentDraft({reply,quote,customerText,promotions,conversationHistory,services=[],serviceAliases=[]}={}){
+function preserveVerifiedTwoTreatmentDraft({reply,quote,customerText,promotions,conversationHistory,services=[],serviceAliases=[],now=Date.now()}={}){
   if(quote?.source!=="verified_two_separate_treatments" ||
      !Array.isArray(quote.prices) || quote.prices.length!==2 ||
      new Set(quote.prices.map(p=>p.treatment)).size!==2 ||
@@ -518,7 +518,7 @@ function preserveVerifiedTwoTreatmentDraft({reply,quote,customerText,promotions,
   for(const entry of quote.prices){
     if(!["first_trial","current_offer"].includes(entry.label))return null;
     const verified=verifiedPricesForService(entry.treatment,promotions,customerText,conversationHistory,
-      {allowTextOnlyOffers:true});
+      {allowTextOnlyOffers:true,now});
     if(verified?.length!==1 || verified[0].afterVoucher ||
        verified[0].price!==entry.amount || verified[0].sessionsIncluded>1)return null;
     const candidate=candidates.find(item=>item.name===entry.treatment);
@@ -606,8 +606,9 @@ function ensureVerifiedPriceReply({
   }
   if(preserveNaturalReply && verifiedTwoTreatmentQuote?.source==="verified_two_separate_treatments"){
     const natural=preserveVerifiedTwoTreatmentDraft({reply,quote:verifiedTwoTreatmentQuote,
-      customerText,promotions,conversationHistory,services,serviceAliases});
-    return {reply:natural ?? verifiedTwoTreatmentQuote.reply,
+      customerText,promotions,conversationHistory,services,serviceAliases,now});
+    const localized=verifiedTwoTreatmentQuote.prices.reduce((value,item)=>value.replaceAll(item.treatment,localizedPriceServiceName(item.treatment,language)),natural ?? verifiedTwoTreatmentQuote.reply);
+    return {reply:localized,
       restored:natural===null,verifiedQuote:true};
   }
   const aiLed = pricingDecision !== undefined;
@@ -622,9 +623,9 @@ function ensureVerifiedPriceReply({
       const locale = String(language || "").toLowerCase();
       return {
         reply: locale.startsWith("ms")
-          ? `Harga terkini untuk ${treatment} perlu disahkan oleh pihak pusat dahulu ya 😊`
+          ? `Harga terkini untuk ${localizedPriceServiceName(treatment,locale)} perlu disahkan oleh pihak pusat dahulu ya 😊`
           : locale.startsWith("en")
-            ? `Our centre needs to confirm the current price for ${treatment} 😊`
+            ? `Our centre needs to confirm the current price for ${localizedPriceServiceName(treatment,locale)} 😊`
             : `${treatment} 的最新价格需要由门店帮你确认哦 😊`,
         restored: true,
       };
