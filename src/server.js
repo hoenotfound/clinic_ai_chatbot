@@ -3746,9 +3746,11 @@ async function processIncomingMessage(
                   caption: "",
                 }],
               });
-              mediaReason = queued
-                ? "neutro_breast_rm68_campaign_graphic_queued"
-                : "neutro_breast_rm68_campaign_media_not_enabled";
+              mediaReason = queued === "duplicate"
+                ? "neutro_breast_rm68_campaign_graphic_already_sent_or_pending"
+                : queued === true
+                  ? "neutro_breast_rm68_campaign_graphic_queued"
+                  : "neutro_breast_rm68_campaign_media_not_enabled";
             } else {
               mediaReason = "neutro_breast_rm68_campaign_media_queue_unavailable";
             }
