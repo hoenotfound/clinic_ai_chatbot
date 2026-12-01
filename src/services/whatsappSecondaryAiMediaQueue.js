@@ -146,7 +146,7 @@ function validItem(item){
   }catch{return false;}
 }
 async function enqueue({
-  contactId,inboundMessageId,items,kind="promotion",solicitedPricing=false,sequenceOffset=0,
+  contactId,inboundMessageId,items,kind="promotion",solicitedPricing=false,sequenceOffset=0,campaignImageDedup=false,
 },{database=pool,env=process.env}={}){
   if(!enabled(env)) return false;
   if(!Number.isSafeInteger(contactId)||contactId<=0||
@@ -183,7 +183,21 @@ async function enqueue({
          originalAdsOnlyCutoff(env)]
     );
     if(owner.rowCount!==1){await client.query("ROLLBACK");return false;}
+    if(campaignImageDedup===true){
+      // Serialize only this narrow campaign plan, not normal promotion sends.
+      // The worker transitions pending -> claimed -> accepted atomically.
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[
+        `rm68-media:${owner.rows[0].sender_id}:${contactId}`]);
+    }
     for(let i=0;i<items.length;i++){
+      if(campaignImageDedup===true){
+        const existing=await client.query(`SELECT 1 FROM whatsapp_sender_ai_media_jobs
+          WHERE sender_id=$1 AND contact_id=$2 AND image_url=$3 AND media_kind='promotion'
+          AND ((state='pending' AND expires_at>NOW()) OR state='claimed' OR
+            (state='accepted' AND updated_at>=NOW()-INTERVAL '7 days')) LIMIT 1`,
+          [owner.rows[0].sender_id,contactId,items[i].imageUrl]);
+        if(existing.rows?.length)continue;
+      }
       await client.query(
         `INSERT INTO whatsapp_sender_ai_media_jobs
           (sender_id,contact_id,inbound_message_id,sequence_no,
