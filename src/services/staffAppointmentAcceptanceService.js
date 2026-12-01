@@ -226,6 +226,15 @@ function createStaffAppointmentAcceptanceService({
           "    AND p.media_mime_type IS NULL AND p.media_url IS NULL",
           "    AND COALESCE(p.delivery_status,'pending') IN ('pending','sent','delivered','read')",
           "    AND p.created_at>=staff.created_at-interval '5 minutes' AND p.created_at<=staff.created_at",
+          // Only the newly added split-offer path requires three authenticated
+          // same-sender records; preserve existing direct-offer behaviour.
+          "    AND EXISTS (SELECT 1 FROM whatsapp_sender_message_context ic",
+          "      JOIN whatsapp_sender_message_context sc ON sc.conversation_id=ic.conversation_id AND sc.message_id=staff.id",
+          "      JOIN whatsapp_sender_message_context pc ON pc.conversation_id=ic.conversation_id AND pc.message_id=p.id",
+          "      JOIN whatsapp_sender_conversations conv ON conv.id=ic.conversation_id AND conv.contact_id=inbound.contact_id AND conv.state='bound'",
+          "      JOIN contacts owner ON owner.id=inbound.contact_id AND owner.whatsapp_sender_id=conv.sender_id",
+          "      WHERE ic.message_id=inbound.id AND NOT EXISTS (SELECT 1 FROM whatsapp_sender_coexistence_history_messages imported",
+          "        WHERE imported.sender_id=conv.sender_id AND imported.message_id IN (inbound.id,staff.id,p.id)))",
           ") prior_offer ON true",]:[]),
           "WHERE inbound.id = $2 AND inbound.contact_id = $1 AND inbound.role = 'user'",
           "  AND staff.sent_by_username IS NOT NULL",
@@ -332,7 +341,7 @@ function createStaffAppointmentAcceptanceService({
         // to overwrite a booked slot. Staff must confirm the replacement.
         const changedConfirmedSlot = offer.appointment_status === "set" &&
           (isExplicitRescheduleOffer(offer.staff_text) ||
-            (strictEvidence && Number.isFinite(Date.parse(offer.appointment_at)) && Date.parse(verifiedStaffSlot(offer.staff_text,new Date(offer.staff_at),now(),config.hours))!==Date.parse(offer.appointment_at)) ||
+            (strictEvidence && Number.isFinite(Date.parse(offer.appointment_at)) && Number.isFinite(Date.parse(verifiedStaffSlot(offer.staff_text,new Date(offer.staff_at),now(),config.hours))) && Date.parse(verifiedStaffSlot(offer.staff_text,new Date(offer.staff_at),now(),config.hours))!==Date.parse(offer.appointment_at)) ||
             conflictsWithConfirmedSlot(offer.staff_text, offer.appointment_at));
         if (offer.appointment_status !== "set" || changedConfirmedSlot) {
           const attentionUpdate = await client.query(
