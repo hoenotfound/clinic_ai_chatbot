@@ -1098,7 +1098,7 @@ function hasConflictingStaffPrice({treatment,conversationHistory=[],services=[],
 // customer package selections that exactly match a verified legacy quote.
 function shouldBlockRejectedModelPricing({mode,modelIntent,semanticCandidate,
   semanticApproval,legacyApproval,hasSpecialDecision=false,customerText,
-  promotions=[]}={}){
+  promotions=[],now=Date.now()}={}){
   // Returning-treatment recovery proves the treatment, not permission to
   // widen a verified or requested package. Other protected paths stay intact.
   const returning=legacyApproval?.decision?.source==="customer_returning_treatment_price";
@@ -1110,7 +1110,7 @@ function shouldBlockRejectedModelPricing({mode,modelIntent,semanticCandidate,
   const legacy=legacyApproval?.decision;
   if(semanticCandidate)return true; // final commercial rejection
   if(modelIntent.promotionOption!=null){
-    const active=getActivePromotions(promotions)
+    const active=getActivePromotions(promotions,new Date(now))
       .filter(p=>p.linkedService===modelIntent.treatment && p.sendOnPriceQuery===true);
     const named=active.length===1
       ? findMentionedPromotionPackages(promotionPackages(active[0]),customerText):[];
@@ -1119,7 +1119,7 @@ function shouldBlockRejectedModelPricing({mode,modelIntent,semanticCandidate,
       legacy.prices[0].name===named[0].name);
   }
   if (Object.values(relativePackageReference(String(customerText||""))).some(Boolean)) {
-    const active=getActivePromotions(promotions)
+    const active=getActivePromotions(promotions,new Date(now))
       .filter(p=>p.linkedService===modelIntent.treatment && p.sendOnPriceQuery===true);
     if(active.length===1 && promotionPackages(active[0]).length>1) return true;
   }
