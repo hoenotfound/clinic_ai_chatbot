@@ -788,7 +788,7 @@ test("Nov 27 Pulse Wave price replay resolves the delivered conversation in thre
    assert.match(reply.reply,/RM388/u);
    assert.match(reply.reply,localized);
    assert.ok(!reply.reply.includes(draft));
-   assert.equal(format(good).reply,good);
+   assert.equal(format(good).reply,good.replace("脉冲波调理",language==="en"?"Pulse Wave treatment":language==="ms"?"rawatan Pulse Wave":"脉冲波调理"));
    assert.equal(format(good).restored,false);
    assert.ok(!format(good+"\n"+draft).reply.includes(draft));
    const media=await resolvePricePromotionForReply({...input,language,aiPricingEnabled:true,pricingDecision:approval.decision,treatment:name,verifiedServiceFromText:name,textSendSucceeded:true,contactId:1,wasPromoRecentlySent:async()=>false,hasUnconfirmedMediaDelivery:async()=>false,now:new Date(now)});
