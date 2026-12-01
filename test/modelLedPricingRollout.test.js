@@ -871,9 +871,10 @@ test("Dec 1 pelvic ad prefill plus result photos preserves explicit price contex
  const bot=(content,ms,extra={})=>({...turn("assistant",content,ms),pricingDeliveredBotMessage:true,...extra});
  const prior=turn("user","Hi～我对 Neutro Sense TCM 骨盆调理有兴趣，可以跟进我，有优惠也发我看看 😊",240000);
  const input=args(current,name,{serviceAliases:[...serviceAliases,{alias:"骨盆",officialService:name}],
+   resultMedia:[{service:name,enabled:true,items:[{imageUrl:"/api/config/result-media/image/56"},{imageUrl:"/api/config/result-media/image/57"}]}],
    conversationHistory:[prior,bot(intro,239000),
-    bot("这个是我们顾客护理后的 Before & After 😊 从照片可以参考她当次在骨盆/下半身线条和整体体态视觉上的变化。",238000,{verifiedOutboundImageUrl:"https://example.test/a-result"}),
-    bot("再给你看一个顾客护理后的 Before & After 😊 可以参考她当次在骨盆、下半身线条和整体视觉上的变化。",237000,{verifiedOutboundImageUrl:"https://example.test/b-result"}),turn("user",current,0)]});
+    bot("这个是我们顾客护理后的 Before & After 😊\n从照片可以参考她当次在骨盆/下半身线条和整体体态视觉上的变化。每个人基础状态不同，实际变化会不一样哦～",238000,{verifiedOutboundImageUrl:"/api/config/result-media/image/56"}),
+    bot("再给你看一个顾客护理后的 Before & After 😊\n可以参考她当次在体态、下半身线条和整体视觉上的变化。实际效果还是会看每个人本身的状态哦～",237000,{verifiedOutboundImageUrl:"/api/config/result-media/image/57"}),turn("user",current,0)]});
  for(const metadata of [{treatment:null,priceQuery:false},{treatment:"3D 小颜术",priceQuery:true}]){
   const a={...input,modelIntent:{...input.modelIntent,...metadata}};
   const d=resolveModelLedPricingDecision(a);
@@ -881,6 +882,10 @@ test("Dec 1 pelvic ad prefill plus result photos preserves explicit price contex
   assert.deepEqual(d?.prices.map(p=>p.price),["RM388","RM268"]);
   assert.equal(resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:d}).reason,"approved");
  }
+ const withoutProof={...input,resultMedia:[],modelIntent:{...input.modelIntent,treatment:null,priceQuery:false}};
+ assert.equal(resolveModelLedPricingDecision(withoutProof),null);
+ const conflict={...withoutProof,resultMedia:[...input.resultMedia,{service:"3D 小颜术",enabled:true,items:[{imageUrl:"/api/config/result-media/image/57"}]}]};
+ assert.equal(resolveModelLedPricingDecision(conflict),null);
  const consentOnly={...input,customerText:prior.content,conversationHistory:[prior]};
  assert.equal(resolveModelLedPricingDecision(consentOnly),null);
 });
