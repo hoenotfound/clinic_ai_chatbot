@@ -1054,14 +1054,14 @@ async function runOnce({
           forceGeneral:generalOnly,
         });
     const campaignReminder=!unsafeTopic && !resetDecision && !candidate.staff_reply && !candidate.recovery_no_selection
-      ? secondaryCampaignServiceReminder({candidate,now:Date.now(),language:replyLanguage}) : null;
+      ? secondaryCampaignServiceReminder({candidate,now:Number(now),language:replyLanguage}) : null;
     // A question from staff gets one low-pressure nudge, not a treatment ad.
     const safeText=campaignReminder?.message || (candidate.recovery_no_selection
       ? recoveryNoSelectionReminderText(slot,replyLanguage,candidate.recovery_staff_has_replied===true || candidate.staff_reply===true)
       : candidate.staff_reply && candidate.staff_question
         ? gentleStaffQuestionNudge(replyLanguage) : localized);
     // Do not burn a one-shot attempt for a language we cannot establish.
-    if(!safeText)continue;
+    if(!safeText&&!campaignReminder?.stop)continue;
     const staffVideoSent=candidate.staff_video_sent===true ||
       candidate.staff_video_placeholder_sent===true;
     // Do not consume a one-shot follow-up attempt or send media from a
