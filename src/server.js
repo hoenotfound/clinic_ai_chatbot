@@ -45,7 +45,7 @@ const { resolveNeutroPostpartumBudgetQuote } = require("./utils/neutroPostpartum
 const { resolveNeutroComboOfferReply, resolveContextualNeutroComboQuestion, resolveNeutroComboMediaPricingDecision } = require("./utils/neutroComboOfferReply");
 const { resolveApprovedPricingAssessment } = require("./utils/approvedPricingDecision");
 const { resolveVerifiedPriceFollowUpService } = require("./utils/priceFollowUpContext");
-const { ensureVerifiedPriceReply, verifiedPricesForService, guardUnfulfilledPriceQuote, containsApprovedPriceAmount, isSafeUnquotedReply, allowsApprovedPromotionWithoutTextQuote } = require("./utils/verifiedPriceReply");
+const { ensureVerifiedPriceReply, verifiedPricesForService, guardUnfulfilledPriceQuote, containsApprovedPriceAmount, preserveVerifiedModelQuote, isSafeUnquotedReply, allowsApprovedPromotionWithoutTextQuote } = require("./utils/verifiedPriceReply");
 const { guardUnconfirmedMediaPromise } = require("./utils/unconfirmedMediaPromiseGuard");
 const { needsUnverifiedPulseDepthReview } = require("./utils/neutroUnverifiedPulseDepth");
 const { improveRepeatedPriceClarification } = require("./utils/repeatedPriceClarification");
@@ -2318,16 +2318,9 @@ async function processIncomingMessage(
         complimentaryAssessmentExperienceEnabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true,
       });
       engagedPriceCandidate = recover(commercialHistory);
-      if (!engagedPriceCandidate && commercialHistory.length>=18) {
-        try {
-          const extended = await conversationStore.getPricingHistoryForContact(contact.id,{throughMessageId:savedInbound.id});
-          if(Array.isArray(extended)) {
-            engagedPriceHistory=secondaryAiConversation?scopeRecoveryCommercialHistory(extended):extended;
-            engagedPriceCandidate=recover(engagedPriceHistory);
-          }
-        } catch(error) {
-          console.warn("[Pricing] bounded context unavailable",error?.code||"unknown");
-        }
+      if (!engagedPriceCandidate && commercialHistory.length>=18 && Array.isArray(returningPricingHistory)) {
+        engagedPriceHistory=returningPricingHistory;
+        engagedPriceCandidate=recover(engagedPriceHistory);
       }
     }
     // A structured informational review of an isolated, independently
@@ -3605,7 +3598,11 @@ async function processIncomingMessage(
         !rm68CampaignContinuationTextOnly && !fixedAdFirstReply && !repeatVisitPriceReply &&
         !pelvicPackageComparison && !twoTreatmentQuote && !comboOfferDecision && !recoveryOther) {
       const clinicalHistory=approvedPricingDecision.clinicalHistory===true;
-      const completeQuote=approvedPricingDecision.prices.every(p=>containsApprovedPriceAmount(reply,{prices:[p]}));
+      const firstTrialQuote=approvedPricingDecision.prices.length===1 &&
+        clinicConfig.promotions.some(p=>p.linkedService===approvedPricingDecision.treatment &&
+          p.sendOnPriceQuery===true && /\bfirst[\s-]*trial\b/iu.test(p.name||""));
+      const completeQuote=Boolean(preserveVerifiedModelQuote({reply,treatment:approvedPricingDecision.treatment,
+        prices:approvedPricingDecision.prices,firstTrialQuote}));
       if (clinicalHistory || reviewContinuationTextOnly || !completeQuote) {
         const checked=ensureVerifiedPriceReply({customerText:text,reply:" "+approvedPricingDecision.treatment,
           treatment:approvedPricingDecision.treatment,pricingDecision:approvedPricingDecision,
@@ -3913,10 +3910,11 @@ async function processIncomingMessage(
       // with independently verified First Trial context, not a second media
       // selector. The same safety, pause, language, duplicate and provider
       // rules therefore apply to ordinary and repeat-session promotions.
-      const semanticQuoteMismatch = approvedPricingDecision?.source === "model_led_customer_context" &&
+      const semanticQuoteMismatch = ["model_led_customer_context","customer_engaged_single_offer"].includes(approvedPricingDecision?.source) &&
         !comboMediaPricingDecision && !approvedPricingDecision.prices.every(p =>
           containsApprovedPriceAmount(reply,{prices:[p]})) &&
-        !(resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" &&
+        !(approvedPricingDecision?.source==="model_led_customer_context" &&
+          resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" &&
           allowsApprovedPromotionWithoutTextQuote({reply,decision:approvedPricingDecision}));
       if (semanticQuoteMismatch) pricingMediaSkipReason="approved_text_quote_changed";
       const promoBundle = (twoTreatmentQuote && !comboMediaPricingDecision) ||
