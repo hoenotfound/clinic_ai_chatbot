@@ -9,7 +9,7 @@ const {deliveryOnlySql,deliveryOnlyEnabled}=require("../utils/whatsappSecondaryD
 const {pool}=require("../db/db");
 const {temporaryStaffConversationSql}=require('../utils/temporaryStaffConversation');
 const {serviceReplyAnchorSql,gentleStaffQuestionNudge,staffQuestionSql,
- staffPendingSql,staffBookingCoordinationSql}=require("../utils/whatsappSecondaryStaffReplyPolicy");
+ staffPendingSql,staffBookingCoordinationSql,verifiedStaffReplySql}=require("../utils/whatsappSecondaryStaffReplyPolicy");
 const {pendingCancellationFollowupAllowedSql}=require("../utils/appointmentCancellationSafety");
 const messagesRepo=require("../db/messagesRepo");
 const contactsRepo=require("../db/contactsRepo");
@@ -341,8 +341,19 @@ const RECOVERY_REMINDER_TEXT=Object.freeze({
     20:"Hai 😊 Sekadar susulan terakhir. Jika ada soalan atau ingin aturkan penilaian, boleh balas mesej ini bila-bila masa.",
   }),
 });
-function recoveryNoSelectionReminderText(slot,language){
-  return (RECOVERY_REMINDER_TEXT[["zh","en","ms"].includes(language)?language:"zh"]||{})[slot]||null;
+function recoveryNoSelectionReminderText(slot,language,staffHasReplied=false){
+  const locale=["zh","en","ms"].includes(language)?language:"zh";
+  if(staffHasReplied){
+    // Staff have discussed the enquiry but the actual inbound is unavailable.
+    // Don't infer selection, mention an unseen treatment or attach media.
+    const staffCopy={
+      zh:{2:"您好 😊 同事刚才已分享了一些资料，如果还有想了解的地方，可以直接回复我们哦～",6:"如果对同事刚才分享的资料有任何疑问，欢迎告诉我们 😊",20:"Hi 😊 之后若想进一步了解或安排评估，随时回复我们就好～"},
+      en:{2:"Hi 😊 Our team shared some information earlier. Feel free to reply if you have any questions.",6:"If anything in the information our team shared needs clarification, just let us know 😊",20:"Hi 😊 Feel free to reply anytime if you'd like more information or an assessment."},
+      ms:{2:"Hai 😊 Pasukan kami telah berkongsi maklumat tadi. Jika ada soalan, boleh balas mesej ini.",6:"Jika ada pertanyaan tentang maklumat yang dikongsi oleh pasukan kami, beritahu kami ya 😊",20:"Hai 😊 Boleh balas bila-bila masa jika mahu maklumat lanjut atau penilaian."},
+    };
+    return staffCopy[locale][slot]||null;
+  }
+  return (RECOVERY_REMINDER_TEXT[locale]||{})[slot]||null;
 }
 
 const CUSTOMER_FOLLOWUP_GUARD_SQL=String.raw`
@@ -566,6 +577,15 @@ const CANDIDATES_SQL=`
    first_reply.text AS first_reply_text,
    first_reply.staff_reply,first_reply.staff_question,
    ${RECOVERY_NO_SELECTION_SQL} AS recovery_no_selection,
+   CASE WHEN ${RECOVERY_NO_SELECTION_SQL} THEN EXISTS (
+     SELECT 1 FROM messages staff_response
+     JOIN whatsapp_sender_message_context staff_context
+       ON staff_context.message_id=staff_response.id AND staff_context.conversation_id=sc.id
+     WHERE staff_response.contact_id=c.id AND staff_response.role='assistant'
+       AND staff_response.created_at>=inbound.created_at
+       AND staff_response.created_at<=$4::timestamptz
+       AND ${verifiedStaffReplySql('staff_response','sa')}
+   ) ELSE FALSE END AS recovery_staff_has_replied,
    rule.updated_at AS rule_updated_at,
    EXTRACT(EPOCH FROM rule.updated_at)::text AS rule_version,
    lead.treatment_interest,
@@ -1035,10 +1055,9 @@ async function runOnce({
         });
     const campaignReminder=!unsafeTopic && !resetDecision && !candidate.staff_reply && !candidate.recovery_no_selection
       ? secondaryCampaignServiceReminder({candidate,now:Date.now(),language:replyLanguage}) : null;
-    if(campaignReminder?.stop)continue;
     // A question from staff gets one low-pressure nudge, not a treatment ad.
     const safeText=campaignReminder?.message || (candidate.recovery_no_selection
-      ? (candidate.staff_reply ? gentleStaffQuestionNudge(replyLanguage) : recoveryNoSelectionReminderText(slot,replyLanguage))
+      ? recoveryNoSelectionReminderText(slot,replyLanguage,candidate.recovery_staff_has_replied===true || candidate.staff_reply===true)
       : candidate.staff_reply && candidate.staff_question
         ? gentleStaffQuestionNudge(replyLanguage) : localized);
     // Do not burn a one-shot attempt for a language we cannot establish.
@@ -1095,6 +1114,7 @@ async function runOnce({
       return evidence.rows?.[0]?.allowed===true;
     };
     try {
+      if(campaignReminder?.stop){await fail("rm68_campaign_expired");continue;}
       // One-shot deterministic block. Do not keep reconsidering the same
       // captioned 2-hour video after staff has already introduced it.
       if((slot===2 || slot===6) && candidate.staff_video_caption_sent===true){
