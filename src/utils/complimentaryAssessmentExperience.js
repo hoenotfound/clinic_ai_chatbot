@@ -144,7 +144,7 @@ function ambiguousAssessmentOrTreatmentFeeReply(customerText, conversationHistor
   const turns = (Array.isArray(conversationHistory) ? conversationHistory : [])
     .filter(x => x?.role === "user" || x?.role === "assistant");
   const last = turns.at(-1), preceding = turns.at(-2);
-  if (!last || last.role !== "user" || String(last.content || "").trim() !== current ||
+  if (!last || last.role !== "user" || String(last.content || "").normalize("NFKC").trim() !== current ||
       !preceding || preceding.role !== "assistant" ||
       preceding.pricingStaffAuthored === true ||
       STAFF_MESSAGE.test(String(preceding.content || "").trim())) return null;
@@ -155,7 +155,13 @@ function ambiguousAssessmentOrTreatmentFeeReply(customerText, conversationHistor
   const stamp = last.pricingCreatedAtMs, previous = preceding.pricingCreatedAtMs;
   if (!Number.isFinite(stamp) || !Number.isFinite(previous) ||
       stamp < previous || stamp - previous > 24 * 60 * 60 * 1000) return null;
-  const locale = String(language || "en").toLowerCase();
+  // The current unambiguous fee question is stronger language evidence than
+  // a stale conversation-language default. Malay must not be treated as
+  // English merely because both use Latin characters.
+  const explicitMalay = /^(?:(?:nak\s+tahu|boleh\s+tahu)\s+)?(?:berapa|brapa|brp|harga|kos|bayaran)\b/iu.test(current);
+  const explicitEnglish = /^(?:(?:and|so|may i ask|please)\s+)?(?:how\s+much|what(?:'s| is)\s+(?:the\s+)?(?:price|cost|fee)|(?:price|cost|fee)(?:\s+(?:please|then))?)[\s?.!]*(?:is it|does it cost)?[\s?.!]*$/iu.test(current);
+  const locale = explicitMalay ? "ms" : explicitEnglish ? "en" :
+    /\p{Script=Han}/u.test(current) ? "zh" : String(language || "en").toLowerCase();
   return locale.startsWith("ms")
     ? "Penilaian postur 1-ke-1 + sesi pengenalan adalah percuma 😊 Rawatan penuh adalah berasingan dan harganya perlu disahkan. Awak tanya tentang penilaian atau rawatan penuh?"
     : locale.startsWith("en")
