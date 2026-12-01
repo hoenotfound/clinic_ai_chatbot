@@ -45,7 +45,7 @@ const { resolveNeutroPostpartumBudgetQuote } = require("./utils/neutroPostpartum
 const { resolveNeutroComboOfferReply, resolveContextualNeutroComboQuestion, resolveNeutroComboMediaPricingDecision } = require("./utils/neutroComboOfferReply");
 const { resolveApprovedPricingAssessment } = require("./utils/approvedPricingDecision");
 const { resolveVerifiedPriceFollowUpService } = require("./utils/priceFollowUpContext");
-const { ensureVerifiedPriceReply, verifiedPricesForService, guardUnfulfilledPriceQuote, containsApprovedPriceAmount, preserveVerifiedModelQuote, isSafeUnquotedReply, allowsApprovedPromotionWithoutTextQuote } = require("./utils/verifiedPriceReply");
+const { ensureVerifiedPriceReply, verifiedPricesForService, guardUnfulfilledPriceQuote, containsApprovedPriceAmount, revalidateEngagedPriceDecision, preserveVerifiedModelQuote, isSafeUnquotedReply, allowsApprovedPromotionWithoutTextQuote } = require("./utils/verifiedPriceReply");
 const { guardUnconfirmedMediaPromise } = require("./utils/unconfirmedMediaPromiseGuard");
 const { needsUnverifiedPulseDepthReview } = require("./utils/neutroUnverifiedPulseDepth");
 const { improveRepeatedPriceClarification } = require("./utils/repeatedPriceClarification");
@@ -3601,6 +3601,20 @@ async function processIncomingMessage(
         !rm68CampaignContinuationTextOnly && !fixedAdFirstReply && !repeatVisitPriceReply &&
         !pelvicPackageComparison && !twoTreatmentQuote && !comboOfferDecision && !recoveryOther) {
       const clinicalHistory=approvedPricingDecision.clinicalHistory===true;
+      const currentPriceValid=revalidateEngagedPriceDecision({decision:approvedPricingDecision,
+        promotions:clinicConfig.promotions,customerText:text,conversationHistory:engagedPriceHistory});
+      if(!currentPriceValid){
+        const before=reply;
+        reply=mediaLanguage==="ms" ? "Harga promosi terkini perlu disahkan oleh pihak pusat dahulu ya 😊" :
+          mediaLanguage==="en" ? "Our centre needs to confirm the current promotional price first 😊" :
+          "目前的优惠价格需要由门店重新确认哦 😊";
+        if(clinicalHistory)reply+=mediaLanguage==="ms" ? "\n\nKesesuaian rawatan masih perlu dinilai oleh pengamal." :
+          mediaLanguage==="en" ? "\n\nTreatment suitability still needs to be assessed by the practitioner." :
+          "\n\n是否适合进行护理仍需由中医师评估哦。";
+        reviewContinuationTextOnly=true;
+        priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
+        replyOverrideAudit.change("verifiedEngagedPriceExpiredOrChanged",before,reply);
+      } else {
       const firstTrialQuote=approvedPricingDecision.prices.length===1 &&
         clinicConfig.promotions.some(p=>p.linkedService===approvedPricingDecision.treatment &&
           p.sendOnPriceQuery===true && /\bfirst[\s-]*trial\b/iu.test(p.name||""));
@@ -3629,6 +3643,7 @@ async function processIncomingMessage(
           !clearReplyLanguageMismatch(reply,mediaLanguage)) {
         reviewContinuationTextOnly=false;
         priceQuery=true;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
+      }
       }
     }
     // Final append-only recovery: a later verified price formatter may have
