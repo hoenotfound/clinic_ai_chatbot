@@ -398,6 +398,21 @@ function hasSeparateNonPriceEnquiry(customerText){
 
 // Match complete MYR amounts, not a substring of another amount. This only
 // identifies a quoted fact AFTER independent commercial authorization.
+// Recheck the exact approved amounts and package conditions using the
+// currently loaded configuration. No I/O and no new pricing authority.
+function revalidateEngagedPriceDecision({decision,promotions,customerText,conversationHistory,now=Date.now()}={}){
+  if(decision?.source!=="customer_engaged_single_offer" || !decision.prices?.length)return false;
+  const active=getActivePromotions(promotions,new Date(now)).filter(p=>
+    p.linkedService===decision.treatment && p.sendOnPriceQuery===true);
+  if(active.length!==1)return false;
+  const latest=verifiedPricesForService(decision.treatment,promotions,customerText,conversationHistory,{
+    clarifiedPriceService:decision.clarifiedPriceService||decision.treatment,allowTextOnlyOffers:true,now});
+  if(!latest || latest.length!==decision.prices.length)return false;
+  return decision.prices.every(p=>latest.some(q=>q.name===p.name && q.price===p.price &&
+    q.afterVoucher===p.afterVoucher && q.sessionsIncluded===p.sessionsIncluded &&
+    String(q.title||"")===String(p.title||"")));
+}
+
 function containsApprovedPriceAmount(reply,decision){
   if(!decision)return false;
   const amounts=new Set([...(Array.isArray(decision.prices)?decision.prices:[]).map(item=>item?.price),
@@ -994,4 +1009,4 @@ function guardUnfulfilledPriceQuote(reply,language="zh",{validateMediaPromise=fa
   return {...quote,mediaChanged:media.changed,afterMediaReply};
 }
 
-module.exports = { localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
+module.exports = { revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
