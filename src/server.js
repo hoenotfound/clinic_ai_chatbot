@@ -3584,9 +3584,9 @@ async function processIncomingMessage(
         const before=reply;
         reply=checked.reply;
         if(clinicalHistory) {
-          reply += mediaLanguage==="ms" ? "\\n\\nHarga ini bukan pengesahan kesesuaian rawatan. Pihak pusat perlu menilai kesesuaian dahulu." :
-            mediaLanguage==="en" ? "\\n\\nThis is the price only. The practitioner still needs to assess whether the treatment is suitable for you." :
-            "\\n\\n以上只是疗程收费，是否适合进行护理仍需由中医师评估哦。";
+          reply += mediaLanguage==="ms" ? "\n\nHarga ini bukan pengesahan kesesuaian rawatan. Pihak pusat perlu menilai kesesuaian dahulu." :
+            mediaLanguage==="en" ? "\n\nThis is the price only. The practitioner still needs to assess whether the treatment is suitable for you." :
+            "\n\n以上只是疗程收费，是否适合进行护理仍需由中医师评估哦。";
           reviewContinuationTextOnly=true;
         }
         replyOverrideAudit.change("verifiedEngagedPriceContinuity",before,reply);
