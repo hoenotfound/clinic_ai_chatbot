@@ -128,6 +128,8 @@ async function resolvePricePromotionForReply({
     !["price", "package_options"].includes(pricingDecision.type)
   )) return skip("no_approved_pricing_decision");
   // A confirmed old quote should not generate a second marketing graphic.
+  if (pricingDecision?.source === "customer_engaged_single_offer" && pricingDecision.clinicalHistory===true)
+    return skip("clinical_history_price_text_only");
   if (aiPricingEnabled && !verifiedFollowUpTrialPrice &&
       pricingDecision?.source === "customer_concern_both") {
     return skip("ambiguous_both_concerns_text_only");
@@ -219,7 +221,7 @@ async function resolvePricePromotionForReply({
     // The decision was verified before the text reply. Do not parse prices or
     // choose package options a second time for the image path.
     const approved = new Set(pricingDecision.prices.map(option => option.name));
-    if (pricingDecision.source === "model_led_customer_context") {
+    if (["model_led_customer_context","customer_engaged_single_offer"].includes(pricingDecision.source)) {
       // Settings may change while the accepted reply is in flight. Do not
       // attach artwork with different configured amounts to the text quote.
       const currentPrices=verifiedPricesForService(treatment,promotions,"",[],
