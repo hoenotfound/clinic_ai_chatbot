@@ -467,8 +467,23 @@ function selectCampaignReply({reply,fallback,history,customerText,language,now=D
   if(!hasMyrAmount(value,rm68CampaignSettings().campaign.priceMYR)&&!/(?:breast|payudara|胸部|乳腺|乳房|December|Disember|12月|moxibustion|moksibusi|艾灸)/iu.test(value))return fallback;
   return value;
 }
+// A second administrative message can arrive before the first ad enquiry
+// gets its own reply. Only exact, recent, unanswered customer prefills count.
+// Ordinary location-only continuations remain text-only.
+function unansweredCampaignPrefill(history,customerText,now=Date.now()){
+  if(!campaignAdministrativeKind(customerText))return false;
+  const prior=priorCampaignTurns(history,customerText);
+  const last=prior.at(-1);
+  if(last?.role!=="user" || !isExactPrefill(last.content))return false;
+  const at=last.pricingCreatedAtMs??Date.parse(last.created_at||last.createdAt||"");
+  const end=Array.isArray(history)?history.at(-1):null;
+  const currentAt=end?.pricingCreatedAtMs??Date.parse(end?.created_at||end?.createdAt||"");
+  return Number.isFinite(at)&&Number.isFinite(currentAt)&&currentAt>=at&&
+    currentAt-at<=15000&&currentAt<=Number(now)+60000&&Number(now)-currentAt<=300000;
+}
 function campaignContinuationPolicy({history,customerText,reply,now=Date.now(),verifiedNewService=false,language,branches,hours}={}) {
-  if(verifiedNewService || !activeCampaignThread(history,customerText) || hasClinicalMediaRisk(customerText))return null;
+  const pendingPrefill=unansweredCampaignPrefill(history,customerText,now);
+  if(verifiedNewService || (!pendingPrefill&&!activeCampaignThread(history,customerText)) || hasClinicalMediaRisk(customerText))return null;
   const adminKind=campaignAdministrativeKind(customerText);
   if(adminKind){
     const locale=localeFor(history,customerText,language||campaignLanguage(history,customerText));
@@ -480,7 +495,12 @@ function campaignContinuationPolicy({history,customerText,reply,now=Date.now(),v
       adminKind==="location"?"门店地址需要请同事确认哦 😊":"营业时间需要请门店确认哦 😊",
       adminKind==="location"?"The clinic address needs to be confirmed by our staff. 😊":"Our staff will need to confirm the opening hours. 😊",
       adminKind==="location"?"Alamat pusat perlu disahkan oleh staf. 😊":"Waktu operasi perlu disahkan oleh staf. 😊");
-    return {reply:valid?reply:fallback,textOnly:true,blocksBooking:true,administrativeKind:adminKind};
+    const adminAnswer=valid?reply:fallback;
+    // A new location question must not silently erase the exact earlier
+    // availability request. Use the validated event copy only for the
+    // genuinely unanswered burst, never for ordinary location questions.
+    return {reply:pendingPrefill?[adminAnswer,firstReply(now,locale)].filter(Boolean).join("\n\n"):adminAnswer,
+      textOnly:true,blocksBooking:true,administrativeKind:adminKind};
   }
   const answer=campaignContextReply({history,customerText,now,language});
   // An old ad is context, not permission to control every later reply.
@@ -525,6 +545,24 @@ function candidateIsCampaign(candidate) {
   const verifiedAd = candidate?.ad_followup_source === "meta_ads" &&
     campaignCreativeMatches(ad);
   return verifiedAd && (exactPrefill || recognizedOpener);
+}
+function secondaryCampaignServiceReminder({candidate,now=Date.now(),language}={}){
+  const texts=Array.isArray(candidate?.customer_texts)?candidate.customer_texts:[];
+  const anchor=texts.findIndex(isExactPrefill);
+  if(anchor<0 || candidate.verified_meta_ad!==true || candidate.ad_followup_source!=="meta_ads" ||
+      !campaignCreativeMatches({headline:candidate.ad_followup_headline,body:candidate.ad_followup_body}))return null;
+  const newer=texts.slice(0,anchor);
+  // Only neutral admin bridges. Anything clinical, another date, withdrawal,
+  // or another topic belongs to the existing ordinary follow-up policy.
+  if(newer.some(t=>!campaignAdministrativeKind(t)))return null;
+  const day=campaignDay(now);
+  if(day==="expired")return {stop:true};
+  const lang=localeFor([],null,language);
+  const dates=day==="dec6"?["12月6日","6 December","6 Disember"]:["12月5日及6日","5 and 6 December","5 dan 6 Disember"];
+  return {message:localized(lang,
+    "您好 😊 您之前咨询的胸部健康评估及舒缓护理活动日期是"+dates[0]+"。具体名额需要由门店确认，您想了解当天的安排吗？",
+    "Hi 😊 The breast wellness assessment and gentle care event you enquired about is on "+dates[1]+". Availability is subject to clinic confirmation. Would you like to know how the visit is arranged?",
+    "Hai 😊 Acara penilaian kesejahteraan payudara dan penjagaan lembut yang anda tanyakan ialah pada "+dates[2]+". Slot tertakluk pada pengesahan pusat. Mahu tahu bagaimana lawatan diatur?")};
 }
 function campaignFollowUp({ candidate, now = Date.now() } = {}) {
   if (!candidateIsCampaign(candidate)) return null;
@@ -580,5 +618,5 @@ module.exports = {
   campaignContextReply, guardCampaignPriceConflicts, screeningAcknowledgement,
   activeCampaignThread, campaignDateScope, campaignContinuationPolicy, campaignHasVerifiedNewService,
   alternativeDateRequest, alternativeDateContext, selectCampaignReply, campaignClaimsSafe, campaignDatesInText,
-  candidateIsCampaign, campaignFollowUp, recoveryBreastOfferInvitation, recoveryBreastCampaignOpening,
+  candidateIsCampaign, campaignFollowUp, secondaryCampaignServiceReminder, unansweredCampaignPrefill, recoveryBreastOfferInvitation, recoveryBreastCampaignOpening,
 };
