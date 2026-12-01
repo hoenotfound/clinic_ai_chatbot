@@ -7,7 +7,7 @@ const { hasExplicitPriceRequest } = require("./customerEnquiryEvidence");
 const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 const { safeServiceFromCustomer } = require("./initialOfferReplyGuard");
 const { serviceCandidates, findServicesInText } = require("./conversationPromptContext");
-const { verifiedPricesForService } = require("./verifiedPriceReply");
+const { verifiedPricesForService, localizedPriceServiceName } = require("./verifiedPriceReply");
 const { getActivePromotions } = require("./activePromotion");
 const { pricingMessageText, isVerifiedStaffTurn, isRecentPricingThread,
   assistantIntroducesCompetingPaidService } = require("./priceFollowUpContext");
@@ -454,7 +454,7 @@ function resolveFacialCategoryPriceReply({
       p.sendOnPriceQuery === true);
     if (matches.length !== 1) return null;
     const verified = verifiedPricesForService(treatment, promotions, current, turns, {
-      allowTextOnlyOffers: true,
+      allowTextOnlyOffers: true, now,
     });
     if (verified?.length !== 1 ||
         !/^RM[1-9]\d{0,5}$/u.test(verified[0].price)) return null;
@@ -465,7 +465,7 @@ function resolveFacialCategoryPriceReply({
   const locale = String(language || "").toLowerCase();
   const label = price => price.label === "first_trial"
     ? "First Trial" : "Current offer";
-  const lines = prices.map(price => "• " + price.treatment +
+  const lines = prices.map(price => "• " + localizedPriceServiceName(price.treatment,locale) +
     " (" + label(price) + "): " + price.amount);
   const reply = locale.startsWith("zh")
     ? "脸部护理有两种不同的项目，目前各自的优惠价格是：\n" +
@@ -523,7 +523,7 @@ function resolveVerifiedStaffFacialPriceReply({
       p.linkedService === treatment && p.sendOnPriceQuery === true);
     if (campaigns.length !== 1) return null;
     const verified = verifiedPricesForService(treatment, promotions, current,
-      [last], { allowTextOnlyOffers: true });
+      [last], { allowTextOnlyOffers: true, now });
     if (!verified || verified.length !== 1 ||
         !/^RM[1-9]\d{0,5}$/u.test(verified[0].price)) return null;
     return {
@@ -533,8 +533,8 @@ function resolveVerifiedStaffFacialPriceReply({
     };
   });
   if (prices.some(p => !p)) return null;
-  const lines = prices.map(p => "• " + p.treatment + " (" + p.label + "): " + p.amount);
   const locale = String(language || "").toLowerCase();
+  const lines = prices.map(p => "• " + localizedPriceServiceName(p.treatment,locale) + " (" + p.label + "): " + p.amount);
   const reply = locale.startsWith("zh")
     ? "脸部护理目前有两种不同的项目，各自的优惠是：\n" + lines.join("\n") +
       "\n\n3D 侧重脸型轮廓，9D 侧重紧致提升。你想进一步了解哪一项呢？😊"
@@ -622,7 +622,7 @@ function resolveTwoTreatmentPriceReply({
     );
     if (matching.length !== 1) return null;
     const options = verifiedPricesForService(
-      name, promotions, current, session, { allowTextOnlyOffers:true }
+      name, promotions, current, session, { allowTextOnlyOffers:true, now }
     );
     if (!Array.isArray(options) || options.length !== 1 ||
         !/^RM[1-9]\d{0,5}$/u.test(String(options[0]?.price || ""))) return null;
@@ -644,11 +644,11 @@ function resolveTwoTreatmentPriceReply({
       : locale.startsWith("ms") ? "Harga promosi semasa" : "当前优惠价";
   const reply = locale.startsWith("en")
     ? "Here are the prices for the two separate treatments:\n" +
-      prices.map(x => "• " + x.treatment + " (" + label(x) + "): " + x.amount).join("\n") +
+      prices.map(x => "• " + localizedPriceServiceName(x.treatment,locale) + " (" + label(x) + "): " + x.amount).join("\n") +
       "\nThese are individual treatment offers, not a combination package."
     : locale.startsWith("ms")
       ? "Harga untuk dua rawatan berasingan ialah:\n" +
-        prices.map(x => "• " + x.treatment + " (" + label(x) + "): " + x.amount).join("\n") +
+        prices.map(x => "• " + localizedPriceServiceName(x.treatment,locale) + " (" + label(x) + "): " + x.amount).join("\n") +
         "\nIni harga untuk setiap rawatan, bukan pakej gabungan."
       : "这两项护理各自的价格是：\n" +
         prices.map(x => "• " + x.treatment + "（" + label(x) + "）：" + x.amount).join("\n") +
