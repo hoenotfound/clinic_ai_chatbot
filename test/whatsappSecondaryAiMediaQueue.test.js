@@ -859,7 +859,9 @@ test("RM68 enqueue deduplicates concurrent requests for the same sender/contact/
   },
  };
  const input={contactId:21,inboundMessageId:41,items:[{imageUrl:"/promo-images/45",caption:""}],kind:"promotion",campaignImageDedup:true};
- const opts={database,env:approved};
+ // The real automation eligibility gate permits only the Neutro secondary sender.
+ const opts={database,env:{...approved,WHATSAPP_SECONDARY_SENDER_KEY:"neutro_secondary"}};
+ assert.equal(await worker.enqueue(input,{database,env:approved}),false);
  const results=await Promise.all([worker.enqueue(input,opts),worker.enqueue({...input,inboundMessageId:42},opts)]);
  assert.deepEqual(results.sort((a,b)=>String(a).localeCompare(String(b))),["duplicate",true]);
  assert.equal(records.length,1);
