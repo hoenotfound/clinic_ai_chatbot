@@ -260,11 +260,10 @@ test("Nov 29 split staff alternative is pending acceptance, not an automatic CRM
  const config={hours:{weekly:{sunday:{open:"10:00",close:"18:00"}}}};
  const at=new Date("2026-11-29T07:32:00Z");
  assert.equal(hasSpecificStaffTimeOffer(row.prior_staff_text),true);
- // The pure helper requires the actual configured hours shape.
- const hours={weekly:{sunday:[{open:"10:00",close:"18:00"}]}};
  const {verifiedStaffSlot}=require("../src/utils/verifiedStaffAppointmentSlot");
- const slot=verifiedStaffSlot(row.prior_staff_text,new Date(row.prior_staff_at),at,hours);
- if(slot){assert.equal(recoverSplitStaffOffer(row,{hours},at)?.staff_message_id,25479);}
+ const slot=verifiedStaffSlot(row.prior_staff_text,new Date(row.prior_staff_at),at,config.hours);
+ assert.equal(slot,"2026-12-20T04:00:00.000Z");
+ assert.equal(recoverSplitStaffOffer(row,config,at)?.staff_message_id,25479);
  assert.equal(recoverSplitStaffOffer({...row,staff_text:"12pm not available ya"},config,at),null);
  assert.equal(recoverSplitStaffOffer({...row,staff_text:"Sorry cannot make it"},config,at),null);
 });
