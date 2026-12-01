@@ -903,3 +903,58 @@ test("Verified price fallback localizes canonical service and package display na
  assert.match(out.reply,/RM268/u);
  assert.doesNotMatch(out.reply,/骨盆调理/u);
 });
+
+
+test("Dec 1: an independently selected single offer survives a longer discussion and a later non-urgent suitability enquiry",async()=>{
+ const {resolveEngagedSingleServicePrice,isolatedVerifiedAmountQuestion}=require("../src/utils/aiPricingIntentDecision");
+ const name="脉冲波调理";
+ const sv=[...services,{name},{name:"1对1体态评估"}];
+ const aliases=[...serviceAliases,{alias:"黄金脉冲技术",officialService:name},{alias:"脉冲波",officialService:name}];
+ const offer=promo(name,388);
+ const messages=[
+  ["user","Hi～我对 Neutro Sense TCM 黄金脉冲技术有兴趣，可以跟进我，有优惠也发我看看 😊"],
+  ["assistant","脉冲波调理属于全身护理，中医师会根据情况加强指定部位。你主要想了解哪方面呢？"],
+  ["assistant","这是脉冲波调理的顾客 Before & After 参考图 😊"],
+  ["assistant","再分享一组脉冲波调理的参考图 😊"],
+  ["user","想了解这个"],
+  ["assistant","脉冲波调理属于全身护理，亲爱的，你目前主要是在意腹部还是肌肉紧绷呢？"],
+  ["user","全身"],
+  ["assistant","脉冲波调理是全身性护理。你平时主要觉得紧绷疲劳、水肿，还是想整体带到线条体态呢？"],
+  ["user","全部都有"],
+  ["assistant","脉冲波调理是全身性护理。我们可以先安排中医师评估。"],
+  ["user","请问可以先尝试吗？"],
+  ["assistant","我们会先安排中医师为你做1对1评估，了解你的整体状态和想加强的部位，再进行体验 ❤️ 你这星期哪一天比较方便过来呢？"],
+  ["user","请问价格是多少？"],
+ ];
+ const history=entries=>entries.map(([role,content],i)=>({...turn(role,content,(entries.length-1-i)*1000),...(role==="assistant"?{pricingDeliveredBotMessage:true}:{})}));
+ const opts={now,services:sv,serviceAliases:aliases,promotions:[offer],complimentaryAssessmentExperienceEnabled:true};
+ const run=entries=>resolveEngagedSingleServicePrice({...opts,customerText:entries.at(-1)[1],conversationHistory:history(entries)});
+ const first=run(messages);
+ assert.equal(first?.treatment,name);
+ assert.equal(first?.prices?.[0]?.price,"RM388");
+ assert.equal(first?.clinicalHistory,false);
+ const second=[...messages,["assistant","请问你平时还是周末比较方便过来呢？"],
+  ["user","如果我现在来月经 可以进行吗？"],["user","周末吧"],
+  ["assistant","是否适合护理需要专业确认。"],["user","好的明白"],
+  ["assistant","等经期结束后再请中医师评估安排。"],["user","那样请问价格方面呢？"]];
+ assert.equal(isolatedVerifiedAmountQuestion(second.at(-1)[1]),true);
+ const next=run(second);
+ assert.equal(next?.treatment,name);
+ assert.equal(next?.prices?.[0]?.price,"RM388");
+ assert.equal(next?.clinicalHistory,true);
+ const a={...opts,customerText:second.at(-1)[1],conversationHistory:history(second),mode:"enabled",aiDecision:next};
+ assert.equal(resolveApprovedPricingAssessment(a).reason,"approved");
+ const quote=ensureVerifiedPriceReply({...a,reply:"Let me check",pricingDecision:next,treatment:name,priceRequested:true,priceOnlyResponse:true,language:"zh"});
+ assert.match(quote.reply,/RM388/);
+ const media=await resolvePricePromotionForReply({...a,aiPricingEnabled:true,pricingDecision:next,treatment:name,
+  verifiedServiceFromText:name,needsAttention:true,textSendSucceeded:true,contactId:1});
+ assert.equal(media,null);
+ for(const q of ["好的谢谢你","价格太贵了","我来月经可以做吗？","押金多少钱？","多久一次？"]){
+  assert.equal(run([...messages.slice(0,-1),["user",q]]),null,q);
+ }
+ for(const bridge of [["user","想换其他疗程"],["user","3D 9D 都想知道"],["assistant","也可以做9D 逆龄抗衰"]]){
+  assert.equal(run([...messages.slice(0,-1),bridge,messages.at(-1)]),null,bridge[1]);
+ }
+ assert.equal(resolveEngagedSingleServicePrice({...a,promotions:[]}),null);
+ assert.equal(resolveEngagedSingleServicePrice({...a,conversationHistory:a.conversationHistory.map((t,i)=>i===0?{...t,pricingCreatedAtMs:now-4*3600000}:t)}),null);
+});
