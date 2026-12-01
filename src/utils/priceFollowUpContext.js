@@ -30,19 +30,19 @@ function isContextualPriceReference(customerText) {
     !TOPIC_RESET.test(value) && !BROAD_PRICE_QUESTION.test(value);
 }
 
-function currentPricePackageOptions(treatment, promotions) {
-  const active = getActivePromotions(promotions).filter((promotion) =>
+function currentPricePackageOptions(treatment, promotions, now=Date.now()) {
+  const active = getActivePromotions(promotions,new Date(now)).filter((promotion) =>
     promotion?.sendOnPriceQuery === true && promotion.linkedService === treatment
   );
   return active.length === 1 ? promotionPackages(active[0]) : [];
 }
 
-function currentMatchesPromotion(customerText, options, promotions) {
+function currentMatchesPromotion(customerText, options, promotions, now=Date.now()) {
   const named = findMentionedPromotionPackages(options, customerText);
   if (named.length) return true;
   // A current package term that exists for some other promotion must not
   // borrow a previous service. An unqualified deictic question is different.
-  const all = getActivePromotions(promotions).filter((p) => p.sendOnPriceQuery === true);
+  const all = getActivePromotions(promotions,new Date(now)).filter((p) => p.sendOnPriceQuery === true);
   const otherPackage = all.some((p) =>
     findMentionedPromotionPackages(promotionPackages(p), customerText).length > 0
   );
@@ -178,7 +178,7 @@ function resolveContinuedTreatmentPriceService({
     const mentions = findServicesInText(source, candidates);
     if (!named || mentions.length !== 1 || named.name !== mentions[0] ||
         !/(?:有兴趣|有興趣|感兴趣|感興趣|想了解|想知道|想问|想問|interested|enquir|inquir|berminat|nak\s+tahu|mahu\s+tahu)/iu.test(source)) continue;
-    if (hasClinicalMediaRisk(source) || !currentPricePackageOptions(named.name, promotions).length ||
+    if (hasClinicalMediaRisk(source) || !currentPricePackageOptions(named.name, promotions, now).length ||
         !isRecentPricingThread(turns, index, now)) return null;
     // A Before & After caption may be the latest assistant turn and say only
     // "体态". Require the customer's independently named service to appear
@@ -431,7 +431,7 @@ function resolveRecentFirstTreatmentPriceService(args = {}) {
 
 function resolveVerifiedPriceFollowUpService({
   customerText, conversationHistory = [], services = [], serviceAliases = [],
-  promotions = [], allowContinuedPriceContext = false,
+  promotions = [], allowContinuedPriceContext = false, now=Date.now(),
 } = {}) {
   const current = String(customerText || "").trim();
   if (!current || current.length > 115 ||
@@ -439,13 +439,13 @@ function resolveVerifiedPriceFollowUpService({
       TOPIC_RESET.test(current) || BROAD_PRICE_QUESTION.test(current)) return null;
 
   const bookingResponse = resolveBookingResponsePriceService({
-    customerText: current, conversationHistory, services, serviceAliases,
+    customerText: current, conversationHistory, services, serviceAliases, now,
   });
   if (bookingResponse) return bookingResponse;
 
   if (allowContinuedPriceContext === true) {
     const continued = resolveContinuedTreatmentPriceService({
-      customerText: current, conversationHistory, services, serviceAliases, promotions,
+      customerText: current, conversationHistory, services, serviceAliases, promotions, now,
     });
     if (continued) return continued;
   }
@@ -453,7 +453,7 @@ function resolveVerifiedPriceFollowUpService({
   // and its immediately following direct price question. This does not
   // activate the broader multi-turn assessment recovery.
   const firstPrice = resolveRecentFirstTreatmentPriceService({
-    customerText: current, conversationHistory, services, serviceAliases, promotions,
+    customerText: current, conversationHistory, services, serviceAliases, promotions, now,
   });
   if (firstPrice) return firstPrice;
   const candidates = serviceCandidates(services, serviceAliases);
@@ -491,8 +491,8 @@ function resolveVerifiedPriceFollowUpService({
     if (named) {
       // Two intervening customer turns are permitted only when the newer turn
       // is a clearly related package discussion, not an unrelated subject.
-      const options = currentPricePackageOptions(named.name, promotions);
-      if (!options.length || !currentMatchesPromotion(current, options, promotions)) return null;
+      const options = currentPricePackageOptions(named.name, promotions, now);
+      if (!options.length || !currentMatchesPromotion(current, options, promotions, now)) return null;
       // Only a standalone price follow-up, an explicit reference to "this/
       // that" treatment, or a named package can inherit the earlier service.
       // A new unconfigured subject ("按摩多少钱?", "massage price?") is a new
