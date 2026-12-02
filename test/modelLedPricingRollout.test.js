@@ -1059,3 +1059,41 @@ test("Longer generic fee questions distinguish a separate complimentary assessme
  const explicit="正式疗程价格是多少？";
  assert.equal(unresolvedIntroAssessmentPriceReference({customerText:explicit,conversationHistory:[...history.slice(0,-1),turn("user",explicit,0)],enabled:true,services,serviceAliases,now}),false);
 });
+
+
+test("Dec 2 pelvic contextual fee enquiry after result-count and weekend discussion",async()=>{
+ const {resolveEngagedSingleServicePrice,isolatedVerifiedAmountQuestion}=require("../src/utils/aiPricingIntentDecision");
+ const question="了解下你们收费如何";
+ const entries=[
+  ["user","骨盆调理"],
+  ["assistant","我们的骨盆调理是主要针对骨盆、腰臀紧绷、体态平衡或产后体态的徒手调理项目～每次大约 30–40分钟 😊"],
+  ["assistant","这个是我们顾客护理后的 Before & After 😊","https://example.test/result1"],
+  ["assistant","再给你看一个顾客护理后的 Before & After 😊","https://example.test/result2"],
+  ["user","请问这是多少次的效果？"],
+  ["assistant","这两组照片都是单次护理后的视觉参考哦☺️ 不过每个人的骨盆基础和体态状态都不一样，实际变化会因人而异～你目前主要是想改善哪一方面的体态困扰呢？"],
+  ["user","骨盆"],
+  ["assistant","你平时是星期几或周末比较方便过来呢？\n我先帮你看看时间～"],
+  ["user","六日 但这2个星期目前都不行"],
+  ["assistant","没问题呀，完全理解 😊 那我们等你方便的时候再安排～如果你之后想过来做1对1体态评估+体验，随时跟我们说，我再帮你确认周末的时间哦 ❤️"],
+  ["user",question]
+ ];
+ const aliases=[...serviceAliases,{alias:"骨盆",officialService:"骨盆调理"}];
+ const history=entries.map(([role,content,image],i)=>({...turn(role,content,(entries.length-1-i)*1000),...(role==="assistant"?{pricingDeliveredBotMessage:true,verifiedOutboundImageUrl:image||null}:{})}));
+ const opts={now,services,serviceAliases:aliases,promotions,customerText:question,conversationHistory:history};
+ assert.equal(isolatedVerifiedAmountQuestion(question),true);
+ const d=resolveEngagedSingleServicePrice(opts);
+ assert.equal(d?.treatment,"骨盆调理");
+ assert.deepEqual(d?.prices.map(p=>p.price),["RM388","RM268"]);
+ const approved=resolveApprovedPricingAssessment({...opts,mode:"enabled",aiDecision:d});
+ assert.equal(approved.reason,"approved");
+ const quote=ensureVerifiedPriceReply({...opts,reply:"Let me check.",treatment:d.treatment,pricingDecision:approved.decision,priceRequested:true,priceOnlyResponse:true,language:"zh"});
+ assert.match(quote.reply,/RM388/u);
+ assert.match(quote.reply,/RM268/u);
+ const media=await resolvePricePromotionForReply({...opts,aiPricingEnabled:true,pricingDecision:approved.decision,treatment:d.treatment,verifiedServiceFromText:d.treatment,textSendSucceeded:true,contactId:1,wasPromoRecentlySent:async()=>false,hasUnconfirmedMediaDelivery:async()=>false,now:new Date(now)});
+ assert.equal(media?.packages?.length,2);
+ for(const [index,patch] of [[0,{content:"9D 逆龄抗衰"}],[3,{verifiedOutboundImageUrl:null}],[6,{content:"我想换成9D"}],[8,{content:"取消预约，不想做了"}]]){
+  const modified=history.map((t,i)=>i===index?{...t,...patch}:t);
+  assert.equal(resolveEngagedSingleServicePrice({...opts,conversationHistory:modified}),null,JSON.stringify(patch));
+ }
+ assert.equal(resolveEngagedSingleServicePrice({...opts,promotions:[]}),null);
+});
