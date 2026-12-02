@@ -1,4 +1,5 @@
 const { pool } = require("./db");
+const {verifiedStaffReplySql}=require("../utils/verifiedStaffReplySql");
 const {temporaryStaffConversationSql}=require("../utils/temporaryStaffConversation");
 const {
   CONVERSATION_LOCK_NAMESPACE,
@@ -1352,7 +1353,7 @@ async function hasStaffReplyAfter(contactId, inboundMessageId, query = pool.quer
          ON staff.contact_id = inbound.contact_id
         AND staff.role = 'assistant'
         AND staff.sent_by_username IS NOT NULL
-        AND COALESCE(staff.delivery_status, 'pending') <> 'failed'
+        AND ${verifiedStaffReplySql("staff")}
         AND (staff.created_at, staff.id) > (inbound.created_at, inbound.id)
        WHERE inbound.id = $2
          AND inbound.contact_id = $1
@@ -1363,6 +1364,29 @@ async function hasStaffReplyAfter(contactId, inboundMessageId, query = pool.quer
   return result.rows[0]?.has_staff_reply === true;
 }
 
+
+// Final persisted ownership and same-turn reply check in a single query.
+// An explicitly generated AI handoff acknowledgement is the only exception
+// to AI mode; it cannot be sent after real staff take ownership.
+async function canSendTrackedAiReply(contactId,inboundMessageId,{handoff=false,query=pool.query.bind(pool)}={}){
+ const cid=Number(contactId),mid=Number(inboundMessageId);
+ if(!Number.isSafeInteger(cid)||cid<=0||!Number.isSafeInteger(mid)||mid<=0)return false;
+ const result=await query(
+  `SELECT EXISTS (
+    SELECT 1 FROM contacts c JOIN messages inbound
+      ON inbound.contact_id=c.id AND inbound.id=$2 AND inbound.role='user'
+    WHERE c.id=$1 AND (
+      ($3::boolean=FALSE AND c.mode='ai' AND c.takeover_by IS NULL)
+      OR ($3::boolean=TRUE AND c.mode='human' AND c.takeover_by='AI handoff')
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM messages staff
+      WHERE staff.contact_id=c.id AND ${verifiedStaffReplySql("staff")}
+        AND (staff.created_at,staff.id)>(inbound.created_at,inbound.id)
+    )
+  ) AS allowed`,[cid,mid,handoff===true]);
+ return result.rows[0]?.allowed===true;
+}
 
 // A verified staff-originated WhatsApp reply owns the conversation briefly,
 // even if the operator has not clicked the Inbox takeover toggle. The next
@@ -1962,6 +1986,7 @@ module.exports = {
   getMessageByProviderIdForContact,
   getMessageByAnyProviderIdForContact,
   hasStaffReplyAfter,
+  canSendTrackedAiReply,
   hasRecentStaffConversation,
   hasActiveStaffBookingConversation,
   isDeletedWhatsappReactionEvent,

@@ -377,6 +377,55 @@ function secondaryResolvedTransientDeliveryAttentionSql(alias = "c", outboundMes
   )`;
 }
 
+// A fresh sender-verified customer turn can continue past an older linked
+// delivery alert. Preserve the existing no-review inbound-media permission,
+// but only readable text may additionally coexist with an information review.
+// No outbound media job, template, historical replay or old send is authorized.
+function freshDirectReplyDeliveryAttentionSql(alias, inboundMessageSql, env, allowAutomaticFreshReply=false){
+  if(!deliveryOnlyEnabled(env) || !/^\$[1-9][0-9]*$/.test(inboundMessageSql||""))return "FALSE";
+  return `(
+    ${alias}.mode='ai' AND ${alias}.takeover_by IS NULL
+    AND ${alias}.needs_attention IS TRUE AND ${alias}.whatsapp_opt_out_at IS NULL
+    AND (${alias}.attention_reason LIKE 'Delivery failed:%'
+      OR ${alias}.attention_reason LIKE 'Delivery unconfirmed:%')
+    AND NOT EXISTS (SELECT 1 FROM ai_review_items pending
+      WHERE pending.contact_id=${alias}.id AND pending.status='pending'
+        AND pending.category IS DISTINCT FROM 'information')
+    AND EXISTS (
+      SELECT 1 FROM messages fresh
+      JOIN messages prior ON prior.id=${alias}.delivery_attention_message_id
+        AND prior.contact_id=fresh.contact_id AND prior.role='assistant'
+      JOIN whatsapp_sender_message_context fresh_ctx ON fresh_ctx.message_id=fresh.id
+      JOIN whatsapp_sender_conversations fresh_conv ON fresh_conv.id=fresh_ctx.conversation_id
+        AND fresh_conv.sender_id=${alias}.whatsapp_sender_id
+        AND fresh_conv.contact_id=${alias}.id AND fresh_conv.state='bound'
+        AND fresh_conv.customer_wa_id=${alias}.whatsapp_number
+      WHERE fresh.id=${inboundMessageSql} AND fresh.contact_id=${alias}.id
+        AND fresh.role='user' AND fresh.whatsapp_message_id LIKE 'wamid.%'
+        AND fresh.source_created_at>NOW()-INTERVAL '24 hours'
+        AND fresh.source_created_at<=NOW()
+        AND (
+          NOT EXISTS (SELECT 1 FROM ai_review_items any_pending
+            WHERE any_pending.contact_id=${alias}.id AND any_pending.status='pending')
+          OR (${allowAutomaticFreshReply ? "TRUE" : "FALSE"}
+            AND fresh.media_mime_type IS NULL AND fresh.media_url IS NULL)
+        )
+        AND NULLIF(BTRIM(fresh.content),'') IS NOT NULL
+        AND fresh.content NOT LIKE '📎 [%'
+        AND fresh.is_forwarded IS DISTINCT FROM TRUE
+        AND fresh.whatsapp_customer_mutation IS NULL
+        AND (fresh.created_at,fresh.id)>(prior.created_at,prior.id)
+        AND fresh.source_created_at>=prior.created_at - INTERVAL '1 second'
+        AND prior.delivery_status IN ('failed','unknown','cancelled')
+        AND NOT EXISTS (SELECT 1 FROM messages newer
+          WHERE newer.contact_id=fresh.contact_id AND newer.role='user'
+            AND (newer.created_at,newer.id)>(fresh.created_at,fresh.id))
+        AND NOT EXISTS (SELECT 1 FROM whatsapp_sender_coexistence_history_messages historical
+          WHERE historical.sender_id=fresh_conv.sender_id AND historical.message_id=fresh.id)
+    )
+  )`;
+}
+
 function secondaryReplyAttentionAllowedSql(alias = "c", { allowReviewContinuation = false, allowAutomaticFreshReply = false, inboundMessageSql = null, env = process.env, outboundMessageSql = null } = {}) {
   if (!/^[a-z][a-z0-9_]*$/i.test(alias)) throw new Error("Invalid contact SQL alias");
   return `(
@@ -391,7 +440,10 @@ function secondaryReplyAttentionAllowedSql(alias = "c", { allowReviewContinuatio
       )
     )
     OR ${verified131060InformationReviewSql(alias)}
-    OR ${deliveryOnlyAttentionSql(alias,env)}
+    -- Anchorless ownership indicators retain their existing display semantics.
+    -- A real anchored reply must not bypass the fresh-inbound proof.
+    OR ${inboundMessageSql == null ? deliveryOnlyAttentionSql(alias,env) : "FALSE"}
+    OR ${freshDirectReplyDeliveryAttentionSql(alias,inboundMessageSql,env,allowAutomaticFreshReply)}
     OR ${deliveryOnlyEnabled(env)?"FALSE":secondaryResolvedTransientDeliveryAttentionSql(alias,outboundMessageSql)}
     OR ${deliveryOnlyEnabled(env)?"FALSE":reviewedDeliveryAttentionSql(alias,env,inboundMessageSql,{allowInboxAiReview:allowAutomaticFreshReply,allowAutomaticFreshReply,outboundMessageSql})}
     ${allowReviewContinuation ? `OR (

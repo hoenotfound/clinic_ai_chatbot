@@ -363,6 +363,22 @@ async function sendTrackedText(
     contact.channel
   );
 
+  // Retain the in-memory cancellation token and re-read persisted staff
+  // ownership at the provider boundary. No additional polling or AI call.
+  const trackedPreSendCheck = guarded || directReplyAnchor != null || typeof latePreSendCheck === "function"
+    ? async () => {
+      if (guarded && canSend() !== true) return false;
+      try {
+        if (directReplyAnchor != null &&
+            (!automatedRepliesEnabled() || !await messagesRepo.canSendTrackedAiReply(
+              contact.id,directReplyAnchor,{handoff:contact.mode==="human" && contact.takeover_by==="AI handoff"})))return false;
+        if (typeof latePreSendCheck === "function" && !await latePreSendCheck(saved.id))return false;
+        return !guarded || canSend() === true;
+      } catch (error) {
+        console.warn("[AI final ownership] Could not verify ownership",error?.code||"unknown");
+        return false;
+      }
+    } : null;
   let sendResult;
   try {
     const verifiedContact = contact.channel === "whatsapp" &&
@@ -381,16 +397,13 @@ async function sendTrackedText(
       ? await sendSecondaryStaffText({
           contact: verifiedContact, messageId: saved.id, text, origin,
           interactiveButtons, anchorMessageId: directReplyAnchor || recoveryAnchor,
-          preSendCheck: guarded ? async () =>
-            canSend() === true &&
-            (typeof latePreSendCheck !== "function" ||
-              await latePreSendCheck(saved.id)) : null,
+          preSendCheck: trackedPreSendCheck,
         })
       : await channelMessaging.sendText(
           contact,
           text,
           {
-            ...(guarded ? { preSendCheck: canSend } : {}),
+            ...(trackedPreSendCheck ? { preSendCheck: trackedPreSendCheck } : {}),
             currentMessageId: saved.id,
             ...(socialProviderRecorder
               ? { onProviderMessageId: socialProviderRecorder }

@@ -45,6 +45,7 @@ test("answered staff enquiry resumes sales follow-up, but booking remains protec
       "CREATE TABLE contacts(id INT PRIMARY KEY,channel TEXT NOT NULL DEFAULT 'whatsapp');",
       "CREATE TABLE leads(id INT PRIMARY KEY,contact_id INT);",
       "CREATE TABLE lead_activities(id SERIAL PRIMARY KEY,lead_id INT,metadata JSONB);",
+      "CREATE TABLE outbound_message_evidence(message_id INT,origin TEXT);",
       "CREATE TABLE messages(id INT PRIMARY KEY, contact_id INT, role TEXT, content TEXT, sent_by_username TEXT, whatsapp_message_id TEXT, delivery_status TEXT, media_mime_type TEXT, is_automated_follow_up BOOLEAN DEFAULT FALSE, is_forwarded BOOLEAN DEFAULT FALSE, created_at TIMESTAMPTZ NOT NULL);",
       "INSERT INTO contacts(id) SELECT n FROM generate_series(1,7) n;",
       "INSERT INTO leads(id,contact_id) VALUES(50,5);",
