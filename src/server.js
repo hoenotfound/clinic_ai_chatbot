@@ -732,6 +732,7 @@ async function processIncomingMessage(
   let savedInbound = preclaimed?.savedInbound || null;
   let processingJobId = preclaimed?.processingJobId || null;
   let responseAttempted = false;
+  let failureReviewText = String(incoming.text || "");
   // Track the sender's verified manual-only ownership across the outer
   // handler catch. A failed R2 upload must not become an AI-review alert.
   let secondaryInboxOnly = false;
@@ -781,6 +782,7 @@ async function processIncomingMessage(
     const secondaryAudienceEligible = secondaryAiReady
       ? (await isSecondaryAiReplyEligible(contact.id, {
           inboundMessageId: savedInbound.id,
+          throwOnUnavailable:Boolean(processingJobId),
           // Unrelated new text may continue while a clinical question awaits
           // staff. The same permission never applies to unsupported/media
           // messages, history replay, follow-ups or marketing automation.
@@ -986,6 +988,7 @@ async function processIncomingMessage(
       }
 
       text = `🎤 ${transcript}`;
+      failureReviewText=text;
       await conversationStore.updateInboundMessage(
         contact.id,
         savedInbound.id,
@@ -3159,6 +3162,10 @@ async function processIncomingMessage(
         aiCancellationToken
       ))
     ) {
+      if(processingJobId && !responseAttempted && aiReplyCancellation.pendingEchoNeedsRetry(aiCancellationKey,aiCancellationToken,savedInbound.id)){
+        console.info("[AI reply deferred] contact="+contact.id+" inbound="+savedInbound.id+" reason=pending_staff_echo");
+        throw aiReplyCancellation.deferredReplyError("AI_REPLY_PENDING_STAFF_ECHO");
+      }
       console.log(
         `Skipping AI reply for ${channel}:${from} — staff replied before the AI send.`
       );
@@ -3338,6 +3345,9 @@ async function processIncomingMessage(
       (!aiReplyCancellation.safeToSend(aiCancellationKey, aiCancellationToken) ||
        !aiReplyCancellation.inboundMessageCanSend(savedInbound.id))
     ) {
+      if(processingJobId && !responseAttempted && aiReplyCancellation.pendingEchoNeedsRetry(aiCancellationKey,aiCancellationToken,savedInbound.id)){
+        throw aiReplyCancellation.deferredReplyError("AI_REPLY_PENDING_STAFF_ECHO");
+      }
       console.log(
         `Skipping AI reply for ${channel}:${from} — staff activity is pending or confirmed.`
       );
@@ -4641,6 +4651,12 @@ async function processIncomingMessage(
   } catch (err) {
     console.error(`Error handling incoming ${channel} message ${id || "without id"}:`, err);
 
+    // These explicitly pre-reservation failures remain durable retry work.
+    // Do not retry ambiguous provider attempts, genuine staff cancellation,
+    // or ordinary manual-only contacts through this path.
+    if(processingJobId && !responseAttempted &&
+      ["AI_REPLY_PENDING_STAFF_ECHO","AI_REPLY_ELIGIBILITY_UNAVAILABLE"].includes(err?.code))throw err;
+
     // A manual secondary message may fail at any Inbox-media/storage stage,
     // including voice, image, video or an unexpected persistence error.
     // It was durably stored and marked unread by the inbound claim. Never
@@ -4655,11 +4671,16 @@ async function processIncomingMessage(
         if (ai.isRecoverableAiReplyFailure(err)) {
           await contactsRepo.setTemporaryAiAttention(contact.id);
         } else {
+          // A technical failure is not a clinical finding. Preserve real
+          // safety evidence from the current text, including transcribed audio.
+          const failureCategory = hasClinicalMediaRisk(failureReviewText) ||
+            isActiveSafetyConcern(failureReviewText) || isUrgentSafetyMessage(failureReviewText) ||
+            keywordReason===URGENT_SAFETY_REASON ? "clinical" : "information";
           await contactsRepo.setAiReviewAttention(
             contact.id,
             savedInbound.id,
             "Automated message processing failed. Staff should inspect this customer turn.",
-            "clinical"
+            failureCategory,{unansweredOnly:true}
           );
         }
       } catch (attentionErr) {

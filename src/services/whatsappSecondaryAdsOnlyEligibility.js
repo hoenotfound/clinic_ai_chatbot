@@ -165,7 +165,7 @@ function reviewedContactFollowupGuardSql(contactSql = "c", anchorSql = "inbound"
 }
 
 async function isSecondaryAdsOnlyEligible(contactId, {
-  database = pool, env = process.env,
+  database = pool, env = process.env, throwOnUnavailable = false,
 } = {}) {
   const cutoff = adsOnlyActivation(env);
   const id = Number(contactId);
@@ -185,6 +185,7 @@ async function isSecondaryAdsOnlyEligible(contactId, {
     return result.rows?.length === 1 && result.rows[0].eligible === true;
   } catch (err) {
     console.error("[secondary ads-only] Eligibility unavailable; automation blocked:", err?.message);
+    if(throwOnUnavailable)throw require("./aiReplyCancellationService").deferredReplyError("AI_REPLY_ELIGIBILITY_UNAVAILABLE");
     return false;
   }
 }
@@ -463,10 +464,10 @@ function secondaryReplyAttentionAllowedSql(alias = "c", { allowReviewContinuatio
 // does NOT replace the ads-only SQL for follow-ups, marketing, or media jobs.
 async function isSecondaryAiReplyEligible(contactId, {
   database = pool, env = process.env, inboundMessageId = null, outboundMessageId = null,
-  allowReviewContinuation = false, allowAutomaticFreshReply = false,
+  allowReviewContinuation = false, allowAutomaticFreshReply = false, throwOnUnavailable = false,
 } = {}) {
   if (env.WHATSAPP_SECONDARY_AI_REPLY_AUDIENCE !== "all_contacts")
-    return isSecondaryAdsOnlyEligible(contactId, { database, env });
+    return isSecondaryAdsOnlyEligible(contactId, { database, env, throwOnUnavailable });
   const cutoff = secondaryAllContactReplyActivation(env);
   const id = Number(contactId);
   const mid = inboundMessageId == null ? null : Number(inboundMessageId);
@@ -523,6 +524,7 @@ async function isSecondaryAiReplyEligible(contactId, {
     return result.rows?.[0]?.eligible === true;
   } catch (err) {
     console.error("[secondary all-contact reply] Eligibility failed closed:", err?.message);
+    if(throwOnUnavailable)throw require("./aiReplyCancellationService").deferredReplyError("AI_REPLY_ELIGIBILITY_UNAVAILABLE");
     return false;
   }
 }
