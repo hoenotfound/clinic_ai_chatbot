@@ -904,7 +904,9 @@ function ensureVerifiedPriceReply({
     isStandalonePriceQuestion(customerText);
   const preservedModelQuote = aiLed && canPreserveCompleteQuote &&
     (pricingDecision.source === "model_led_customer_context" ||
-      (preserveNaturalReply && pricingDecision.source === "customer_current_offer"))
+      (preserveNaturalReply && ["customer_current_offer","current_customer",
+        "recent_customer","continued_customer","customer_established_treatment",
+        "customer_price_clarification"].includes(pricingDecision.source)))
     ? preserveVerifiedModelQuote({reply:original,treatment,prices,firstTrialQuote})
     : null;
   if (preservedModelQuote) return {reply:preservedModelQuote.replaceAll(treatment,displayTreatment),restored:false,...(preserveNaturalReply?{verifiedQuote:true}:{})};
