@@ -6,7 +6,6 @@ const {temporaryStaffConversationSql}=require("../utils/temporaryStaffConversati
 const {recentStaffReplySql,latestUnresolvedStaffSql}=require("../utils/whatsappSecondaryStaffReplyPolicy");
 const {pendingAcceptedAppointmentAllowedSql}=require("../utils/pendingAcceptedAppointmentFollowUp");
 const {pendingCancellationFollowupAllowedSql}=require("../utils/appointmentCancellationSafety");
-const {remoteConversationGoodbyeSql}=require("../utils/whatsappRemoteGoodbyeGuard");
 const {deriveSecondaryPotentialDueSql}=require("../utils/secondaryDueTimeScheduler");
 const {deferredRetryAtSql,DEFERRED_READY_PREDICATE}=require("./whatsappSecondaryPreSendDeferral");
 const GENERAL_TEMPLATE_BY_SLOT=Object.freeze({48:"ns_general_48h_optin_v1",66:"ns_general_66h_optin_v1",96:"ns_general_day4_optin_v1",144:"ns_general_day6_optin_v1"});
@@ -52,7 +51,7 @@ const CANDIDATES_SQL="\n SELECT c.id AS contact_id,c.channel,c.whatsapp_number,c
 .replace("@@RECENT_STAFF@@",()=>recentStaffReplySql())
 .replace("@@PENDING_STAFF@@",()=>latestUnresolvedStaffSql())
 .replace("@@ATTENTION@@",()=>secondaryAutomationAttentionAllowedSql("c"))
-.replace("@@REMOTE_GOODBYE@@",()=>remoteConversationGoodbyeSql())
+.replace("@@REMOTE_GOODBYE@@","")
 .replaceAll("@@DUE@@",GENERAL_DUE_SQL)
 .replace("@@EARLIER_DUE@@",GENERAL_DUE_SQL.replaceAll("rule.slot_hours","earlier_rule.slot_hours"))
 .replace("@@DEFERRED_READY@@",DEFERRED_READY_PREDICATE)
