@@ -185,10 +185,27 @@ function followUpAttentionAllowedSql(alias = "c") {
   )) AND ${pendingAcceptedAppointmentAllowedSql(alias)} AND ${pendingCancellationFollowupAllowedSql(alias)}`;
 }
 
+// Resolving/dismissing an Inbox item is not evidence that sales messages
+// are appropriate in response to that same clinical disclosure. A new
+// inbound can establish a fresh follow-up anchor; staff can reply manually.
+function clinicalFollowUpAnchorAllowedSql(alias="c", inboundAlias="inbound") {
+  if (![alias,inboundAlias].every(value=>/^[a-z][a-z0-9_]*$/i.test(value))) {
+    throw new Error("Invalid clinical follow-up SQL alias");
+  }
+  return `NOT EXISTS (
+    SELECT 1 FROM ai_review_items clinical_followup_review
+    WHERE clinical_followup_review.contact_id=${alias}.id
+      AND clinical_followup_review.category <> 'information'
+      AND (clinical_followup_review.status='pending'
+        OR clinical_followup_review.inbound_message_id=${inboundAlias}.id)
+  )`;
+}
+
 module.exports = {
   isUrinaryLeakageConcern,
   isBreastLumpConcern,
   categorizeAiReview,
   hasClinicalMediaRisk,
   followUpAttentionAllowedSql,
+  clinicalFollowUpAnchorAllowedSql,
 };
