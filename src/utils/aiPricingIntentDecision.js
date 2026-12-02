@@ -923,6 +923,76 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
   return null;
 }
 
+// A bare amount question immediately after a delivered result photo can refer
+// to the customer's latest explicit choice even if an older bot reply compared
+// several services. Neither an image alone nor an assistant guess is authority.
+function resolveDeliveredResultPrice({customerText,conversationHistory=[],services=[],serviceAliases=[],
+  promotions=[],resultMedia=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}){
+  const current=String(customerText||"").trim();
+  if(!isStandalonePriceQuestion(current)||!hasCurrentPriceAmountRequest(current)||
+     hasClinicalMediaRisk(current)||SPECIFIC_ADMIN_FEE.test(current)||REFUSAL.test(current)||
+     RESET.test(current)||hasFuturePromotionPermissionWithoutPrice(current)||
+     unresolvedIntroAssessmentPriceReference({customerText:current,conversationHistory,services,serviceAliases,
+       enabled:complimentaryAssessmentExperienceEnabled,now}))return null;
+  const turns=Array.isArray(conversationHistory)?conversationHistory:[];
+  const end=turns.length-1;
+  if(turns[end]?.role!=="user"||pricingMessageText(turns[end]).trim()!==current)return null;
+  const candidates=serviceCandidates(services,serviceAliases);
+  if(findServicesInText(current,candidates).length)return null;
+  const imageOwners=url=>[...new Set(resultMedia.filter(g=>g?.enabled===true&&
+    Array.isArray(g.items)&&g.items.some(item=>[item?.imageUrl,
+      ...Object.values(item?.mediaTranslations||{}).map(t=>t?.imageUrl)].some(u=>typeof u==="string"&&u===url)))
+    .map(g=>g.service).filter(Boolean))];
+  const last=turns[end-1];
+  if(last?.role!=="assistant"||last.pricingDeliveredBotMessage!==true||
+     isVerifiedStaffTurn(last)||!last.verifiedOutboundImageUrl)return null;
+  const owners=imageOwners(last.verifiedOutboundImageUrl);
+  if(owners.length!==1)return null;
+  const treatment=owners[0];
+  let anchor=end-2;
+  while(anchor>=0&&turns[anchor]?.role==="assistant"&&end-anchor<=12)anchor--;
+  if(anchor<0||end-anchor>12||turns[anchor]?.role!=="user"||
+     !isRecentPricingThread(turns,anchor,now))return null;
+  const raw=pricingMessageText(turns[anchor]).trim();
+  const permission=stripFutureFollowUpPermission(raw);
+  const selectedText=permission.hasFuturePermission?permission.text:raw;
+  const names=[...new Set(findServicesInText(selectedText,candidates))];
+  if(names.length!==1||names[0]!==treatment||
+     safeServiceFromCustomer(selectedText,services,serviceAliases)?.name!==treatment||
+     RESET.test(selectedText)||REFUSAL.test(selectedText)||AD_NEGATED_TOPIC.test(selectedText)||
+     AD_BROAD_TOPIC.test(selectedText)||hasClinicalMediaRisk(selectedText)||
+     require("./attentionTriggers").checkKeywordTriggers(selectedText)||
+     /(?:下次|之后每次|之後每次|第二次|后续疗程|後續療程|\b(?:subsequent|next session|second session|sesi seterusnya|sesi kedua)\b)/iu.test(selectedText))return null;
+  // Earlier clinical disclosures must not be bypassed by a photo.
+  for(let i=anchor-1;i>=0;i--){
+    const t=turns[i],at=t?.pricingCreatedAtMs;
+    if(!Number.isFinite(at)||at<now-24*3600000)break;
+    if((t.role==="user"||isVerifiedStaffTurn(t))&&hasClinicalMediaRisk(pricingMessageText(t)))return null;
+  }
+  // A terminal run of exact, uniquely owned images confirms the current
+  // focus. Earlier delivered comparison text may mention another service;
+  // no staff, unknown media, competing photo or price-bearing reply may bridge.
+  let imageSeen=false;
+  for(const t of turns.slice(anchor+1,end)){
+    const copy=pricingMessageText(t).trim();
+    if(t.role!=="assistant"||isVerifiedStaffTurn(t)||t.pricingDeliveredBotMessage!==true||
+       !copy||hasTreatmentPriceContent(copy))return null;
+    if(t.verifiedOutboundImageUrl){
+      const own=imageOwners(t.verifiedOutboundImageUrl);
+      if(own.length!==1||own[0]!==treatment||
+         findServicesInText(copy,candidates).some(n=>n!==treatment))return null;
+      imageSeen=true;
+    }else if(imageSeen)return null;
+  }
+  const active=getActivePromotions(promotions,new Date(now)).filter(p=>p?.linkedService===treatment&&p.sendOnPriceQuery===true);
+  if(!imageSeen||active.length!==1)return null;
+  const prices=verifiedPricesForService(treatment,promotions,current,turns,
+    {clarifiedPriceService:treatment,allowTextOnlyOffers:true,now});
+  if(!prices?.length)return null;
+  return Object.freeze({type:"price",treatment,source:"customer_delivered_result_price",
+    clarifiedPriceService:treatment,prices,servicePrice:null,directDeliveredPriceReference:true});
+}
+
 function resolveModelLedPricingDecision({
   modelIntent, customerText, conversationHistory = [], services = [],
   serviceAliases = [], promotions = [], resultMedia = [], allowOfferEnquiries = false,
@@ -1323,4 +1393,4 @@ function shouldRewriteRejectedPricingReply({reply,customerText,services=[],servi
 }
 
 // Compatibility alias for existing imports in downstream tests.
-module.exports = { resolveEngagedSingleServicePrice, isolatedVerifiedAmountQuestion, shouldRewriteRejectedPricingReply, staleCommercialIntent, shouldBlockRejectedModelPricing, hasConflictingStaffPrice, shouldApplyModelLedPricing, resolveModelLedPricingDecision, resolveAiPricingDecision, verifiedServiceAnchor, verifiedMetaAdPriceAnchor, isPurePriceObjection, hasCurrentPriceAmountRequest, hasCustomerRequestedPriceReply };
+module.exports = { resolveDeliveredResultPrice, resolveEngagedSingleServicePrice, isolatedVerifiedAmountQuestion, shouldRewriteRejectedPricingReply, staleCommercialIntent, shouldBlockRejectedModelPricing, hasConflictingStaffPrice, shouldApplyModelLedPricing, resolveModelLedPricingDecision, resolveAiPricingDecision, verifiedServiceAnchor, verifiedMetaAdPriceAnchor, isPurePriceObjection, hasCurrentPriceAmountRequest, hasCustomerRequestedPriceReply };
