@@ -3700,6 +3700,7 @@ async function processIncomingMessage(
       reply=appendRequestedBusinessFacts({customerText:text,reply,language:mediaLanguage,branches:clinicConfig.branches,hours:clinicConfig.hours});
       replyOverrideAudit.change("finalRequestedBusinessFacts",beforeFacts,reply);
     }
+    let validatedOrdinaryQuote=null;
     // Check final commercial text before any provider submission. Do not
     // reselect intent or override independently authorized special replies.
     if (approvedPricingDecision?.prices?.length && pricingAuthorityRequired &&
@@ -3710,8 +3711,10 @@ async function processIncomingMessage(
         !repeatVisitPriceReply && !pelvicPackageComparison && !twoTreatmentQuote && !comboOfferDecision) {
       const before=reply;
       const quoteContext={promotions:clinicConfig.promotions,services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases};
-      const current=approvedPackagePricesCurrent(approvedPricingDecision,clinicConfig.promotions);
-      const status=current?finalApprovedQuoteStatus(reply,approvedPricingDecision,quoteContext):"stale";
+      const at=Date.now();
+      const current=approvedPackagePricesCurrent(approvedPricingDecision,clinicConfig.promotions,at);
+      const status=current?finalApprovedQuoteStatus(reply,approvedPricingDecision,{...quoteContext,now:at}):"stale";
+      validatedOrdinaryQuote={decision:approvedPricingDecision,promotions:clinicConfig.promotions,reply,current,status,at};
       if (!current || status==="unverified") {
         const safeText=mediaLanguage==="ms" ? "Harga promosi terkini perlu disahkan oleh pihak pusat dahulu ya 😊" :
           mediaLanguage==="en" ? "Our centre needs to confirm the current promotional price first 😊" :
@@ -3787,7 +3790,7 @@ async function processIncomingMessage(
       repeatVisitPriceReply,reply,promotions:clinicConfig.promotions,
       services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
       naturalReplyAuthority:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
-      verifiedUnquotedReply:verifiedUnquotedPricingReply,
+      verifiedUnquotedReply:verifiedUnquotedPricingReply,validatedOrdinaryQuote,
       textOnlyReason:reviewContinuationTextOnly||rm68CampaignContinuationTextOnly?"review_continuation_text_only":
         flagged||bookingReady||urgentSafety||keywordReason||marketingStopQuestion?"safety_or_booking":null,
     });
@@ -4072,8 +4075,7 @@ async function processIncomingMessage(
       if (staleModelPricing || priceQuery || packageQuery || pricingDecision || approvedPricingDecision ||
           twoTreatmentQuote || comboOfferDecision?.mode === "direct" ||
           shadowPriceException || scopedPackagePrice || numberedPricingSelection) {
-        const quotedApprovedPrices = finalPricingPlan.quoteStatus==="quoted" ||
-          finalApprovedQuoteStatus(reply,approvedPricingDecision,{promotions:clinicConfig.promotions,services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases})==="quoted";
+        const quotedApprovedPrices = finalPricingPlan.quoteStatus==="quoted";
         // Fire-and-catch the optional audit: Neon latency must never hold
         // up a WhatsApp/media send or delay an otherwise valid reply.
         void pricingDecisionAuditRepo.recordDecision({
@@ -4098,6 +4100,8 @@ async function processIncomingMessage(
               : twoTreatmentQuote ? "verified_two_treatment_prices_quoted"
               : comboOfferDecision?.mode === "direct" ? "verified_combo_price_quoted"
               : approvedPricingDecision ? (quotedApprovedPrices ? "approved_price_quoted"
+                : finalPricingPlan.quoteStatus==="safe_unquoted" ? "approved_price_neutral_reply"
+                : finalPricingPlan.quoteStatus==="stale" ? "approved_price_changed"
                 : approvedPricingDecision.servicePrice && reply.includes(approvedPricingDecision.servicePrice)
                   ? "approved_service_price_quoted" : "approved_quote_not_found")
                 : "legacy_or_no_approved_price",
