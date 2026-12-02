@@ -20,6 +20,7 @@ const {sendSecondaryStaffText}=require("./whatsappSecondaryStaffDispatch");
 const {deferProvenUnsent,reclaimClause,deferredRetryAtSql,DEFERRED_READY_PREDICATE}=require("./whatsappSecondaryPreSendDeferral");
 const {secondaryAutomationActivation,secondaryAutomationEligibleSql,adsOnlyEligibleSql,
   reviewedContactFollowupGuardSql,originalAdsOnlyCutoff,secondaryAutomationAttentionAllowedSql }=require("./whatsappSecondaryAdsOnlyEligibility");
+const {clinicalFollowUpAnchorAllowedSql}=require("../utils/aiReviewPolicy");
 const { pendingAcceptedAppointmentAllowedSql }=require("../utils/pendingAcceptedAppointmentFollowUp");
 const {secondaryAdsOnlyFullAiMode}=require("./whatsappSenderActivationGate");
 const {detectConversationLanguage}=require("../utils/chatLanguage");
@@ -246,6 +247,7 @@ const CANDIDATES_SQL=`
    AND ${pendingCancellationFollowupAllowedSql('c')}
    AND c.mode='ai' AND c.takeover_by IS NULL
    AND ${secondaryAutomationAttentionAllowedSql("c","inbound")}
+   AND ${clinicalFollowUpAnchorAllowedSql("c","inbound")}
    AND c.whatsapp_opt_in_at IS NOT NULL
    AND NULLIF(BTRIM(c.whatsapp_opt_in_source),'') IS NOT NULL
    AND c.whatsapp_opt_out_at IS NULL AND c.whatsapp_marketing_opt_out_at IS NULL
