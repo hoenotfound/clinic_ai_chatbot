@@ -1228,6 +1228,7 @@ async function runOnce({
           // Appointment continuity uses the full recent timing history, not the pricing topic.
           message:outboundText,customerTexts:[...(candidate.customer_texts||[])].reverse(),
           language:replyLanguage,businessConfig:clinicConfig,
+          preserveNaturalReply:aiMode!==null&&aiMode!=="neutral_20h_fallback",
         });
       }
       // Keep service-window reminders focused on the customer's enquiry.
