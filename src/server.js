@@ -120,6 +120,7 @@ const {
   shouldGenerateLocalizedIntro,
 } = require("./utils/chatLanguage");
 const { preserveOriginalIntroFacts, selectConfiguredIntroduction } = require("./utils/localizedIntroGuard");
+const { personalizeNeutralReply } = require("./utils/neutralConversationalReply");
 const { guardFutureOfferIntroductionReply, guardAssessmentFirstPricingReply, ensureFirstAssessmentInvitation, safeServiceFromCustomer, hasCommercialReplyContent, safeIntroReply } = require("./utils/initialOfferReplyGuard");
 const { isStandalonePriceQuestion } = require("./utils/customerEnquiryEvidence");
 const { bareServiceName, isStandaloneSpinalConcern, planTcmReviewReply } = require("./utils/tcmServiceReviewReply");
@@ -1620,7 +1621,19 @@ async function processIncomingMessage(
       }
       if (recoveryOther && !keywordReason && !marketingStopQuestion) {
         replyOverrideAudit.note("recoveryOtherOpening");
-        aiReply = "好的 😊 请问您想改善什么情况，或想了解哪方面的护理呢？我可以为您介绍适合的护理。";
+        const recoveryFallback=mediaLanguage==="zh"
+          ? "好的 😊 请问您想改善什么情况，或想了解哪方面的护理呢？我可以为您介绍适合的护理。"
+          : safeGreetingReply(mediaLanguage);
+        const selected=naturalReplyAuthority ? await personalizeNeutralReply({
+          config:clinicConfig,kind:"recovery_other",history:replyHistory,customerText:text,
+          language:mediaLanguage,channel,contactId:contact.id,fallback:recoveryFallback,
+          getReply:ai.getReply,parseReply:parseAiReplyResult,priorClinicalContext,
+        }) : {reply:recoveryFallback,source:"fallback"};
+        aiReply=selected.reply;
+        if(selected.source==="model"){
+          originalModelReply=aiReply;languageCheckedModelReply=aiReply;
+          replyOverrideAudit.note("model_recovery_other");
+        }
       } else if (numberedPricingSelection) {
         // This is an independently verified customer choice, not an inferred
         // model outcome. Price and media remain subject to downstream guards.
@@ -1648,6 +1661,18 @@ async function processIncomingMessage(
           : requested === "ms"
             ? "Boleh 😊 Selepas ini saya akan balas dalam Bahasa Malaysia. Apa yang anda ingin tahu tentang rawatan kami?"
             : "好的 😊 接下来我会用中文回复您。您想进一步了解哪项护理呢？";
+        if(naturalReplyAuthority){
+          const selected=await personalizeNeutralReply({
+            config:clinicConfig,kind:"language_preference",history:replyHistory,customerText:text,
+            language:mediaLanguage,channel,contactId:contact.id,fallback:aiReply,
+            getReply:ai.getReply,parseReply:parseAiReplyResult,priorClinicalContext,
+          });
+          aiReply=selected.reply;
+          if(selected.source==="model"){
+            originalModelReply=aiReply;languageCheckedModelReply=aiReply;
+            replyOverrideAudit.note("model_language_preference");
+          }
+        }
         console.info("[Reply language] preference acknowledged without AI handoff contact=" + contact.id);
       } else {
         const modelReplyHistory = verifiedFirstReadableAd
@@ -1949,7 +1974,17 @@ async function processIncomingMessage(
         reviewType = null;
         bookingReady = false;
         clinicalAcknowledgement = null;
-        aiReply = replyOverrideAudit.change("safeGreetingReply",aiReply,safeGreetingReply(mediaLanguage));
+        const greetingFallback=safeGreetingReply(mediaLanguage);
+        const greeting=naturalReplyAuthority ? await personalizeNeutralReply({
+          config:clinicConfig,kind:"greeting",history:replyHistory,customerText:text,
+          language:mediaLanguage,channel,contactId:contact.id,fallback:greetingFallback,
+          getReply:ai.getReply,parseReply:parseAiReplyResult,priorClinicalContext,
+        }) : {reply:greetingFallback,source:"fallback"};
+        aiReply = replyOverrideAudit.change("safeGreetingReply",aiReply,greeting.reply);
+        if(greeting.source==="model"){
+          languageCheckedModelReply=aiReply;
+          replyOverrideAudit.note("model_greeting_recovery");
+        }
         serviceQuery = false;
         priceQuery = false;
         packageQuery = false;
@@ -2702,7 +2737,7 @@ async function processIncomingMessage(
 
     let reply = isFirstMessage && !flagged && !generateFirstIntro && !fixedAdFirstReply
       ? selectConfiguredIntroduction({configuredIntro:clinicConfig.introMessage,reply:aiReply,
-          businessName:clinicConfig.businessName||clinicConfig.clinicName,preserveNaturalReply:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy"})
+          businessName:clinicConfig.businessName||clinicConfig.clinicName,preserveNaturalReply:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",allowOmitSimpleWelcome:naturalReplyAuthority})
       : aiReply;
     replyOverrideAudit.change("configuredIntroduction",aiReply,reply);
     if (isFirstMessage && !flagged && generateFirstIntro && !fixedAdFirstReply) {
@@ -3703,7 +3738,11 @@ async function processIncomingMessage(
       if (recoveryOther || breastInvitation) {
         const beforeRecoveryReply=reply;
         reply = recoveryOther
-          ? "好的 😊 请问您想改善什么情况，或想了解哪方面的护理呢？我可以为您介绍适合的护理。"
+          ? (naturalReplyAuthority && languageCheckedModelReply && reply===languageCheckedModelReply
+              ? reply
+              : mediaLanguage==="zh"
+                ? "好的 😊 请问您想改善什么情况，或想了解哪方面的护理呢？我可以为您介绍适合的护理。"
+                : safeGreetingReply(mediaLanguage))
           : breastInvitation;
         replyOverrideAudit.change(recoveryOther?"recoveryOtherFinal":"recoveryBreastOfferInvitation",beforeRecoveryReply,reply);
         reviewContinuationTextOnly=true;
