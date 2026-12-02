@@ -93,7 +93,7 @@ const { planNeutroReviewContinuation, nonUrgentUrinaryAcknowledgement } =
   require("./utils/neutroReviewContinuation");
 const {
   resolveResultMediaForReply,
-  isEarlyContextualAdEnquiry,
+  isEarlyContextualAdEnquiry, isContextualResultOutcomeQuestion,
 } = require("./utils/resultMediaTrigger");
 const { isContextualAdServiceEnquiry, hasExplicitPriceRequest } = require("./utils/customerEnquiryEvidence");
 const { resolveFixedAdFirstReply } = require("./utils/fixedAdFirstReply");
@@ -2904,41 +2904,6 @@ async function processIncomingMessage(
       }
     }
 
-    // If a verified amount still cannot be quoted, never ask the same
-    // treatment-clarification question repeatedly after the customer already
-    // specified the service. This is a text-only acknowledgement, not
-    // authorization for a price or optional graphic.
-    if (!flagged && !marketingStopQuestion && !twoTreatmentQuote &&
-        (resolveAiReplyAuthorityMode(clinicConfig)==="legacy" || (!approvedPricingDecision && !bookingReady && !urgentSafety &&
-          !keywordReason && !fixedAdFirstReply && !staffPriceConflict && !rejectedModelPricing &&
-          !repeatVisitPriceReply && !pelvicPackageComparison && !comboOfferDecision &&
-          !require("./utils/resultMediaTrigger").isContextualResultOutcomeQuestion(text) &&
-          !isActiveSafetyConcern(text) && !hasClinicalMediaRisk(text) && !isExplicitStaffRequest(text)))) {
-      const repeated = improveRepeatedPriceClarification({
-        customerText: text, reply, conversationHistory: commercialHistory,
-        services: clinicConfig.services,
-        serviceAliases: clinicConfig.serviceAliases,
-        language: mediaLanguage,
-        verifiedContextOnly:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
-        allowFirstContext: clinicConfig.businessType === "tcm_clinic" &&
-          /^neutro\s+sense\b/iu.test(String(clinicConfig.businessName || clinicConfig.clinicName || "")),
-      });
-      // Repair only a redundant question with independently verified context.
-      // This text-only correction never grants new pricing or media actions.
-      if (repeated.changed && (resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" ||
-          !suppressConversationalRewrite(clinicConfig,replyOverrideAudit,"improveRepeatedPriceClarification"))) {
-        console.warn("[Reply guard] Avoided repeated pricing clarification.");
-        replyOverrideAudit.change("improveRepeatedPriceClarification",reply,repeated.reply);
-        reply = repeated.reply;
-        if(resolveAiReplyAuthorityMode(clinicConfig)!=="legacy"){
-          // The unresolved quote fallback cannot carry stale model media flags.
-          // Independent result enquiries never enter this correction above.
-          priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
-          reviewContinuationTextOnly=true;
-        }
-      }
-    }
-
     // Restore only the independently verified, current configured package
     // comparison AFTER all model price-heading and repeated-clarification
     // guards have run. It must not license any fresh promo-media selection.
@@ -3007,6 +2972,41 @@ async function processIncomingMessage(
         contact.id + " inbound=" + savedInbound.id +
         " stage=" + (repeatVisitPriceReply.mode || "legacy_staff_confirmation") +
         " treatment=" + repeatVisitPriceReply.treatment);
+    }
+
+    // If a verified amount still cannot be quoted, never ask the same
+    // treatment-clarification question repeatedly after the customer already
+    // specified the service. This is a text-only acknowledgement, not
+    // authorization for a price or optional graphic.
+    if (!flagged && !marketingStopQuestion && !twoTreatmentQuote && !repeatVisitPriceReply && !pelvicPackageComparison &&
+        (resolveAiReplyAuthorityMode(clinicConfig)==="legacy" || (!approvedPricingDecision && !bookingReady && !urgentSafety &&
+          !keywordReason && !fixedAdFirstReply && !staffPriceConflict && !rejectedModelPricing &&
+          !comboOfferDecision &&
+          !isContextualResultOutcomeQuestion(text) &&
+          !isActiveSafetyConcern(text) && !hasClinicalMediaRisk(text) && !isExplicitStaffRequest(text)))) {
+      const repeated = improveRepeatedPriceClarification({
+        customerText: text, reply, conversationHistory: commercialHistory,
+        services: clinicConfig.services,
+        serviceAliases: clinicConfig.serviceAliases,
+        language: mediaLanguage,
+        verifiedContextOnly:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
+        allowFirstContext: clinicConfig.businessType === "tcm_clinic" &&
+          /^neutro\s+sense\b/iu.test(String(clinicConfig.businessName || clinicConfig.clinicName || "")),
+      });
+      // Repair only a redundant question with independently verified context.
+      // This text-only correction never grants new pricing or media actions.
+      if (repeated.changed && (resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" ||
+          !suppressConversationalRewrite(clinicConfig,replyOverrideAudit,"improveRepeatedPriceClarification"))) {
+        console.warn("[Reply guard] Avoided repeated pricing clarification.");
+        replyOverrideAudit.change("improveRepeatedPriceClarification",reply,repeated.reply);
+        reply = repeated.reply;
+        if(resolveAiReplyAuthorityMode(clinicConfig)!=="legacy"){
+          // The unresolved quote fallback cannot carry stale model media flags.
+          // Independent result enquiries never enter this correction above.
+          priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
+          reviewContinuationTextOnly=true;
+        }
+      }
     }
 
     // A marketing STOP must not become a price/promotion reply even if the

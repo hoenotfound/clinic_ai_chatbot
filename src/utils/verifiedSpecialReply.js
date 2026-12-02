@@ -42,7 +42,7 @@ function verifiedEquivalentReply(draft,reference,{strictCourtesy=false}={}){
   const lines=comparableLines(draft).filter(line=>!safeCourtesy(line));
   const baseline=comparableLines(reference);
   // A checkmark may imply confirmation; never discard it in conditional answers.
-  if(strictCourtesy && lines.some(line=>/^\s*✅/u.test(line)) && !baseline.some(line=>/^\s*✅/u.test(line)))return false;
+  if(strictCourtesy && (lines.length!==baseline.length || lines.some((line,i)=>/^\s*✅/u.test(line)!==/^\s*✅/u.test(baseline[i]))))return false;
   const actual=lines.map(equivalentFactText);
   const expected=baseline.map(equivalentFactText);
   return actual.length===expected.length&&actual.every((line,i)=>line!==null&&line===expected[i]);

@@ -464,7 +464,7 @@ function selectCampaignReply({reply,fallback,history,customerText,language,now=D
   // An affirmative opening can turn a qualified availability answer into
   // a misleading yes, even when the remaining facts are correct.
   if(preserveNaturalReply && isCampaignAvailabilityQuestion(text) &&
-    /^(?:\s|[😊☺️💕])*?(?:yes\b|of course\b|sure\b|可以的?|没问题|沒問題|是的|boleh\b|ya\b|baik\b|[✅✔☑👍👌])/iu.test(value))return fallback;
+    /(?:^|[\n。.!！])\s*(?:(?:hi|hello|hai|helo|您好|你好)[,，!！\s]+)?[\s😊☺️💕]*(?:yes\b|of course\b|sure\b|可以的?|没问题|沒問題|是的|boleh\b|ya\b|baik\b|[✅✔☑👍👌])/iu.test(value))return fallback;
   if(!asked&&scanMyrAmounts(value).length)return fallback;
   const {clearReplyLanguageMismatch}=require("./replyLanguageGuard");
   if(clearReplyLanguageMismatch(value,locale)||!campaignClaimsSafe(value,now))return fallback;

@@ -134,18 +134,18 @@ function selectVerifiedRoutineReply({config,answer,draft,language}={}){
   if(expected && value===expected)return draft;
   const index=value.indexOf(expected);
   if(!expected || index<0 || value.indexOf(expected,index+expected.length)>=0)return fallback;
-  const clean=v=>v.replace(/[\p{P}\p{S}]+/gu," ").replace(/\s+/gu," ").trim();
+  const clean=v=>v.replace(/[,.!！。:：，]+/gu," ").replace(/\s+/gu," ").trim();
   const prefix=value.slice(0,index),suffix=value.slice(index+expected.length);
   if(/[✅✔☑👍👌]/u.test(prefix+suffix))return fallback;
   const before=clean(prefix),after=clean(suffix);
   const lang=String(language||"zh").slice(0,2);
   const prefixes={zh:["","您好","你好","亲爱的"],en:["","hi","hello"],ms:["","hai","helo"]};
-  const suffixes={zh:["","哦","呀","谢谢","谢谢您"],en:["","thanks","thank you"],ms:["","ya","terima kasih"]};
+  const suffixes={zh:["","哦","呀","谢谢","谢谢您"],en:["","thanks","thank you"],ms:["","terima kasih"]};
   return (prefixes[lang]||[]).includes(before)&&(suffixes[lang]||[]).includes(after)?draft:fallback;
 }
 // Recover only a complete, independently configured administrative answer
-// after a late language error. Never recover a rejected model draft, price,
-// booking confirmation, marketing action or clinical claim.
+// after a late language error. Never recover a rejected model draft, new
+// price authorization, booking confirmation, marketing action or clinical claim.
 function recoverVerifiedRoutineLanguageReply({config,customerText,language,flagged,bookingReady,
   keywordReason,urgentSafety,marketingStopQuestion,fixedAdFirstReply,allowMixedPrice=false,
   approvedPricingDecision=null,conversationHistory=[],now=Date.now()}={}){

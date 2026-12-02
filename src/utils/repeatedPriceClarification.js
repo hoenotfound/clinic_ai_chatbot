@@ -7,7 +7,7 @@ const GENERIC = /^(?:请问你想了解哪(?:一)?项疗程的价格呢？(?:我
 // arbitrary mixed answer. No numeric amounts, advice or image promises.
 const CLARIFICATION = [
  /^(?:(?:你好|您好|亲爱的|親愛的|好的|可以的)[，,！!\s]*)?(?:请问|請問|想问|想問|可以请问|可以請問)?\s*(?:你|您)?(?:是)?(?:想|要|想要|希望)?(?:了解|查询|查詢|询问|詢問|知道|问|問)?\s*(?:哪(?:一)?(?:个|個|项|項|种|種|款)|什么|甚麼)(?:的)?(?:护理|護理|疗程|療程|治疗|治療|项目|項目|配套|套餐|服务|服務)(?:配套|套餐)?(?:的)?(?:价格|價格|价钱|價錢|收费|收費|费用|費用|多少钱|多少錢)(?:呢|呀|啊|吗|嗎)?[？?](?:\s*(?:我可以帮你确认|我可以帮您确认|我帮你确认|我帮您确认|我可以幫你確認|我幫你確認)[。！!]?)*[\s😊☺️]*$/u,
- /^(?:(?:hi|hello)[,!\s]+)?(?:(?:may i know|could you tell me|can i check)\s+)?(?:which|what)\s+(?:treatment|service|care package|package|procedure)(?:'s)?(?:\s+(?:price|cost|fee|charges))?(?:\s+(?:would you like (?:to know|to check)|are you asking about|are you interested in|do you mean|do you want to know))?(?:\s+(?:the price|the cost|the fees?|pricing)(?:\s+for)?)?\?(?:\s*(?:i can help (?:you )?check|i can check (?:for you|with the clinic))[.!]?)?[\s😊☺️]*$/iu,
+ /^(?:(?:hi|hello)[,!\s]+)?(?:(?:may i know|could you tell me|can i check)\s+)?(?:which|what)\s+(?:treatment|service|care package|package|procedure)(?:'s)?(?:\s+(?:price|cost|fee|charges))?(?:\s+(?:would you like(?: to know| to check)?|are you asking about|are you interested in|do you mean|do you want to know))?(?:\s+(?:the price|the cost|the fees?|pricing)(?:\s+for)?)?\?(?:\s*(?:i can help (?:you )?check|i can check (?:for you|with the clinic))[.!]?)?[\s😊☺️]*$/iu,
  /^(?:(?:hai|helo)[,!\s]+)?(?:boleh tahu\s+)?(?:harga|kos|caj)\s+(?:untuk\s+)?(?:rawatan|pakej|servis)\s+(?:yang\s+)?(?:mana|apa)(?:\s+ya)?\?(?:\s*(?:saya boleh (?:bantu )?semak)[.!]?)?[\s😊☺️]*$/iu
 ];
 function isPriceClarification(value,verified=false){
