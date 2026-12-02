@@ -1669,6 +1669,7 @@ async function sendCandidate(candidate) {
       message: followUpMessage,
       customerTexts: [...(candidate.recent_inbound_messages || [])].reverse(),
       language, businessConfig: clinicConfig,
+      preserveNaturalReply:followUpMessageMode==="ai_personalized",
     });
   }
   const safeFollowUp = rm68FollowUp
