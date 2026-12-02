@@ -981,3 +981,38 @@ test("exhausted recovery after a restart preserves clinical transcript even with
  assert.equal(await flagTerminalFailure(job,{setAiReviewAttention:async(...args)=>{calls.push(args);return {mode:"ai"};},setAttention:async()=>assert.fail("broad hold")},repository),true);
  assert.equal(calls[0][3],"clinical");assert.equal(calls[1],913);
 });
+
+test("partial batch persistence atomically carries first-message and urgent context into unresolved suffix",async()=>{
+ const calls=[];
+ const repo={markPartialBatchFailed:async(states,err)=>{calls.push(states);return [{id:2,attempts:1}];},markCompleted:async()=>assert.fail("prefix must not be completed separately"),markFailed:async()=>assert.fail("unexpected fallback")};
+ const items=[{processingJobId:1},{processingJobId:2},{processingJobId:3,replyBatchRecovery:{replyTargetProcessed:true}}];
+ await assert.rejects(processClaimedBatch(items,async(batch,progress)=>{
+   progress.onItemProcessed(batch[0],{firstMessageWasSuppressed:true,urgentSafety:true,replyTargetProcessed:false});
+   throw Error("pending echo");
+ },repo),/pending echo/);
+ assert.deepEqual(calls[0],[
+   {id:1,completed:true,context:null},
+   {id:2,completed:false,context:{firstMessageWasSuppressed:true,urgentSafety:true,replyTargetProcessed:false}},
+   {id:3,completed:false,context:{firstMessageWasSuppressed:true,urgentSafety:true,replyTargetProcessed:true}},
+ ]);
+});
+test("accepted later answer suppresses recovery review only with positive coverage evidence",async()=>{
+ const {isCoveredRecoveryQuestion}=require("../src/services/inboundProcessingService");
+ const question="3D 多少钱";
+ const evidence={question,newer_question:question,reply:"3D First Trial RM488"};
+ assert.equal(isCoveredRecoveryQuestion(evidence),true);
+ assert.equal(isCoveredRecoveryQuestion({...evidence,reply:"Which treatment would you like?"}),false);
+ assert.equal(isCoveredRecoveryQuestion({...evidence,newer_question:"9D 多少钱"}),false);
+ assert.equal(isCoveredRecoveryQuestion({...evidence,question:"我怀孕了可以做吗",newer_question:"我怀孕了可以做吗"}),false);
+ const job={id:101,contact_id:42,message_id:202,attempts:2,incoming_payload:{text:question}};
+ const calls=[];
+ await runInboundProcessingRecovery({
+   repository:{claimRecoverable:async()=>[job],getOutboundAttempt:async()=>null,
+     hasNewerOutboundAttempt:async()=>true,getNewerAcceptedReplyEvidence:async()=>evidence,
+     markCompleted:async id=>calls.push(id),listExhausted:async()=>[],markFailed:async()=>assert.fail("unexpected failure")},
+   resumeJob:async()=>({processingJobId:101,contact:{id:42},incoming:{channel:"whatsapp",from:"60120009999"}}),
+   contacts:{setAiReviewAttention:async()=>assert.fail("already answered")},
+   processBatch:async()=>assert.fail("must not send stale reply")
+ });
+ assert.deepEqual(calls,[101]);
+});

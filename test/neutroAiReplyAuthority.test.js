@@ -486,7 +486,8 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
     resolveNeutroSubsequentPricing:require("../src/services/neutroSubsequentPricingService").createNeutroSubsequentPricingService({
       wasMediaRecentlySent:async()=>false,hasRecentAcceptedPackageSuggestion:async()=>false}),
     getAiOwnedContact:async contact=>owned?contact:null,
-    sendTrackedText:async(contact,value)=>{sends.push(value);return {sendResult:{success:true}};},
+    deferPendingCheck:()=>{},
+    sendTrackedText:async(contact,value,origin,options)=>{assert.equal(typeof options.deferPendingCheck,"function");sends.push(value);return {sendResult:{success:true}};},
     console:{warn(){},info(){},log(){},error(){}},
   };
   await vm.runInNewContext("(async()=>{\n"+source.slice(start,end)+"\n})()",ctx);
@@ -518,4 +519,8 @@ test("unfinished prompts without punctuation and negative or questioning emoji d
   assert.equal(check("Thank you",prior),false,prior);
  }
  for(const value of ["谢谢","😄","👍","OK"])assert.equal(check(value,"Have a lovely day!"),true,value);
+ for(const prior of ["Reply A or B", "Choose 1 or 2. Have a lovely day!", "回复A或B", "请选择A或B，祝你顺心", "Balas A atau B", "Pilih rawatan A atau B", "A / B"]){
+   for(const value of ["👍","谢谢","OK"]) assert.equal(check(value,prior),false,prior+" "+value);
+ }
+ assert.equal(check("👍","We offer pelvic correction."),false);
 });

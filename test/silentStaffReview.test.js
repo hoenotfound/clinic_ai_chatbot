@@ -127,7 +127,7 @@ test("media review uses the nonblocking informational category", () => {
 });
 
 test("burst selection prioritizes customer safety and keeps ordinary issues separate", () => {
-  const block = section("async function processIncomingBatch(items) {", "/**\n * Store only the durable");
+  const block = section("async function processIncomingBatch(items,", "/**\n * Store only the durable");
   assert.match(block, /checkKeywordTriggers\(message\)/);
   assert.match(block, /inheritedKeywordReason = URGENT_SAFETY_REASON/);
   assert.doesNotMatch(block, /inheritedKeywordReason = result\.keywordReason/);
