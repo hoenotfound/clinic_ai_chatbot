@@ -222,6 +222,7 @@ const VALIDATORS = {
         isString(p.imageUrl) &&
         isString(p.caption) &&
         (p.linkedService === undefined || isString(p.linkedService)) &&
+        (p.sharedOfferKey === undefined || (isNonEmptyString(p.sharedOfferKey) && p.sharedOfferKey.length <= 100)) &&
         (p.sendOnPriceQuery === undefined || typeof p.sendOnPriceQuery === "boolean") &&
         (p.automaticMediaHold === undefined || typeof p.automaticMediaHold === "boolean") &&
         isPromotionPricing(p.pricing) &&
