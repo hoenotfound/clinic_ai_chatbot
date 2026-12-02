@@ -64,6 +64,6 @@ test("server uses verified contextual response only behind existing safety gates
  const src=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
  assert.match(src,/resolveContextualNeutroComboQuestion/);
  assert.match(src,/!flagged && !bookingReady/);
- assert.match(src,/comboMediaUnavailable/);
+ assert.match(src,/const promoBundle = finalPricingPlan.reason \? null/);
  assert.match(src,/\["direct","contextual"\]/);
 });
