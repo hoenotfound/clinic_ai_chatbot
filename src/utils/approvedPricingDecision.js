@@ -13,7 +13,8 @@ const {
 const { resolveIndependentRefusalPriceRequest } = require("./independentRefusalPriceRequest");
 const { verifiedMetaAdPriceAnchor } = require("./aiPricingIntentDecision");
 const { resolveStaffResultPriceContext } = require("./neutroStaffResultPriceContext");
-const { verifiedPricesForService } = require("./verifiedPriceReply");
+const { verifiedPricesForService, verifiedSharedFacialOffer } = require("./verifiedPriceReply");
+const {approvedPackageTermsSnapshot}=require("./finalPricingMediaAuthority");
 
 const MAX_SESSION_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -175,10 +176,15 @@ function resolveApprovedPricingAssessment({
     services, serviceAliases, resultMedia,
   })) return rejected("unpriced_primary_treatment");
 
+  const packageTermsSnapshot=approvedPackageTermsSnapshot(candidate,promotions,now);
+  const shared=packageTermsSnapshot && /"sharedOfferKey":"[^"]+"/u.test(packageTermsSnapshot)
+    ? verifiedSharedFacialOffer(promotions,now):null;
   return {
     decision: Object.freeze({
       ...candidate,
-      prices: Object.freeze([...prices]),
+      ...(packageTermsSnapshot?{packageTermsSnapshot}:{}),
+      ...(shared?{sharedOfferKey:shared.key}:{}),
+      prices: Object.freeze(prices.map(p=>Object.freeze({...p}))),
     }),
     reason: "approved",
   };
