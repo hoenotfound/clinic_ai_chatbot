@@ -1,7 +1,7 @@
 "use strict";
 const test=require("node:test");
 const assert=require("node:assert/strict");
-const {approvedPackagePricesCurrent,finalApprovedQuoteStatus,finalizePricingMediaAuthority}=require("../src/utils/finalPricingMediaAuthority");
+const {approvedPackageTermsSnapshot,approvedPackagePricesCurrent,finalApprovedQuoteStatus,finalizePricingMediaAuthority}=require("../src/utils/finalPricingMediaAuthority");
 const {resolvePricePromotionForReply}=require("../src/utils/pricePromotionTrigger");
 const {ensureVerifiedPriceReply}=require("../src/utils/verifiedPriceReply");
 const packages=[
@@ -100,4 +100,48 @@ test("single selected package and treatment identities cannot be swapped",()=>{
  assert.equal(finalApprovedQuoteStatus("脉冲波调理 Package A RM388",one,opts),"unverified");
  assert.equal(finalApprovedQuoteStatus("骨盆调理 Package B RM388",one,opts),"unverified");
  assert.equal(finalApprovedQuoteStatus("Package A RM388 per session",one,opts),"unverified");
+});
+
+test("same payable amount does not conceal changed voucher or session terms",()=>{
+ const p=[{...promotions[0],packages:[{...packages[0],caption:"Original price RM488. RM100 voucher. After voucher RM388",pricing:{currency:"MYR",normal:488,offer:388,sessionsIncluded:1}},packages[1]]}];
+ const approved={...decision,prices:[{...decision.prices[0],afterVoucher:true,sessionsIncluded:1}]};
+ approved.packageTermsSnapshot=approvedPackageTermsSnapshot(approved,p);
+ assert.ok(approved.packageTermsSnapshot);
+ assert.equal(approvedPackagePricesCurrent(approved,p),true);
+ const altered=p.map(c=>({...c,packages:c.packages.map(q=>q.name==="Package A"?{...q,caption:"Original price RM588. RM200 voucher. After voucher RM388",pricing:{...q.pricing,normal:588}}:q)}));
+ assert.equal(approvedPackagePricesCurrent(approved,altered),false);
+});
+test("shared facial campaign keeps one payable offer and rejects individual misquotes",()=>{
+ const services=["3D 小颜术","9D 逆龄抗衰","3D + 9D 组合"].map(name=>({name}));
+ const offers=services.map(({name})=>({name:"Facial offer",linkedService:name,sharedOfferKey:"combined",
+ sendOnPriceQuery:true,imageUrl:"https://example.test/shared.jpg",caption:"优惠价 RM488",pricing:{currency:"MYR",offer:488,normal:1688}}));
+ const d={type:"price",source:"current_customer",treatment:services[0].name,sharedOfferKey:"combined",prices:[{name:"Main offer",price:"RM488",afterVoucher:false}]};
+ const input={authorityRequired:true,approvedDecision:d,promotions:offers,services,naturalReplyAuthority:true};
+ assert.equal(finalizePricingMediaAuthority({...input,reply:"目前 3D + 9D 组合优惠价是 RM488，包含两项护理哦 😊"}).reason,null);
+ assert.equal(finalizePricingMediaAuthority({...input,reply:"3D 小颜术优惠价 RM488"}).reason,"approved_text_quote_changed");
+ assert.equal(finalizePricingMediaAuthority({...input,promotions:offers.map(p=>({...p,sharedOfferKey:undefined})),reply:"3D + 9D 组合 RM488"}).reason,"approved_package_price_changed");
+});
+test("actual final text boundary keeps valid voucher reply and repairs invalid commercial claims before sending",()=>{
+ const fs=require("node:fs"),vm=require("node:vm");
+ const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=source.indexOf("    let validatedOrdinaryQuote=null;");
+ const end=source.indexOf("    // Check the text after all transformations.",start);
+ assert.ok(start>0&&end>start&&end<source.indexOf("    const sendOutcome = await sendTrackedText(",end));
+ const discount=[{...promotions[0],packages:[
+  {...packages[0],caption:"RM100 优惠券 原价 RM488 优惠后 RM388",pricing:{currency:"MYR",normal:488,offer:388}},
+  {...packages[1],caption:"RM100 优惠券 原价 RM368 优惠后 RM268",pricing:{currency:"MYR",normal:368,offer:268}}
+ ]}];
+ const approved={...decision,prices:decision.prices.map(p=>({...p,afterVoucher:true}))};
+ const correct="骨盆调理目前的配套价格是：\nPackage A：RM388\nPackage B：RM268\n\nPackage A, Package B 的上述价格为使用优惠券后的价格";
+ for(const sender of [1,2])for(const draft of [correct,"骨盆调理 Package A RM268，Package B RM388","脉冲波调理 Package A RM388\nPackage B RM268"]){
+  const ctx={reply:draft,approvedPricingDecision:approved,pricingAuthorityRequired:true,flagged:false,bookingReady:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,
+   isActiveSafetyConcern:()=>false,hasClinicalMediaRisk:()=>false,isExplicitStaffRequest:()=>false,
+   staffPriceConflict:false,rejectedModelPricing:false,unresolvedAssessmentPrice:false,reviewContinuationTextOnly:false,rm68CampaignContinuationTextOnly:false,fixedAdFirstReply:null,repeatVisitPriceReply:null,pelvicPackageComparison:null,twoTreatmentQuote:null,comboOfferDecision:null,
+   clinicConfig:{promotions:discount,services:[{name:"骨盆调理"},{name:"脉冲波调理"}],serviceAliases:[],resultMedia:[]},text:"骨盆调理多少钱？",mediaLanguage:"zh",commercialHistory:[],verifiedPricingNonPriceGuidance:"",priceQuery:true,packageQuery:false,serviceQuery:false,serviceQuerySource:null,contact:{whatsapp_sender_id:sender},
+   approvedPackagePricesCurrent,finalApprovedQuoteStatus,ensureVerifiedPriceReply,appendRequestedBusinessFacts:({reply})=>reply,replyOverrideAudit:{change(){}}};
+  vm.runInNewContext(source.slice(start,end),ctx);
+  if(draft===correct)assert.equal(ctx.reply,correct);
+  else{assert.match(ctx.reply,/Package A[^\n]*RM388/);assert.match(ctx.reply,/Package B[^\n]*RM268/);}
+  assert.equal(ctx.reviewContinuationTextOnly,false);
+ }
 });
