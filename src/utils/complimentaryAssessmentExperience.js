@@ -1,4 +1,5 @@
 "use strict";
+const {isGenericChineseFeeQuestion}=require("./customerEnquiryEvidence");
 
 // This is an explicit per-clinic business fact, NOT an inference from the
 // words "assessment" or "trial". A separate full treatment / First Trial
@@ -89,9 +90,10 @@ function complimentaryAssessmentFeeReply(language = "zh") {
 const BARE_ASSESSMENT_PRICE = /^(?:(?:请问|請問|nak\s+tahu)\s*)?(?:how\s+much|price|cost|harga|berapa|brapa|brp|berapa\s+ya|多少钱|多少錢|几多钱|幾多錢|几钱|幾錢|价钱|價錢|价格|價格|价位|價位)[\s?？。.!！]*$/iu;
 const EXTENDED_ASSESSMENT_PRICE = /^(?:(?:那样|那樣|那么|那麼|那|所以|请问|請問|想问|想問)\s*){0,3}(?:价钱|價錢|价格|價格|价位|價位|收费|收費|费用|費用)(?:\s*(?:方面|是|要|大概|多少|几多|幾多|如何|怎么|怎麼|算|呢|吗|嗎|呀|啊)){0,6}[\s?？。.!！]*$|^(?:(?:and|so|may i ask|please)\s+)?(?:what(?:'s| is)\s+(?:the\s+)?(?:price|cost|fee)|how much (?:is it|does it cost)|(?:price|cost|fee)\s+(?:please|then)|berapa\s+(?:harga|kos|bayaran)(?:nya)?|harga(?:nya)?\s+berapa)[\s?？。.!！]*$/iu;
 const DISTINCT_INTRO_OFFER = /(?:免费|免費|complimentary|\bfree\b|percuma|(?:评估|評估|assessment|penilaian)\s*(?:\+|＋|加|和|与|與|及|and|bersama)\s*(?:体验|體驗|(?:introductory\s+)?experience|sesi\s+(?:pengalaman|pengenalan))|正式(?:疗程|療程|护理|護理|调理|調理)|full\s+treatment|rawatan\s+penuh|另(?:外)?收[费費]|priced separately|harga berasingan)/iu;
+function extendedFeeQuestion(current){return EXTENDED_ASSESSMENT_PRICE.test(current)||isGenericChineseFeeQuestion(current);}
 function genericIntroPriceReference(current,answer){
   return BARE_ASSESSMENT_PRICE.test(current) ||
-    (EXTENDED_ASSESSMENT_PRICE.test(current) && DISTINCT_INTRO_OFFER.test(answer));
+    (extendedFeeQuestion(current) && DISTINCT_INTRO_OFFER.test(answer));
 }
 
 // A bare price question immediately after a delivered introductory offer
@@ -101,7 +103,7 @@ function genericIntroPriceReference(current,answer){
 function unresolvedIntroAssessmentPriceReference({customerText,conversationHistory=[],services=[],serviceAliases=[],enabled=false,now=Date.now()}={}){
   if(!enabled)return false;
   const current=String(customerText||"").normalize("NFKC").trim();
-  if(!BARE_ASSESSMENT_PRICE.test(current) && !EXTENDED_ASSESSMENT_PRICE.test(current))return false;
+  if(!BARE_ASSESSMENT_PRICE.test(current) && !extendedFeeQuestion(current))return false;
   const turns=Array.isArray(conversationHistory)?conversationHistory:[];
   const last=turns.at(-1), preceding=turns.at(-2);
   if(last?.role!=="user" || String(last.content||"").normalize("NFKC").trim()!==current ||
@@ -112,6 +114,35 @@ function unresolvedIntroAssessmentPriceReference({customerText,conversationHisto
   if(!ASSESSMENT.test(answer)||!INTRO_EXPERIENCE.test(answer)||!genericIntroPriceReference(current,answer))return false;
   const {isRecentPricingThread}=require("./priceFollowUpContext");
   if(!isRecentPricingThread(turns,turns.length-2,now))return false;
+  // A conditional reminder after the customer postponed a visit is not a
+  // new assessment enquiry. Require a recent explicit paid treatment choice,
+  // a delivered matching explanation and an immediately preceding deferral.
+  if(preceding.pricingDeliveredBotMessage===true &&
+     /(?:如果|若|等).{0,45}(?:之后|之後|以后|以後|方便).{0,55}(?:评估|評估)/u.test(answer) &&
+     !/(?:免费|免費|另(?:外)?收[费費]|正式(?:疗程|療程)|\bfree\b)/iu.test(answer)){
+    const deferred=turns.at(-3),prompt=turns.at(-4);
+    const defer=String(deferred?.content||"");
+    if(deferred?.role==="user" && prompt?.role==="assistant" && prompt.pricingDeliveredBotMessage===true &&
+       /(?:周末|週末|星期|平日|方便)/u.test(String(prompt.content||"")) &&
+       /(?:目前|暂时|暫時|这|這|最近).{0,20}(?:不行|不方便|没空|沒空)/u.test(defer)){
+      const {safeServiceFromCustomer}=require("./initialOfferReplyGuard");
+      const {serviceCandidates,findServicesInText}=require("./conversationPromptContext");
+      const candidates=serviceCandidates(services,serviceAliases);
+      const floor=Math.max(0,turns.length-30);
+      for(let i=turns.length-4;i>=floor;i--){
+        const t=turns[i],copy=String(t?.content||"");
+        if(t?.pricingStaffAuthored===true || STAFF_MESSAGE.test(copy))break;
+        if(t?.role!=="user")continue;
+        if(/(?:取消|不想做|不要|换|換|另外|其他|另一个)/u.test(copy))break;
+        const selected=safeServiceFromCustomer(copy,services,serviceAliases);
+        if(!selected)continue;
+        if(ASSESSMENT.test(selected.name))break;
+        if(!isRecentPricingThread(turns,i,now))break;
+        if(turns.slice(i+1,-3).some(a=>a.role==="assistant" && a.pricingDeliveredBotMessage===true &&
+           !a.verifiedOutboundImageUrl && findServicesInText(String(a.content||""),candidates).includes(selected.name)))return false;
+      }
+    }
+  }
   if(preceding.pricingDeliveredAssessmentFollowUp===true){
     const {safeServiceFromCustomer}=require("./initialOfferReplyGuard");
     // An automated assessment reminder is not a conversational topic switch
@@ -140,7 +171,7 @@ function introAssessmentPriceClarification(language="zh"){
 function ambiguousAssessmentOrTreatmentFeeReply(customerText, conversationHistory = [], language = "en") {
   const current = String(customerText || "").normalize("NFKC").trim();
   const bareFee = /^(?:how\s+much|berapa|brapa|brp|多少钱|多少錢|几多钱|幾多錢|几钱|幾錢)[\s?？。!！]*$/iu.test(current);
-  if (!bareFee && !EXTENDED_ASSESSMENT_PRICE.test(current)) return null;
+  if (!bareFee && !extendedFeeQuestion(current)) return null;
   const turns = (Array.isArray(conversationHistory) ? conversationHistory : [])
     .filter(x => x?.role === "user" || x?.role === "assistant");
   const last = turns.at(-1), preceding = turns.at(-2);

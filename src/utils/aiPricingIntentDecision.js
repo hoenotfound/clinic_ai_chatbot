@@ -5,7 +5,7 @@
 // context; all quoted prices must come from active configured offers.
 const { safeServiceFromCustomer, hasTreatmentPriceContent, hasCommercialReplyContent } = require("./initialOfferReplyGuard");
 const { serviceCandidates, findServicesInText } = require("./conversationPromptContext");
-const { isFirstTrialAmountQuestion, stripFutureFollowUpPermission, hasExplicitPriceRequest, hasExplicitPackageOptionsRequest, hasFuturePromotionPermissionWithoutPrice, isStandalonePriceQuestion, isContextualAdServiceEnquiry, LOCAL_WHATSAPP_PRICE } = require("./customerEnquiryEvidence");
+const { isGenericChineseFeeQuestion, isFirstTrialAmountQuestion, stripFutureFollowUpPermission, hasExplicitPriceRequest, hasExplicitPackageOptionsRequest, hasFuturePromotionPermissionWithoutPrice, isStandalonePriceQuestion, isContextualAdServiceEnquiry, LOCAL_WHATSAPP_PRICE } = require("./customerEnquiryEvidence");
 const { isComplimentaryAssessmentFeeQuestion, unresolvedIntroAssessmentPriceReference } = require("./complimentaryAssessmentExperience");
 const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 const { isGreetingOrLanguageOnly } = require("./chatLanguage");
@@ -78,7 +78,7 @@ function hasCurrentPriceAmountRequest(customerText) {
     CURRENT_PRICE_AMOUNT_REQUEST.test(current) ||
     PRICE_QUESTION_CLAUSE.test(current) || DIRECT_PRICE_LOOKUP.test(current) ||
     isFirstTrialAmountQuestion(current) ||
-    ISOLATED_AMOUNT.test(current) ||
+    isGenericChineseFeeQuestion(current) ||
     LOCAL_WHATSAPP_PRICE.test(current)
   );
 }
@@ -707,13 +707,12 @@ function staleCommercialIntent({customerText,conversationHistory=[],services=[],
 // discussion must not depend on the last assistant's booking wording or the
 // model repeating the service label. Keep all pricing and clinical authority
 // separate. Historical symptoms can only support a text-only factual quote.
-const ISOLATED_AMOUNT = /^(?:(?:那样|那樣|那么|那麼|那|所以|请问|請問|想问|想問|请告诉我|請告訴我)\s*){0,3}(?:价格|價格|价钱|價錢|收费|收費|费用|費用)(?:\s*(?:方面|是|要|大概|多少|几多|幾多|如何|呢|吗|嗎|呀|啊)){0,5}[\s?？。!！]*$/u;
 const ENGAGED_BRIDGE = /^(?:(?:请问|請問)\s*)?(?:想了解这个|想了解這個|想了解|全身|整体|整體|全部都有|都有|全部|有|好的明白|好明白|好的|明白了?|了解了?|可以|ok(?:ay)?|yes|noted|baik|faham|(?:平日|周末|週末|weekday|weekend)(?:吧|呢|可以|方便)?|(?:可以|能)(?:先)?(?:尝试|嘗試|体验|體驗|试做|試做)(?:吗|嗎|呢)?|(?:can|could)\s+i\s+(?:try|book)(?:\s+it)?|(?:nak|boleh)\s+cuba)[\s?？。!！😊]*$/iu;
 const PERIOD_HISTORY = /(?:月经|月經|经期|經期|来例假|來例假|menstruat|on (?:my|the) period|haid)/iu;
 function isolatedVerifiedAmountQuestion(text) {
   const value=String(text||"").normalize("NFKC").trim();
   return Boolean(value && value.length<=70 && hasExplicitPriceRequest(value) &&
-    (ISOLATED_AMOUNT.test(value) || (isStandalonePriceQuestion(value) && hasCurrentPriceAmountRequest(value))));
+    (isGenericChineseFeeQuestion(value) || (isStandalonePriceQuestion(value) && hasCurrentPriceAmountRequest(value))));
 }
 function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],services=[],serviceAliases=[],promotions=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}) {
   const current=String(customerText||"").trim();
@@ -729,10 +728,10 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
   const end=turns.length-1;
   // At most three hours and the most recent 30 trusted messages.
   const floor=Math.max(0,end-29);
-  let clinicalHistory=false,engaged=false;
+  let clinicalHistory=false,engaged=false, repeatedService=null;
   for(let i=end-1;i>=floor;i--){
     const turn=turns[i],value=pricingMessageText(turn).trim();
-    if(!value || isVerifiedStaffTurn(turn) || !Number.isFinite(turn.pricingCreatedAtMs) ||
+    if((!value && !(turn.role==="assistant" && turn.verifiedOutboundImageUrl && turn.pricingDeliveredBotMessage===true)) || isVerifiedStaffTurn(turn) || !Number.isFinite(turn.pricingCreatedAtMs) ||
        turn.pricingCreatedAtMs<now-3*3600000 || turn.pricingCreatedAtMs>now+60000)return null;
     if(turn.role==="assistant")continue;
     if(turn.role!=="user" || typeof turn.content!=="string" || RESET.test(value)||REFUSAL.test(value)||SPECIFIC_ADMIN_FEE.test(value))return null;
@@ -745,23 +744,50 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
     if(names.length>1)return null;
     const selected=safeServiceFromCustomer(source,services,serviceAliases);
     if(names.length===1){
-      if(!selected || selected.name!==names[0] || !engaged ||
+      if(!selected || selected.name!==names[0] || (repeatedService && repeatedService!==selected.name) || !engaged ||
          hasClinicalMediaRisk(source) || !isRecentPricingThread(turns,i,now))return null;
       const between=turns.slice(i+1,end);
       const replies=between.filter(t=>t.role==="assistant");
       const confirmed=replies.filter(t=>t.pricingDeliveredBotMessage===true &&
         !t.verifiedOutboundImageUrl && findServicesInText(pricingMessageText(t),candidates).includes(selected.name));
-      if(!confirmed.length)return null;
+      if(!confirmed.length){
+        // A bare pelvic concern answer is a repetition, not a new treatment
+        // choice. Require an earlier same-service customer anchor and a
+        // delivered treatment explanation; never widen a conflicting topic.
+        const prompt=turns[i-1];
+        if(selected.name==="骨盆调理" && /^(?:骨盆|骨盆调理|骨盆調理)[\s。!！]*$/u.test(source) &&
+          prompt?.role==="assistant" && prompt.pricingDeliveredBotMessage===true &&
+          /(?:想改善|在意|困扰|困擾|哪一方面)/u.test(pricingMessageText(prompt)) &&
+          /[?？]/u.test(pricingMessageText(prompt))){
+          repeatedService=selected.name;
+          engaged=true;
+          continue;
+        }
+        return null;
+      }
       for(const reply of replies){
         if(isVerifiedStaffTurn(reply))return null;
         const copy=pricingMessageText(reply);
-        let competing=findServicesInText(copy,candidates).filter(n=>n!==selected.name);
+        // Only the named pelvic explanation may contain these specific
+        // descriptive overlaps. Preserve explicit competing service offers,
+        // independent prices and customer-selected treatment changes.
+        let descriptiveCopy=copy;
+        if(selected.name==="骨盆调理"){
+          descriptiveCopy=copy.split(/([。！？!?\n])/u).map(clause=>{
+            if(/(?:另外|另一个|另一个疗程|另一项|其他疗程|也(?:有提供|可以做|提供)|还(?:有提供|提供)|独立|分别|套餐|配套|\b(?:another|separate|also offer)\b|\bRM\s*\d+)/iu.test(clause))return clause;
+            if(/骨盆(?:调理|調理|调整|調整)/u.test(clause)&&/(?:主要针对|主要針對|属于|屬於|是).{0,80}(?:徒手调理项目|徒手調理項目)/u.test(clause))
+              clause=clause.replace(/(?:徒手调理项目|徒手調理項目)/gu,"护理项目");
+            clause=clause.replace(/(?:产后|產後)(?:想调理体态|想調理體態|体态(?:平衡|变化|改变)?|體態(?:平衡|變化|改變)?)/gu," ");
+            return clause;
+          }).join("");
+        }
+        let competing=findServicesInText(descriptiveCopy,candidates).filter(n=>n!==selected.name);
         // The configured free introductory assessment is not another paid
         // service; do not ignore an independently charged assessment.
         if(complimentaryAssessmentExperienceEnabled && !hasTreatmentPriceContent(copy) &&
            /(?:先|评估|評估|assessment|penilaian)/iu.test(copy))
           competing=competing.filter(n=>n!=="1对1体态评估");
-        if(competing.length && assistantIntroducesCompetingPaidService(reply,selected.name,candidates))return null;
+        if(competing.length && assistantIntroducesCompetingPaidService({...reply,content:descriptiveCopy},selected.name,candidates))return null;
       }
       const active=getActivePromotions(promotions,new Date(now)).filter(p=>p.linkedService===selected.name && p.sendOnPriceQuery===true);
       if(active.length!==1)return null;
@@ -796,7 +822,16 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
       !hasExplicitPackageOptionsRequest(value) && !AD_NEGATED_TOPIC.test(value) &&
       !UNRELATED.test(value) &&
       !/(?:另外|其他|其它|改做|换|換|\b(?:another|different|instead|switch)\b|\b(?:lain|tukar)\b)/iu.test(value);
-    if(!ENGAGED_BRIDGE.test(value) && !isBriefLocationHoursQuestion(value) && !promptedAnswer)return null;
+    // A question about the session count of delivered result photos is
+    // still the same treatment discussion, not a request for another price.
+    const resultCountQuestion=/^(?:(?:请问|請問)\s*)?(?:这|這)(?:是|个|個|些|两组|兩組)?\s*(?:多少|几|幾)次(?:的)?(?:效果|变化|變化)[\s?？。!！]*$/u.test(value);
+    const priorPhoto=turns[i-1], resultAnswer=turns[i+1];
+    const verifiedResultBridge=resultCountQuestion && priorPhoto?.role==="assistant" &&
+      priorPhoto.pricingDeliveredBotMessage===true && Boolean(priorPhoto.verifiedOutboundImageUrl) &&
+      /(?:before\s*&\s*after|护理后|護理後|参考图|參考圖)/iu.test(pricingMessageText(priorPhoto)) &&
+      resultAnswer?.role==="assistant" && resultAnswer.pricingDeliveredBotMessage===true &&
+      /(?:照片|图片|圖片|参考|參考).{0,30}(?:单次|單次|一次)|(?:单次|單次|一次).{0,30}(?:照片|图片|圖片|参考|參考)/u.test(pricingMessageText(resultAnswer));
+    if(!ENGAGED_BRIDGE.test(value) && !isBriefLocationHoursQuestion(value) && !promptedAnswer && !verifiedResultBridge)return null;
     // A bare "all" describes concerns only after a real delivered question.
     if(/^(?:全部|都有|全部都有)/u.test(value) &&
        !(turns[i-1]?.role==="assistant" && turns[i-1].pricingDeliveredBotMessage===true &&
