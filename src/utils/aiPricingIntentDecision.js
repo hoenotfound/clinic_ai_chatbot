@@ -926,6 +926,9 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
 // A bare amount question immediately after a delivered result photo can refer
 // to the customer's latest explicit choice even if an older bot reply compared
 // several services. Neither an image alone nor an assistant guess is authority.
+function ambiguousMalayAmountQuestion(text){
+  return /^(?:berapa|brapa|brp)(?:\s+(?:ya|eh))?[\s?？.!！。]*$/iu.test(String(text||"").normalize("NFKC").trim());
+}
 function isDeliveredResultAmountQuestion(text){
   const current=String(text||"").normalize("NFKC").trim();
   const malay=/^(?:(?:berapa|brapa|brp)(?:\s+ya)?|berapa\s+(?:harga|kos)(?:\s+(?:ini|itu|nya))?|harga\s+(?:berapa|ini|itu))[\s?？.!！]*$/iu.test(current);
@@ -941,6 +944,7 @@ function resolveDeliveredResultPrice({customerText,conversationHistory=[],servic
   promotions=[],resultMedia=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}){
   const current=String(customerText||"").trim();
   if(!isDeliveredResultAmountQuestion(current)||
+     require("./repeatVisitPriceReply").hasExplicitSubsequentPriceEvidence(current)||
      hasClinicalMediaRisk(current)||SPECIFIC_ADMIN_FEE.test(current)||REFUSAL.test(current)||
      RESET.test(current)||hasFuturePromotionPermissionWithoutPrice(current)||
      unresolvedIntroAssessmentPriceReference({customerText:current,conversationHistory,services,serviceAliases,
@@ -973,7 +977,8 @@ function resolveDeliveredResultPrice({customerText,conversationHistory=[],servic
     if(RESET.test(selectedText)||REFUSAL.test(selectedText)||AD_NEGATED_TOPIC.test(selectedText)||
        AD_BROAD_TOPIC.test(selectedText)||hasClinicalMediaRisk(selectedText)||PERIOD_HISTORY.test(selectedText)||
        require("./attentionTriggers").checkKeywordTriggers(selectedText)||subsequent.test(selectedText)||
-       SPECIFIC_ADMIN_FEE.test(selectedText))return null;
+       SPECIFIC_ADMIN_FEE.test(selectedText)||
+       require("./repeatVisitPriceReply").hasExplicitSubsequentPriceEvidence(selectedText))return null;
     const names=[...new Set(findServicesInText(selectedText,candidates))];
     if(names.length){
       if(names.length!==1||names[0]!==treatment||
@@ -991,6 +996,19 @@ function resolveDeliveredResultPrice({customerText,conversationHistory=[],servic
        /(?:另外|其他|其它|改做|换|換|\b(?:another|different|instead|switch|lain|tukar)\b)/iu.test(selectedText))return null;
   }
   if(anchor<0||!isRecentPricingThread(turns,anchor,now))return null;
+  // Preserve a recent independently stated later-session price request for
+  // the same treatment, even if a customer repeated the treatment name.
+  // A different explicit service selection ends that earlier price thread.
+  for(let i=anchor-1;i>=Math.max(0,anchor-12);i--){
+    const t=turns[i],at=t?.pricingCreatedAtMs;
+    if(!Number.isFinite(at)||at<now-3*3600000||isVerifiedStaffTurn(t))break;
+    if(t.role!=="user")continue;
+    const raw=pricingMessageText(t),stripped=stripFutureFollowUpPermission(raw);
+    const copy=stripped.hasFuturePermission?stripped.text:raw;
+    const named=findServicesInText(copy,candidates);
+    if(RESET.test(copy)||named.some(name=>name!==treatment))break;
+    if(require("./repeatVisitPriceReply").hasExplicitSubsequentPriceEvidence(copy))return null;
+  }
   // Earlier clinical disclosures must not be bypassed by a photo.
   for(let i=anchor-1;i>=0;i--){
     const t=turns[i],at=t?.pricingCreatedAtMs;
@@ -1393,6 +1411,9 @@ function hasCustomerRequestedPriceReply({
   customerText, pricingDecision = null,
 } = {}) {
   const current = String(customerText || "").trim();
+  // Bare Malay quantity words are not a general commercial signal. Only
+  // an independently approved treatment-scoped decision can authorize them.
+  if(ambiguousMalayAmountQuestion(current))return Boolean(pricingDecision?.clarifiedPriceService && pricingDecision?.prices?.length);
   return Boolean(current) &&
     !hasFuturePromotionPermissionWithoutPrice(current) &&
     !isPurePriceObjection(current) &&

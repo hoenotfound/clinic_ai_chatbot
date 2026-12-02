@@ -12,6 +12,11 @@ const PRICE_WORDS = /(?:价钱|價錢|价格|價格|价位|價位|收费|收費|
 const TOPIC_RESET = /(?:换个(?:疗程|療程|护理|護理)|換個(?:療程|护理|護理)|改聊|换话题|換話題|另外想(?:了解|问|問)(?:别的|別的|其他)|不要(?:这个|這個)(?:疗程|療程|护理|護理)|(?:不要|不想做|不考虑|不考慮|没兴趣|沒興趣)\s*(?:3D|9D)(?:\s*小颜术|\s*逆龄)?|不想(?:做|了解)(?:这个|這個)(?:疗程|療程|护理|護理)|\b(?:switch\s+treatment|another\s+treatment|different\s+treatment|not\s+interested\s+in\s+this\s+treatment|stop|unsubscribe)\b)/iu;
 const MAX_SESSION_AGE_MS = 3 * 60 * 60 * 1000;
 
+function hasExplicitSubsequentPriceEvidence(text) {
+  const value=String(text||"").trim();
+  return SECOND_VISIT.test(value) && PRICE_WORDS.test(value) && hasExplicitPriceRequest(value);
+}
+
 function resolveRepeatVisitPriceReply({
   customerText, conversationHistory = [], services = [], serviceAliases = [],
   language = "zh", now = Date.now(), allowDirectNamedService = false,
@@ -126,4 +131,4 @@ function resolveRepeatVisitPriceReply({
   return { treatment: selected, reply };
 }
 
-module.exports = { resolveRepeatVisitPriceReply };
+module.exports = { resolveRepeatVisitPriceReply, hasExplicitSubsequentPriceEvidence };

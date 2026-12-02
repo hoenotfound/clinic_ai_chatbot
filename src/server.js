@@ -2368,12 +2368,12 @@ async function processIncomingMessage(
       !urgentSafety && !keywordReason && !marketingStopQuestion && !isActiveSafetyConcern(text) &&
       !hasClinicalMediaRisk(text) && !isExplicitStaffRequest(text) && !fixedAdFirstReply &&
       !verifiedFirstReadableAd && !twoTreatmentQuote && !numberedPricingSelection && !scopedPackagePrice &&
-      !acceptedStaffOffer && modelPricingStage !== "subsequent_session"
+      !acceptedStaffOffer
       ? resolveDeliveredResultPrice({customerText:text,conversationHistory:commercialHistory,
           services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
           resultMedia:clinicConfig.resultMedia,complimentaryAssessmentExperienceEnabled:
             clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true}) : null;
-    if(deliveredResultPriceCandidate && (deliveredResultInformationReview || bookingReady)){
+    if(deliveredResultPriceCandidate && (deliveredResultInformationReview || bookingReady || modelPricingStage==="subsequent_session")){
       const evidence=await readRoutineReviewEvidence();
       const proof=resolveApprovedPricingAssessment({mode:"enabled",aiDecision:deliveredResultPriceCandidate,
         customerText:text,conversationHistory:commercialHistory,services:clinicConfig.services,
@@ -2387,6 +2387,10 @@ async function processIncomingMessage(
         serviceQuery=false;serviceQuerySource=null;priceQuery=true;packageQuery=false;
         details={...details,treatment:deliveredResultPriceCandidate.treatment,
           appointmentPreference:null,appointmentProposal:null,appointmentScheduling:false};
+        // The independently approved current enquiry supersedes only an
+        // unsupported model stage. The later-session resolver still checks
+        // real customer wording and accepted package suggestions downstream.
+        if(modelPricingStage==="subsequent_session")modelPricingStage=null;
         replyOverrideAudit.note("verifiedDeliveredResultPriceRecovery");
       }else deliveredResultPriceCandidate=null;
     }
@@ -3904,6 +3908,7 @@ async function processIncomingMessage(
         reviewReplyToInboundMessageId: savedInbound.id }
     );
     if (sendOutcome.sendResult.cancelled) {
+      recordPricingStage(null,"cancelled_before_send");
       console.log(
         `Skipping AI reply for ${channel}:${from} — staff activity reached the final send boundary.`
       );
@@ -3979,8 +3984,10 @@ async function processIncomingMessage(
 
     // Honor the just-recorded marketing opt-out on this turn. The separate
     // service question is answerable; pricing audits include early media exits.
-    let pricingStageRecorded=false;
-    const recordPricingStage=(promoBundle,pricingMediaSkipReason)=>{
+    // Function declaration and var are hoisted so the earlier cancellation
+    // exit can record the same stage without a second write or a resend.
+    var pricingStageRecorded;
+    function recordPricingStage(promoBundle,pricingMediaSkipReason){
       if(pricingStageRecorded)return;
       pricingStageRecorded=true;
       // Store a stage summary only for pricing-related inbound turns.
@@ -4010,7 +4017,8 @@ async function processIncomingMessage(
             decisionSource: comboOfferDecision?.mode === "direct"
               ? "verified_combo_current_request"
               : twoTreatmentQuote?.source || approvedPricingDecision?.source || null,
-            replyStatus: !sendOutcome.sendResult.success ? "text_not_accepted"
+            replyStatus: sendOutcome.sendResult.cancelled ? "cancelled_before_send"
+              : !sendOutcome.sendResult.success ? "text_not_accepted"
               : twoTreatmentQuote ? "verified_two_treatment_prices_quoted"
               : comboOfferDecision?.mode === "direct" ? "verified_combo_price_quoted"
               : approvedPricingDecision ? (quotedApprovedPrices ? "approved_price_quoted"
@@ -4026,7 +4034,7 @@ async function processIncomingMessage(
             console.warn("[Pricing audit] Optional stage recording failed:", auditError);
           });
       }
-    };
+    }
     // No optional promotional or results media with an explicit refusal of marketing.
     if (marketingStopQuestion) {
       recordPricingStage(null,"marketing_opt_out_turn");
