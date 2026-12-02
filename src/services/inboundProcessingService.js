@@ -197,13 +197,55 @@ function isCoveredRecoveryQuestion(evidence) {
   const { hasClinicalMediaRisk } = require("../utils/aiReviewPolicy");
   const { isActiveSafetyConcern, isUrgentSafetyMessage, isExplicitStaffRequest } = require("../utils/attentionTriggers");
   if (hasClinicalMediaRisk(question) || isActiveSafetyConcern(question) || isUrgentSafetyMessage(question) || isExplicitStaffRequest(question)) return false;
-  const { standaloneLocationQuestion, standaloneBusinessHoursQuestion } = require("../utils/verifiedPricingBusinessFacts");
-  if (standaloneLocationQuestion(question)) return /(?:\b(?:jalan|lorong|persiaran|street|road)\b[^\n]{2,}|(?:地址|address|alamat)\s*[:：]\s*[^\n]{10,})/iu.test(reply);
-  if (standaloneBusinessHoursQuestion(question)) return /(?:\d{1,2}[:.]\d{2}|\d{1,2}\s*(?:am|pm))\s*(?:-|–|to|至|到|hingga)\s*(?:\d{1,2}[:.]\d{2}|\d{1,2}\s*(?:am|pm))/iu.test(reply);
+  const config = require("../config/clinicConfig");
+  const facts = require("../utils/verifiedPricingBusinessFacts");
+  const {detectMessageLanguage} = require("../utils/chatLanguage");
+  const language = detectMessageLanguage(reply) || detectMessageLanguage(question) || "zh";
+  if (facts.standaloneLocationQuestion(question)) {
+    const answer = facts.confirmedSingleBranchLocationAnswer({customerText:question,branches:config.branches,language,resolvedLanguage:language,omitInvitation:true});
+    return Boolean(answer && facts.verifyLocationDraft(reply,answer,{allowNeutralCourtesy:true}) === "verified_address_only");
+  }
+  if (facts.standaloneBusinessHoursQuestion(question)) {
+    const answer = facts.confirmedBusinessHoursAnswer({customerText:question,hours:config.hours,language});
+    return Boolean(answer && facts.verifyBusinessHoursDraft(reply,answer,{allowNeutralCourtesy:true}));
+  }
   const singlePrice = /^(?:(?:how much (?:is|for)|price (?:of|for)|harga)\s+(?:3d|9d|pelvic correction|pelvic treatment|pulse wave)|(?:3d|9d|骨盆调理|骨盆調理|小颜术|小顏術|脉冲波|脈衝波)\s*(?:多少钱|多少錢|价格|價格|价钱|價錢|收费|收費|price|harga|how much))\s*[?？.!。]*$/iu;
   if (!singlePrice.test(question)) return false;
-  const treatment = question.match(/3d|9d|pelvic|骨盆|小颜|小顏|pulse wave|脉冲波|脈衝波/iu)?.[0];
-  return Boolean(treatment && new RegExp(treatment, "iu").test(reply) && /\bRM\s*\d[\d,]*(?:\.\d{1,2})?\b/iu.test(reply));
+  const service = value => {
+    const labels = String(value || "").normalize("NFKC");
+    const matches = [/\b3\s*d\b|小[颜顏]/iu, /\b9\s*d\b|逆[龄齡]/iu, /pelvic|骨盆/iu, /pulse\s*wave|[脉脈][冲衝]波/iu].map((pattern,i)=>pattern.test(labels)?i:-1).filter(i=>i>=0);
+    return matches.length===1 ? matches[0] : null;
+  };
+  const wanted = service(question);
+  // An optional missing audit is not evidence. Only accepted, verified,
+  // single-treatment quotes can suppress an older explicit price question.
+  if (wanted===null || evidence.pricing_approved!==true || evidence.pricing_mode!=="enabled" ||
+      !["approved_price_quoted","approved_service_price_quoted"].includes(evidence.pricing_reply_status) ||
+      service(evidence.pricing_treatment)!==wanted) return false;
+  // Even with the approved audit, do not treat an unrelated monetary amount
+  // as the requested price. Restrict to a single service in the same clause.
+  return reply.split(/[\n。！？!?;；]+|(?<!\d)\.(?!\d)/u).some(clause=>
+    service(clause)===wanted && /\bRM\s*\d[\d,]*(?:\.\d{1,2})?\b/iu.test(clause) &&
+    !/(?:not|instead|but|rather than|unavailable|cannot|can't|不[是能]|而是|没有|沒有|bukan|tetapi)/iu.test(clause));
+}
+
+// The same answer/attention rule applies to both recovery paths. Only
+// a proven processed burst member with an unambiguously social message can
+// skip a review without verified answer evidence. Never infer burst membership
+// from message order or a later reservation alone.
+async function reviewSupersededJob(job, contacts, repository) {
+  const evidence = typeof repository.getNewerAcceptedReplyEvidence === "function"
+    ? await repository.getNewerAcceptedReplyEvidence(job.contact_id, job.message_id) : null;
+  const inheritedUrgency = job.incoming_payload?.__replyBatchRecovery?.urgentSafety === true;
+  if (!inheritedUrgency && isCoveredRecoveryQuestion(evidence)) return;
+  if (!inheritedUrgency && typeof repository.hasAcceptedReplyBatchCoverage === "function" &&
+      await repository.hasAcceptedReplyBatchCoverage(job.contact_id, job.id)) {
+    const context = await repository.getJobContext(job.id);
+    const text = String(context?.savedInbound?.content || "").trim();
+    if (context && /^(?:hi|hello|hey|thank you|thanks|terima kasih|你好|您好|谢谢|謝謝)[.!。！\s]*$/iu.test(text)) return;
+  }
+  await recordUnansweredRecoveryReview(job,contacts,repository,
+    "An earlier customer message could not be answered before a newer reply. Staff should check whether any question remains unanswered.");
 }
 
 async function flagTerminalFailure(
@@ -502,12 +544,8 @@ async function runInboundProcessingRecovery({
         continue;
       }
 
-      // Reconcile from newest to oldest first. The durable outbound reservation
-      // itself proves processIncomingBatch already walked every earlier item in
-      // that ordered burst. Mark that coverage before secondary reconciliation
-      // bookkeeping, so a temporary failure while completing/handing off the
-      // final job can never cause an earlier suppressed message to be replayed
-      // through AI as a new turn.
+      // A newer reservation is a duplicate-send fence, not proof that older
+      // jobs belonged to its burst or that their enquiries were answered.
       for (let index = group.length - 1; index >= 0; index -= 1) {
         const job = group[index];
         try {
@@ -550,10 +588,13 @@ async function runInboundProcessingRecovery({
           messageId < coveredThroughMessageId
         ) {
           try {
-            await repository.markCompleted(job.id);
+            await enqueueReplyConversation(replyQueueKeyForRecoveredItems([{incoming:job.incoming_payload,contact:{id:job.contact_id}}]), async()=>{
+              await reviewSupersededJob(job,contacts,repository);
+              await repository.markCompleted(job.id);
+            });
           } catch (err) {
             console.error(
-              `Failed to complete burst-covered inbound job ${job.id}:`,
+              `Failed to complete superseded inbound job ${job.id}:`,
               err
             );
             const failed = await repository.markFailed(job.id, err).catch(() => null);
@@ -589,16 +630,11 @@ async function runInboundProcessingRecovery({
               // behind a possibly newer accepted provider send.
               if(job && typeof repository.hasNewerOutboundAttempt==="function" &&
                 await repository.hasNewerOutboundAttempt(job.contact_id,job.message_id)){
-                const evidence = typeof repository.getNewerAcceptedReplyEvidence === "function"
-                  ? await repository.getNewerAcceptedReplyEvidence(job.contact_id, job.message_id) : null;
-                if (item.replyBatchRecovery?.urgentSafety === true || !isCoveredRecoveryQuestion(evidence)) {
-                  await recordUnansweredRecoveryReview(job,contacts,repository,
-                    "An earlier customer message could not be answered before a newer reply. Staff should check whether any question remains unanswered.");
-                }
+                await reviewSupersededJob(job,contacts,repository);
                 progress.onItemProcessed(item);
               }else ready.push(item);
             }
-            if(ready.length)await processBatch(ready,progress);
+            if(ready.length)await processBatch(ready,{...progress,isRecovery:true});
           }, repository)
         );
       } catch (err) {
