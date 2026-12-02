@@ -1,11 +1,16 @@
 const { acceptedNormalOutboundSql } = require("../utils/normalOutboundProofSql");
-const { followUpAttentionAllowedSql } = require("../utils/aiReviewPolicy");
+const { followUpAttentionAllowedSql, clinicalFollowUpAnchorAllowedSql } = require("../utils/aiReviewPolicy");
 const { terminalFollowUpDecisionSql, continuableFollowUpSkipSql } = require("../utils/followUpDecisionSql");
 const { pool } = require("./db");
 const {temporaryStaffConversationSql}=require("../utils/temporaryStaffConversation");
 const { CONVERSATION_LOCK_NAMESPACE } = require("./conversationLock");
 const { beforeExpiryDueSql } = require("../utils/followUpAdaptiveTiming");
 const clinicConfig = require("../config/clinicConfig");
+function neutroClinicalFollowUpAnchorAllowedSql(){
+  return clinicConfig.businessType==="tcm_clinic" &&
+    /^neutro\s+sense\b/iu.test(String(clinicConfig.businessName||clinicConfig.clinicName||""))
+    ? clinicalFollowUpAnchorAllowedSql("c","latest_inbound") : "TRUE";
+}
 function clinicRescheduleHoldSql() {
   // Keep the existing behaviour for non-clinic client profiles.
   return ["aesthetic_clinic", "tcm_clinic"].includes(clinicConfig.businessType)
@@ -454,6 +459,7 @@ async function findCandidates({
        WHERE c.channel IN ('whatsapp', 'facebook', 'instagram')
          AND ${primaryFollowUpSenderSql('$7', '$8')}
          AND ${followUpAttentionAllowedSql("c")}
+         AND ${neutroClinicalFollowUpAnchorAllowedSql()}
           AND ${automatedFollowUpConsentSql("c")}
          AND ${customerFollowUpIntentGuardSql("c")}
          AND (
@@ -680,6 +686,7 @@ async function getNextCandidateDueAt({
        WHERE c.channel IN ('whatsapp', 'facebook', 'instagram')
          AND ${primaryFollowUpSenderSql('$6', '$7')}
          AND ${followUpAttentionAllowedSql("c")}
+         AND ${neutroClinicalFollowUpAnchorAllowedSql()}
           AND ${automatedFollowUpConsentSql("c")}
          AND ${customerFollowUpIntentGuardSql("c")}
          AND (
@@ -925,6 +932,7 @@ async function saveIfStillEligible({
      ) latest_lead ON true
      WHERE c.id = $1
        AND ${followUpAttentionAllowedSql("c")}
+         AND ${neutroClinicalFollowUpAnchorAllowedSql()}
           AND ${automatedFollowUpConsentSql("c")}
          AND ${customerFollowUpIntentGuardSql("c")}
        AND c.channel IN ('whatsapp', 'facebook', 'instagram')
@@ -1214,6 +1222,7 @@ async function recordAiDecisionIfStillEligible({
        LEFT JOIN latest_lead ON true
        WHERE c.id = $1
          AND ${followUpAttentionAllowedSql("c")}
+         AND ${neutroClinicalFollowUpAnchorAllowedSql()}
           AND ${automatedFollowUpConsentSql("c")}
          AND ${customerFollowUpIntentGuardSql("c")}
          AND anchor.id = $2
@@ -1368,6 +1377,7 @@ async function isClaimStillEligible({ messageId, contactId }) {
          LIMIT 1
        ) latest_lead ON true
        WHERE ${followUpAttentionAllowedSql("c")}
+         AND ${neutroClinicalFollowUpAnchorAllowedSql()}
           AND ${automatedFollowUpConsentSql("c")}
          AND ${customerFollowUpIntentGuardSql("c")}
          AND ${acceptedNormalOutboundSql('anchor')}
