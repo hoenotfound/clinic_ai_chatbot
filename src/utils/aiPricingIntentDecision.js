@@ -995,7 +995,7 @@ function resolveDeliveredResultPrice({customerText,conversationHistory=[],servic
   for(let i=anchor-1;i>=0;i--){
     const t=turns[i],at=t?.pricingCreatedAtMs;
     if(!Number.isFinite(at)||at<now-24*3600000)break;
-    if((t.role==="user"||isVerifiedStaffTurn(t))&&hasClinicalMediaRisk(pricingMessageText(t)))return null;
+    if((t.role==="user"||isVerifiedStaffTurn(t))&&(hasClinicalMediaRisk(pricingMessageText(t))||PERIOD_HISTORY.test(pricingMessageText(t))))return null;
   }
   // A terminal run of exact, uniquely owned images confirms the current
   // focus. Earlier delivered comparison text may mention another service;

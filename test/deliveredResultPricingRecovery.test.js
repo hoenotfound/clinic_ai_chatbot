@@ -108,7 +108,7 @@ test("actual server result recovery corrects model-only flags and preserves genu
    numberedPricingSelection:null,scopedPackagePrice:null,modelPricingStage:null,acceptedStaffOffer:null,
    serviceQuery:false,serviceQuerySource:null,priceQuery:false,packageQuery:true,details:{},
    isActiveSafetyConcern:()=>false,hasClinicalMediaRisk:()=>false,isExplicitStaffRequest:()=>false,
-   resolveDeliveredResultPrice,hasConflictingStaffPrice:()=>false,readRoutineReviewEvidence:async()=>({pendingClinicalReview:false}),
+   resolveDeliveredResultPrice,resolveApprovedPricingAssessment,hasConflictingStaffPrice:()=>false,readRoutineReviewEvidence:async()=>({pendingClinicalReview:false}),
    replyOverrideAudit:{note(){}},...extra};
   return vm.runInNewContext("(async()=>{"+fragment+"})()",context);
  }

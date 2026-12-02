@@ -2368,14 +2368,18 @@ async function processIncomingMessage(
       !urgentSafety && !keywordReason && !marketingStopQuestion && !isActiveSafetyConcern(text) &&
       !hasClinicalMediaRisk(text) && !isExplicitStaffRequest(text) && !fixedAdFirstReply &&
       !verifiedFirstReadableAd && !twoTreatmentQuote && !numberedPricingSelection && !scopedPackagePrice &&
-      modelPricingStage !== "subsequent_session"
+      !acceptedStaffOffer && modelPricingStage !== "subsequent_session"
       ? resolveDeliveredResultPrice({customerText:text,conversationHistory:commercialHistory,
           services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
           resultMedia:clinicConfig.resultMedia,complimentaryAssessmentExperienceEnabled:
             clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true}) : null;
     if(deliveredResultPriceCandidate && (deliveredResultInformationReview || bookingReady)){
       const evidence=await readRoutineReviewEvidence();
-      if(evidence?.pendingClinicalReview===false && !acceptedStaffOffer &&
+      const proof=resolveApprovedPricingAssessment({mode:"enabled",aiDecision:deliveredResultPriceCandidate,
+        customerText:text,conversationHistory:commercialHistory,services:clinicConfig.services,
+        serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,resultMedia:clinicConfig.resultMedia,
+        complimentaryAssessmentExperienceEnabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true});
+      if(evidence?.pendingClinicalReview===false && proof.decision && !acceptedStaffOffer &&
           !hasConflictingStaffPrice({treatment:deliveredResultPriceCandidate.treatment,
             conversationHistory:commercialHistory,services:clinicConfig.services,
             serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions})){
@@ -3974,7 +3978,7 @@ async function processIncomingMessage(
     }
 
     // Honor the just-recorded marketing opt-out on this turn. The separate
-    // question is answerable; pricing audits include early media exits.
+    // service question is answerable; pricing audits include early media exits.
     let pricingStageRecorded=false;
     const recordPricingStage=(promoBundle,pricingMediaSkipReason)=>{
       if(pricingStageRecorded)return;
@@ -4023,8 +4027,7 @@ async function processIncomingMessage(
           });
       }
     };
-    // service question is answerable, but no optional promotional or results
-    // media should be sent together with an explicit refusal of marketing.
+    // No optional promotional or results media with an explicit refusal of marketing.
     if (marketingStopQuestion) {
       recordPricingStage(null,"marketing_opt_out_turn");
       try {
