@@ -732,3 +732,24 @@ test("structured proposal checks cannot be bypassed by contradictory scheduling 
   assert.equal(newProposal.blocked,true);
   assert.equal(newProposal.issue.status,"unaccepted_proposal");
 });
+
+
+test("Dec 2 compact appointment preference",()=>{
+ const {guardAiAppointmentReply,canRecoverBookingReady}=require("../src/utils/appointmentHoursGuard");
+ const now="2026-12-01T22:35:00Z";
+ const common={hours,receivedAt:now,now,recentCustomerMessages:[{content:"星期六",createdAt:"2026-12-01T15:32:00Z"}],durationMinutes:135};
+ for(const [customerText,date] of [["1030","2026-12-05"],["10.30","2026-12-05"],["10:30","2026-12-05"],["或者星期日1030","2026-12-06"]]){
+  const issue=evaluateAppointmentHours({...common,customerText});
+  assert.equal(issue.status,"valid_preference");
+  assert.equal(issue.date,date);
+  assert.deepEqual(issue.times,[630]);
+  assert.equal(canRecoverBookingReady({customerText,previousAssistantText:"请问大概几点方便呢？",issue}),true);
+ }
+ const checked=guardAiAppointmentReply({...common,customerText:"1030",appointmentScheduling:true,requireValidPreference:true,reply:"那一天大概几点方便呢？",language:"zh"});
+ assert.equal(checked.blocked,false);
+ assert.equal(checked.repairedPreference,true);
+ assert.match(checked.reply,/10:30/u);
+ assert.equal(evaluateAppointmentHours({...common,customerText:"1030",recentCustomerMessages:[]}).status,"unknown");
+ assert.equal(evaluateAppointmentHours({...common,customerText:"星期日1730"}).status,"outside_hours");
+ assert.equal(evaluateAppointmentHours({...common,customerText:"下星期一1030"}).status,"closed");
+});
