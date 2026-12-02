@@ -2361,14 +2361,31 @@ async function processIncomingMessage(
         replyOverrideAudit.note("verifiedEngagedInformationReviewRecovery");
       } else engagedPriceCandidate=null;
     }
-    const deliveredResultPriceCandidate = aiPricingEnabled && !flagged && !bookingReady && !keywordReason &&
-      !urgentSafety && !marketingStopQuestion && !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text) &&
-      !fixedAdFirstReply && !verifiedFirstReadableAd && !twoTreatmentQuote && !numberedPricingSelection && !scopedPackagePrice &&
-      modelPricingStage !== "subsequent_session" && modelPricingIntent?.promotionOption == null
+    // Recover only independently established, isolated price enquiries.
+    const deliveredResultInformationReview = flagged && reviewRequired && reviewType==="information" &&
+      !languageReviewRequired && !clinicalAcknowledgement;
+    let deliveredResultPriceCandidate = aiPricingEnabled && (!flagged || deliveredResultInformationReview) &&
+      !urgentSafety && !keywordReason && !marketingStopQuestion && !isActiveSafetyConcern(text) &&
+      !hasClinicalMediaRisk(text) && !isExplicitStaffRequest(text) && !fixedAdFirstReply &&
+      !verifiedFirstReadableAd && !twoTreatmentQuote && !numberedPricingSelection && !scopedPackagePrice &&
+      modelPricingStage !== "subsequent_session"
       ? resolveDeliveredResultPrice({customerText:text,conversationHistory:commercialHistory,
           services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
           resultMedia:clinicConfig.resultMedia,complimentaryAssessmentExperienceEnabled:
             clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true}) : null;
+    if(deliveredResultPriceCandidate && (deliveredResultInformationReview || bookingReady)){
+      const evidence=await readRoutineReviewEvidence();
+      if(evidence?.pendingClinicalReview===false && !acceptedStaffOffer &&
+          !hasConflictingStaffPrice({treatment:deliveredResultPriceCandidate.treatment,
+            conversationHistory:commercialHistory,services:clinicConfig.services,
+            serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions})){
+        flagged=false;reviewRequired=false;reviewType=null;bookingReady=false;
+        serviceQuery=false;serviceQuerySource=null;priceQuery=true;packageQuery=false;
+        details={...details,treatment:deliveredResultPriceCandidate.treatment,
+          appointmentPreference:null,appointmentProposal:null,appointmentScheduling:false};
+        replyOverrideAudit.note("verifiedDeliveredResultPriceRecovery");
+      }else deliveredResultPriceCandidate=null;
+    }
     const pricingDecision = ["shadow", "enabled"].includes(aiPricingMode) && !flagged
       ? (numberedPricingSelection ? numberedPricingDecision : scopedPackagePrice || deliveredResultPriceCandidate || resolveAiPricingDecision({
           priceQuery, packageQuery, treatment: details?.treatment || null,
@@ -2415,6 +2432,7 @@ async function processIncomingMessage(
       allowOfferEnquiries: clinicConfig.aiPricingOfferEnquiriesEnabled === true,
       allowVerifiedAdPricing, metaAdContext,
       promotions: clinicConfig.promotions,
+      complimentaryAssessmentExperienceEnabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true,
     });
     // Off leaves the current code path unchanged. Shadow compares the
     // same existing provider result without altering a reply or sending media.
@@ -3726,6 +3744,31 @@ async function processIncomingMessage(
       }
       }
     }
+    // Restore the verified result-image price if a later formatter replaced it.
+    if(approvedPricingDecision?.source==="customer_delivered_result_price" &&
+       !flagged&&!reviewRequired&&!bookingReady&&!urgentSafety&&!keywordReason&&!marketingStopQuestion&&
+       !isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)&&
+       !staffPriceConflict&&!rejectedModelPricing&&!unresolvedAssessmentPrice&&!rm68CampaignContinuationTextOnly&&
+       !fixedAdFirstReply&&!repeatVisitPriceReply&&!pelvicPackageComparison&&!twoTreatmentQuote&&!comboOfferDecision&&!recoveryOther){
+      const before=reply, at=Date.now();
+      const opts={promotions:clinicConfig.promotions,services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,now:at};
+      if(approvedPackagePricesCurrent(approvedPricingDecision,clinicConfig.promotions,at)){
+        if(finalApprovedQuoteStatus(reply,approvedPricingDecision,opts)!=="quoted"){
+          reply=ensureVerifiedPriceReply({...opts,customerText:text,reply:approvedPricingDecision.treatment,
+            treatment:approvedPricingDecision.treatment,pricingDecision:approvedPricingDecision,
+            priceRequested:true,priceOnlyResponse:true,resultMedia:clinicConfig.resultMedia,
+            conversationHistory:commercialHistory,language:mediaLanguage}).reply;
+        }
+        if(finalApprovedQuoteStatus(reply,approvedPricingDecision,opts)==="quoted"&&!clearReplyLanguageMismatch(reply,mediaLanguage)){
+          reviewContinuationTextOnly=false;priceQuery=true;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
+        }else reviewContinuationTextOnly=true;
+      }else{
+        reply=mediaLanguage==="ms"?"Harga promosi terkini perlu disahkan oleh pihak pusat dahulu ya 😊":
+          mediaLanguage==="en"?"Our centre needs to confirm the current promotional price first 😊":"目前的优惠价格需要由门店重新确认哦 😊";
+        reviewContinuationTextOnly=true;priceQuery=false;packageQuery=false;
+      }
+      replyOverrideAudit.change("verifiedDeliveredResultPriceContinuity",before,reply);
+    }
     // Final append-only recovery: a later verified price formatter may have
     // discarded an earlier address or hours answer. Do not alter commercial
     // authorization, clinical review, exact campaign openings or bookings.
@@ -3931,9 +3974,59 @@ async function processIncomingMessage(
     }
 
     // Honor the just-recorded marketing opt-out on this turn. The separate
+    // question is answerable; pricing audits include early media exits.
+    let pricingStageRecorded=false;
+    const recordPricingStage=(promoBundle,pricingMediaSkipReason)=>{
+      if(pricingStageRecorded)return;
+      pricingStageRecorded=true;
+      // Store a stage summary only for pricing-related inbound turns.
+      // This optional write occurs after the text-send outcome is known and
+      // cannot affect accepted text, media sending or retry semantics.
+      if (hasCustomerRequestedPriceReply({customerText:text}) || staleModelPricing || priceQuery || packageQuery || pricingDecision || approvedPricingDecision ||
+          twoTreatmentQuote || comboOfferDecision?.mode === "direct" ||
+          shadowPriceException || scopedPackagePrice || numberedPricingSelection) {
+        const quotedApprovedPrices = finalPricingPlan.quoteStatus==="quoted";
+        // Fire-and-catch the optional audit: Neon latency must never hold
+        // up a WhatsApp/media send or delay an otherwise valid reply.
+        void pricingDecisionAuditRepo.recordDecision({
+            contactId: contact.id,
+            inboundMessageId: savedInbound.id,
+            mode: aiPricingMode,
+            observed: Boolean(pricingDecision),
+            approved: Boolean(approvedPricingDecision || twoTreatmentQuote ||
+              comboOfferDecision?.mode === "direct"),
+            approvalReason: twoTreatmentQuote ? "two_treatments_verified_text_only"
+              : comboOfferDecision?.mode === "direct" ? "verified_combo_text_only"
+                : pricingApproval.reason,
+            treatment: twoTreatmentQuote
+              ? twoTreatmentQuote.prices.map(item => item.treatment).join(" / ")
+              : comboOfferDecision?.mode === "direct"
+                ? comboOfferDecision.treatment
+                : approvedPricingDecision?.treatment || null,
+            decisionSource: comboOfferDecision?.mode === "direct"
+              ? "verified_combo_current_request"
+              : twoTreatmentQuote?.source || approvedPricingDecision?.source || null,
+            replyStatus: !sendOutcome.sendResult.success ? "text_not_accepted"
+              : twoTreatmentQuote ? "verified_two_treatment_prices_quoted"
+              : comboOfferDecision?.mode === "direct" ? "verified_combo_price_quoted"
+              : approvedPricingDecision ? (quotedApprovedPrices ? "approved_price_quoted"
+                : finalPricingPlan.quoteStatus==="safe_unquoted" ? "approved_price_neutral_reply"
+                : finalPricingPlan.quoteStatus==="stale" ? "approved_price_changed"
+                : approvedPricingDecision.servicePrice && reply.includes(approvedPricingDecision.servicePrice)
+                  ? "approved_service_price_quoted" : "approved_quote_not_found")
+                : "legacy_or_no_approved_price",
+            mediaStatus: promoBundle ? "selected" : "skipped",
+            mediaReason: promoBundle ? null : pricingMediaSkipReason,
+            mediaPackagesSelected: Math.min(3, promoBundle?.packages?.length || 0),
+          }).catch(auditError => {
+            console.warn("[Pricing audit] Optional stage recording failed:", auditError);
+          });
+      }
+    };
     // service question is answerable, but no optional promotional or results
     // media should be sent together with an explicit refusal of marketing.
     if (marketingStopQuestion) {
+      recordPricingStage(null,"marketing_opt_out_turn");
       try {
         await resultMediaDecisionRepo.recordDecision({
           contactId: contact.id,
@@ -3961,6 +4054,7 @@ async function processIncomingMessage(
     // Promo sends can stop the post-reply sequence before the optional result
     // block is reached. Keep those exit reasons in the same staff-only audit.
     const auditResultMediaEarlyExit = async (reason) => {
+      recordPricingStage(null,reason);
       try {
         await resultMediaDecisionRepo.recordDecision({
           contactId: contact.id,
@@ -4123,49 +4217,7 @@ async function processIncomingMessage(
         }),
         hasUnconfirmedMediaDelivery: messagesRepo.hasUnconfirmedMediaDelivery,
       });
-      // Store a stage summary only for pricing-related inbound turns.
-      // This optional write occurs after the text-send outcome is known and
-      // cannot affect accepted text, media sending or retry semantics.
-      if (hasCustomerRequestedPriceReply({customerText:text}) || staleModelPricing || priceQuery || packageQuery || pricingDecision || approvedPricingDecision ||
-          twoTreatmentQuote || comboOfferDecision?.mode === "direct" ||
-          shadowPriceException || scopedPackagePrice || numberedPricingSelection) {
-        const quotedApprovedPrices = finalPricingPlan.quoteStatus==="quoted";
-        // Fire-and-catch the optional audit: Neon latency must never hold
-        // up a WhatsApp/media send or delay an otherwise valid reply.
-        void pricingDecisionAuditRepo.recordDecision({
-            contactId: contact.id,
-            inboundMessageId: savedInbound.id,
-            mode: aiPricingMode,
-            observed: Boolean(pricingDecision),
-            approved: Boolean(approvedPricingDecision || twoTreatmentQuote ||
-              comboOfferDecision?.mode === "direct"),
-            approvalReason: twoTreatmentQuote ? "two_treatments_verified_text_only"
-              : comboOfferDecision?.mode === "direct" ? "verified_combo_text_only"
-                : pricingApproval.reason,
-            treatment: twoTreatmentQuote
-              ? twoTreatmentQuote.prices.map(item => item.treatment).join(" / ")
-              : comboOfferDecision?.mode === "direct"
-                ? comboOfferDecision.treatment
-                : approvedPricingDecision?.treatment || null,
-            decisionSource: comboOfferDecision?.mode === "direct"
-              ? "verified_combo_current_request"
-              : twoTreatmentQuote?.source || approvedPricingDecision?.source || null,
-            replyStatus: !sendOutcome.sendResult.success ? "text_not_accepted"
-              : twoTreatmentQuote ? "verified_two_treatment_prices_quoted"
-              : comboOfferDecision?.mode === "direct" ? "verified_combo_price_quoted"
-              : approvedPricingDecision ? (quotedApprovedPrices ? "approved_price_quoted"
-                : finalPricingPlan.quoteStatus==="safe_unquoted" ? "approved_price_neutral_reply"
-                : finalPricingPlan.quoteStatus==="stale" ? "approved_price_changed"
-                : approvedPricingDecision.servicePrice && reply.includes(approvedPricingDecision.servicePrice)
-                  ? "approved_service_price_quoted" : "approved_quote_not_found")
-                : "legacy_or_no_approved_price",
-            mediaStatus: promoBundle ? "selected" : "skipped",
-            mediaReason: promoBundle ? null : pricingMediaSkipReason,
-            mediaPackagesSelected: Math.min(3, promoBundle?.packages?.length || 0),
-          }).catch(auditError => {
-            console.warn("[Pricing audit] Optional stage recording failed:", auditError);
-          });
-      }
+      recordPricingStage(promoBundle,pricingMediaSkipReason);
       if (promoBundle) {
         const pacedPromotions = planPromotionMediaPacing(promoBundle.packages);
         promotionImagesTruncated = !!pacedPromotions.reason;

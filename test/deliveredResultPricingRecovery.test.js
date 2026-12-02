@@ -79,3 +79,42 @@ test("no unsolicited quote, competing photo, staff message, stale evidence, unkn
  assert.equal(resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:d,marketingStopQuestion:true}).decision,null);
  assert.equal(resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:{...d,prices:[{name:d.prices[0].name,price:"RM999"}]}}).decision,null);
 });
+
+test("contextual amounts and prompted concern answers carry the exact customer choice",()=>{
+ for(const q of ["这个多少钱","了解下你们收费如何","How much is this?","Berapa harga?","brp"]){
+  const a=fixture(),h=a.conversationHistory;
+  h.at(-1).content=a.customerText=q;
+  h.splice(4,0,turn("user","脸颊松弛",32));
+  h[3].content="你主要想改善什么呢？";
+  assert.equal(resolveDeliveredResultPrice(a)?.treatment,names[1],q);
+ }
+ for(const q of ["How much time?","berapa kali","多少钱押金","不要报价","全部疗程多少钱"]){
+  const a=fixture();a.conversationHistory.at(-1).content=a.customerText=q;
+  assert.equal(resolveDeliveredResultPrice(a),null,q);
+ }
+});
+test("actual server result recovery corrects model-only flags and preserves genuine review",async()=>{
+ const vm=require("node:vm"),fs=require("node:fs");
+ const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=source.indexOf("    const deliveredResultInformationReview =");
+ const end=source.indexOf('    const pricingDecision = ["shadow", "enabled"]',start);
+ assert.ok(start>0&&end>start);
+ const fragment=source.slice(start,end)+"\nreturn {deliveredResultPriceCandidate,flagged,bookingReady,priceQuery};";
+ async function run(extra={}){
+  const a=fixture(),context={text:a.customerText,commercialHistory:a.conversationHistory,clinicConfig:a,
+   aiPricingEnabled:true,flagged:true,reviewRequired:true,reviewType:"information",bookingReady:false,
+   languageReviewRequired:false,clinicalAcknowledgement:null,urgentSafety:false,keywordReason:null,
+   marketingStopQuestion:false,fixedAdFirstReply:null,verifiedFirstReadableAd:false,twoTreatmentQuote:null,
+   numberedPricingSelection:null,scopedPackagePrice:null,modelPricingStage:null,acceptedStaffOffer:null,
+   serviceQuery:false,serviceQuerySource:null,priceQuery:false,packageQuery:true,details:{},
+   isActiveSafetyConcern:()=>false,hasClinicalMediaRisk:()=>false,isExplicitStaffRequest:()=>false,
+   resolveDeliveredResultPrice,hasConflictingStaffPrice:()=>false,readRoutineReviewEvidence:async()=>({pendingClinicalReview:false}),
+   replyOverrideAudit:{note(){}},...extra};
+  return vm.runInNewContext("(async()=>{"+fragment+"})()",context);
+ }
+ const recovered=await run();assert.equal(recovered.deliveredResultPriceCandidate?.treatment,names[1]);assert.equal(recovered.flagged,false);
+ const booking=await run({flagged:false,reviewRequired:false,bookingReady:true});assert.equal(booking.bookingReady,false);
+ for(const extra of [{reviewType:"clinical"},{urgentSafety:true},{acceptedStaffOffer:{}},{readRoutineReviewEvidence:async()=>({pendingClinicalReview:true})}]){
+  assert.equal((await run(extra)).deliveredResultPriceCandidate,null);
+ }
+});

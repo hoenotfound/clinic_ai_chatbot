@@ -749,7 +749,7 @@ test("temporary private image preparation failure requeues only a proven rejecte
 
 test("actual post-reply promotion boundary queues approved localized artwork through real secondary enqueue, independent of neutral wording",async()=>{
  const fs=require("node:fs"),vm=require("node:vm");
- const {resolveModelLedPricingDecision}=require("../src/utils/aiPricingIntentDecision");
+ const {resolveModelLedPricingDecision,hasCustomerRequestedPriceReply,resolveDeliveredResultPrice}=require("../src/utils/aiPricingIntentDecision");
  const {resolveApprovedPricingAssessment}=require("../src/utils/approvedPricingDecision");
  const {resolvePricePromotionForReply,selectPromoDuplicateCheck}=require("../src/utils/pricePromotionTrigger");
  const {containsApprovedPriceAmount,allowsApprovedPromotionWithoutTextQuote,ensureVerifiedPriceReply,preserveVerifiedModelQuote,revalidateEngagedPriceDecision}=require("../src/utils/verifiedPriceReply");
@@ -811,7 +811,7 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
    sendOutcome:{sendResult:{success:accepted}},secondaryAiConversation:true,
    contactsRepo:{canSendAutomaticReviewMedia:async()=>!attention,setDeliveryAttention:async()=>{}},
    messagesRepo:messageRepo,resultMediaDecisionRepo:{recordDecision:async x=>audits.push(x)},
-   pricingDecisionAuditRepo:{recordDecision:async x=>audits.push(x)},
+   pricingDecisionAuditRepo:{recordDecision:async x=>audits.push(x)},hasCustomerRequestedPriceReply,
    resolveNeutroComboMediaPricingDecision,containsApprovedPriceAmount,allowsApprovedPromotionWithoutTextQuote,
    finalizePricingMediaAuthority,finalApprovedQuoteStatus,
    resolveAiReplyAuthorityMode,resolvePricePromotionForReply,selectPromoDuplicateCheck,planPromotionMediaPacing,
