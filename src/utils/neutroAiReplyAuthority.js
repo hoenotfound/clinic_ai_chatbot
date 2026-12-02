@@ -106,6 +106,7 @@ function selectReviewDraft(category, language, context={}) {
   if(buffer.trim())sentences.push({value:clean(buffer),question:false});
   if(!sentences.length||sentences.length>4)return null;
   let review=false,contextual=false,questions=0;
+  const contextualSentences=[];
   for(const {value:sentence,question} of sentences){
     if(question){
       if(context.verifiedParaphrase!==true||!clarify[lang].test(sentence)||++questions>1)return null;
@@ -116,7 +117,7 @@ function selectReviewDraft(category, language, context={}) {
     if(quoted){
       const excerpt=norm(quoted[1]);
       if(!excerpt||excerpt.length<3||excerpt.length>150||!norm(current).includes(excerpt))return null;
-      contextual=true;continue;
+      contextual=true;contextualSentences.push(sentence);continue;
     }
     const match=concern[lang].exec(sentence);
     if(match){
@@ -124,10 +125,12 @@ function selectReviewDraft(category, language, context={}) {
       // Do not infer personal ownership, pregnancy, causation, a diagnosis,
       // or someone else's medical condition from topic words. A quote is
       // the only way to repeat such wording automatically.
+      const preference=lang==="en"&&/^(?:i|we) understand that you (?:would prefer|want to)\s/iu.test(sentence);
       if(!topic||topic.length>140||/["“”‘’「」『』:;；：\d]/u.test(topic)||
-          /(?:\b(?:your|my|his|her|their|has|have|had|is|are|was|were|because|since|should|must|can|will|would|need to|due to|means|causes?|treat\w*|avoid|reduce|stop)\b|您的|你的|他的|她的|患有|因为|因為|导致|導致|可以|应该|應該|需要|治疗|治療|anda mempunyai|menghidap|kerana|sebab|perlu|boleh)/iu.test(topic))return null;
+          /(?:\b(?:my|his|her|their|has|have|had|is|are|was|were|because|since|should|must|can|will|would|need to|due to|means|causes?|treat\w*|stop)\b|您的|你的|他的|她的|患有|因为|因為|导致|導致|可以|应该|應該|需要|治疗|治療|anda mempunyai|menghidap|kerana|sebab|perlu|boleh)/iu.test(topic)||
+          (!preference&&/\b(?:your|avoid|reduce)\b/iu.test(topic)))return null;
       if(context.verifiedParaphrase!==true&&!norm(current).includes(topic))return null;
-      contextual=true;continue;
+      contextual=true;contextualSentences.push(sentence);continue;
     }
     if((category==="clinical"?clinical:information)[lang].test(sentence)){review=true;continue;}
     return null;
@@ -136,25 +139,39 @@ function selectReviewDraft(category, language, context={}) {
   // If a substantive current concern exists, allow a generic safe review
   // only as fallback; it does not count as contextual model success.
   if(context.requireContext===true&&!contextual)return null;
+  if(context.contextOnly===true)return contextualSentences.length?contextualSentences.join(lang==="zh"?"。":". ")+(lang==="zh"?"。":"."):null;
   return draft;
 }
 // Only one additional generation is requested by the caller; the correction
 // never changes outcome, review category, appointment, or media authority.
 async function resolveReviewAcknowledgement({category,language,context,fallback,
-  regenerate,requireContext=false}={}){
+  regenerate,requireContext=false,requiredSafetyText=null}={}){
   const proof={...context,requireContext};
+  // Required specialty safety/factual text remains intact; only prepend
+  // the model's validated acknowledgement of the customer's concern.
+  const finish=(candidate,source,validatedProof)=>{
+    if(!requiredSafetyText)return {reply:candidate,source};
+    const prefix=selectReviewDraft(category,language,{...validatedProof,contextOnly:true});
+    return prefix?{reply:prefix+" "+requiredSafetyText,source}:null;
+  };
   const direct=selectReviewDraft(category,language,proof);
-  if(direct)return {reply:direct,source:"model"};
-  if(typeof regenerate==="function"&&proof.structuredReview===true&&proof.persisted===true){
+  if(direct){const result=finish(direct,"model",proof);if(result)return result;}
+  if(typeof regenerate==="function"&&proof.persisted===true&&proof.allowCorrection===true){
     try{
       const corrected=await regenerate();
       if(corrected?.structured===true&&corrected.outcome==="review_required"&&
           corrected.reviewType===category&&!corrected.bookingReady&&!corrected.priceQuery&&
-          !corrected.packageQuery&&!corrected.serviceQuery){
-        // The correction must use independently verifiable current-turn
-        // evidence; it may not self-certify an unsupported paraphrase.
-        const reply=selectReviewDraft(category,language,{...proof,draft:corrected.text});
-        if(reply)return {reply,source:"corrected_model"};
+          !corrected.packageQuery&&!corrected.serviceQuery&&!corrected.details?.appointmentScheduling&&
+          !corrected.details?.appointmentPreference&&!corrected.details?.appointmentProposal){
+        // A separate generation may endorse an unchanged neutral paraphrase
+        // after semantic review. A newly generated draft must independently
+        // ground its concern in the exact current customer text. Neither
+        // path may bypass the deterministic medical/action boundary.
+        const sameDraft=proof.structuredReview===true&&typeof proof.draft==="string"&&
+          corrected.text.trim()===proof.draft.trim();
+        const correctedProof={...proof,structuredReview:true,draft:corrected.text,verifiedParaphrase:sameDraft};
+        const reply=selectReviewDraft(category,language,correctedProof);
+        if(reply){const result=finish(reply,sameDraft?"verified_model":"corrected_model",correctedProof);if(result)return result;}
       }
     }catch(error){/* Fall back without clearing the durable review. */}
   }
