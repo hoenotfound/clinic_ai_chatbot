@@ -110,7 +110,7 @@ test("secondary all-contact AI replies accept only post-switch inbound on the co
     // A prior delivery failure and an unrelated informational review may
     // coexist with a fresh customer text; promotional permission is separate.
     const failure=(await db.query(
-      "INSERT INTO messages(contact_id,role,content,delivery_status,delivery_error) VALUES($1,'assistant','Earlier failed reply','failed','Provider rejected') RETURNING id",
+      "INSERT INTO messages(contact_id,role,content,delivery_status,delivery_error,created_at) VALUES($1,'assistant','Earlier failed reply','failed','Provider rejected',NOW()-INTERVAL '1 second') RETURNING id",
       [historical.id])).rows[0].id;
     const fresh=await inbound(historical,new Date().toISOString());
     const info=(await db.query(
