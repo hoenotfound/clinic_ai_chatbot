@@ -707,7 +707,7 @@ function staleCommercialIntent({customerText,conversationHistory=[],services=[],
 // discussion must not depend on the last assistant's booking wording or the
 // model repeating the service label. Keep all pricing and clinical authority
 // separate. Historical symptoms can only support a text-only factual quote.
-const ISOLATED_AMOUNT = /^(?:(?:那样|那樣|那么|那麼|那|所以|请问|請問|想问|想問|请告诉我|請告訴我)\s*){0,3}(?:价格|價格|价钱|價錢|收费|收費|费用|費用)(?:\s*(?:方面|是|要|大概|多少|几多|幾多|如何|呢|吗|嗎|呀|啊)){0,5}[\s?？。!！]*$/u;
+const ISOLATED_AMOUNT = /^(?:(?:那样|那樣|那么|那麼|那|所以|请问|請問|想问|想問|请告诉我|請告訴我|(?:想)?了解(?:一下|下)?|你们|你們|贵店|貴店)\s*){0,3}(?:价格|價格|价钱|價錢|收费|收費|费用|費用)(?:\s*(?:方面|是|要|大概|多少|几多|幾多|如何|呢|吗|嗎|呀|啊)){0,5}[\s?？。!！]*$/u;
 const ENGAGED_BRIDGE = /^(?:(?:请问|請問)\s*)?(?:想了解这个|想了解這個|想了解|全身|整体|整體|全部都有|都有|全部|有|好的明白|好明白|好的|明白了?|了解了?|可以|ok(?:ay)?|yes|noted|baik|faham|(?:平日|周末|週末|weekday|weekend)(?:吧|呢|可以|方便)?|(?:可以|能)(?:先)?(?:尝试|嘗試|体验|體驗|试做|試做)(?:吗|嗎|呢)?|(?:can|could)\s+i\s+(?:try|book)(?:\s+it)?|(?:nak|boleh)\s+cuba)[\s?？。!！😊]*$/iu;
 const PERIOD_HISTORY = /(?:月经|月經|经期|經期|来例假|來例假|menstruat|on (?:my|the) period|haid)/iu;
 function isolatedVerifiedAmountQuestion(text) {
@@ -729,10 +729,10 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
   const end=turns.length-1;
   // At most three hours and the most recent 30 trusted messages.
   const floor=Math.max(0,end-29);
-  let clinicalHistory=false,engaged=false;
+  let clinicalHistory=false,engaged=false, repeatedService=null;
   for(let i=end-1;i>=floor;i--){
     const turn=turns[i],value=pricingMessageText(turn).trim();
-    if(!value || isVerifiedStaffTurn(turn) || !Number.isFinite(turn.pricingCreatedAtMs) ||
+    if((!value && !(turn.role==="assistant" && turn.verifiedOutboundImageUrl && turn.pricingDeliveredBotMessage===true)) || isVerifiedStaffTurn(turn) || !Number.isFinite(turn.pricingCreatedAtMs) ||
        turn.pricingCreatedAtMs<now-3*3600000 || turn.pricingCreatedAtMs>now+60000)return null;
     if(turn.role==="assistant")continue;
     if(turn.role!=="user" || typeof turn.content!=="string" || RESET.test(value)||REFUSAL.test(value)||SPECIFIC_ADMIN_FEE.test(value))return null;
@@ -745,13 +745,27 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
     if(names.length>1)return null;
     const selected=safeServiceFromCustomer(source,services,serviceAliases);
     if(names.length===1){
-      if(!selected || selected.name!==names[0] || !engaged ||
+      if(!selected || selected.name!==names[0] || (repeatedService && repeatedService!==selected.name) || !engaged ||
          hasClinicalMediaRisk(source) || !isRecentPricingThread(turns,i,now))return null;
       const between=turns.slice(i+1,end);
       const replies=between.filter(t=>t.role==="assistant");
       const confirmed=replies.filter(t=>t.pricingDeliveredBotMessage===true &&
         !t.verifiedOutboundImageUrl && findServicesInText(pricingMessageText(t),candidates).includes(selected.name));
-      if(!confirmed.length)return null;
+      if(!confirmed.length){
+        // A bare pelvic concern answer is a repetition, not a new treatment
+        // choice. Require an earlier same-service customer anchor and a
+        // delivered treatment explanation; never widen a conflicting topic.
+        const prompt=turns[i-1];
+        if(selected.name==="骨盆调理" && /^(?:骨盆|骨盆调理|骨盆調理)[\s。!！]*$/u.test(source) &&
+          prompt?.role==="assistant" && prompt.pricingDeliveredBotMessage===true &&
+          /(?:想改善|在意|困扰|困擾|哪一方面)/u.test(pricingMessageText(prompt)) &&
+          /[?？]/u.test(pricingMessageText(prompt))){
+          repeatedService=selected.name;
+          engaged=true;
+          continue;
+        }
+        return null;
+      }
       for(const reply of replies){
         if(isVerifiedStaffTurn(reply))return null;
         const copy=pricingMessageText(reply);
@@ -796,7 +810,16 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
       !hasExplicitPackageOptionsRequest(value) && !AD_NEGATED_TOPIC.test(value) &&
       !UNRELATED.test(value) &&
       !/(?:另外|其他|其它|改做|换|換|\b(?:another|different|instead|switch)\b|\b(?:lain|tukar)\b)/iu.test(value);
-    if(!ENGAGED_BRIDGE.test(value) && !isBriefLocationHoursQuestion(value) && !promptedAnswer)return null;
+    // A question about the session count of delivered result photos is
+    // still the same treatment discussion, not a request for another price.
+    const resultCountQuestion=/^(?:(?:请问|請問)\s*)?(?:这|這)(?:是|个|個|些|两组|兩組)?\s*(?:多少|几|幾)次(?:的)?(?:效果|变化|變化)[\s?？。!！]*$/u.test(value);
+    const priorPhoto=turns[i-1], resultAnswer=turns[i+1];
+    const verifiedResultBridge=resultCountQuestion && priorPhoto?.role==="assistant" &&
+      priorPhoto.pricingDeliveredBotMessage===true && Boolean(priorPhoto.verifiedOutboundImageUrl) &&
+      /(?:before\s*&\s*after|护理后|護理後|参考图|參考圖)/iu.test(pricingMessageText(priorPhoto)) &&
+      resultAnswer?.role==="assistant" && resultAnswer.pricingDeliveredBotMessage===true &&
+      /(?:照片|图片|圖片|参考|參考).{0,30}(?:单次|單次|一次)|(?:单次|單次|一次).{0,30}(?:照片|图片|圖片|参考|參考)/u.test(pricingMessageText(resultAnswer));
+    if(!ENGAGED_BRIDGE.test(value) && !isBriefLocationHoursQuestion(value) && !promptedAnswer && !verifiedResultBridge)return null;
     // A bare "all" describes concerns only after a real delivered question.
     if(/^(?:全部|都有|全部都有)/u.test(value) &&
        !(turns[i-1]?.role==="assistant" && turns[i-1].pricingDeliveredBotMessage===true &&
