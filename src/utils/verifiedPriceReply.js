@@ -153,7 +153,7 @@ function requestedPricePackages(packages, customerText, conversationHistory = []
 }
 
 function verifiedPricesForService(treatment, promotions, customerText = "", conversationHistory = [], {
-  clarifiedPriceService = null, allowTextOnlyOffers = false, now = Date.now(),
+  clarifiedPriceService = null, allowTextOnlyOffers = false, approvedPackageNames = null, now = Date.now(),
 } = {}) {
   const related = getActivePromotions(promotions,new Date(now)).filter((promotion) =>
     String(promotion.linkedService || "").trim() === treatment
@@ -168,9 +168,16 @@ function verifiedPricesForService(treatment, promotions, customerText = "", conv
   if (matching.length !== 1 || findAmbiguousPromotionPackageTerm(matching[0])) return null;
   const options = promotionPackages(matching[0]);
   if (!options.length || options.length > 4) return null;
-  const selected = requestedPricePackages(options, customerText, conversationHistory, {
-    clarifiedPriceService, treatment,
-  });
+  // Revalidation of an already approved selection is not a new intent
+  // decision. An unrelated unselected package must not change that scope.
+  const selected = Array.isArray(approvedPackageNames)
+    ? options.filter(option=>approvedPackageNames.includes(option.name))
+    : requestedPricePackages(options, customerText, conversationHistory, {
+        clarifiedPriceService, treatment,
+      });
+  if(Array.isArray(approvedPackageNames) && (!approvedPackageNames.length ||
+      new Set(approvedPackageNames).size!==approvedPackageNames.length ||
+      selected.length!==approvedPackageNames.length))return null;
   const result = [];
   for (const option of selected) {
     if (!String(option.name || "").trim()) return null;
