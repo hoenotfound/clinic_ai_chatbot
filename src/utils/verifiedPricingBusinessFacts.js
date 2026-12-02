@@ -24,7 +24,12 @@ function isBusinessLocationQuestion(customerText) {
   // asks about the business, not the location of pain. Do not match an
   // arbitrary occurrence of "location" in a longer clinical sentence.
   const mixedShort = /^(?:how\s+much|price|cost|harga|berapa\s+harga|价钱多少|多少钱|多少錢)\s*(?:[?,？、，]\s*|(?:and|n|&|dan|跟|和|还有|還有)\s+)(?:location|address|alamat|lokasi|地点|地點|地址)(?:\s+(?:please|ya|ah))?[\s?？.!！。]*$/iu.test(value.trim());
-  return mixedShort || BUSINESS_LOCATION_ZH.test(value) || BUSINESS_LOCATION_EN.test(value) ||
+  // A named-treatment price followed by a separate, terminal location
+  // question is also a coordinated business enquiry. Do not interpret a
+  // location of pain or a treatment/body position as a business address.
+  const namedMixed=/^(?:how\s+much\s+(?:is|for)|(?:what(?:'s| is)\s+the\s+)?(?:price|cost|fee)\s+(?:of|for)|berapa\s+harga|harga)\s+[\p{L}\p{N}][\p{L}\p{N}\s+()-]{0,64}?\s+(?:and|n|&|dan)\s+(?:location|address|alamat|lokasi)(?:\s+(?:please|ya|ah))?[\s?？.!！。]*$/iu.test(value.trim()) &&
+    !/(?:\b(?:pain|ache|symptom|injury|swelling|lump|sakit|bengkak)\b|疼|痛|症状|症狀|肿块|腫塊)/iu.test(value);
+  return mixedShort || namedMixed || BUSINESS_LOCATION_ZH.test(value) || BUSINESS_LOCATION_EN.test(value) ||
     BUSINESS_LOCATION_MS.test(value);
 }
 
@@ -96,10 +101,10 @@ function verifyBusinessHoursDraft(reply,facts,{allowNeutralCourtesy=false}={}){
   // Preserve courtesy around the complete configured schedule, not extra facts.
   const index=value.indexOf(expected);
   if(index<0||value.indexOf(expected,index+expected.length)>=0)return false;
-  const clean=v=>v.replace(/[\p{P}\p{S}]+/gu," ").replace(/\s+/gu," ").trim();
+  const clean=v=>v.replace(/[,.!！。:：，]+/gu," ").replace(/\s+/gu," ").trim();
   const before=clean(value.slice(0,index)),after=clean(value.slice(index+expected.length));
-  const starts={zh:["","您好","你好","亲爱的","好的","是的"],en:["","hi","hello","sure","of course","yes"],ms:["","hai","helo","baik","boleh","ya"]};
-  const ends={zh:["","哦","呀","呢","谢谢","谢谢您"],en:["","thank you","thanks"],ms:["","ya","terima kasih"]};
+  const starts={zh:["","您好","你好","亲爱的"],en:["","hi","hello"],ms:["","hai","helo"]};
+  const ends={zh:["","哦","呀","呢","谢谢","谢谢您"],en:["","thank you","thanks"],ms:["","terima kasih"]};
   return (starts[facts.language]||[]).includes(before)&&(ends[facts.language]||[]).includes(after);
 }
 

@@ -285,7 +285,7 @@ test("verified administrative and campaign drafts can retain courtesy without ch
   assert.equal(selectVerifiedRoutineReply({config,answer,draft:bad,language:"en"}),answer.reply);
  }
  const campaign={kind:"verified_rm68_campaign",reply:"The centre needs to confirm availability."};
- const campaignDraft="Of course! "+campaign.reply+" Thanks!";
+ const campaignDraft="Hello! "+campaign.reply+" Thanks!";
  assert.equal(selectVerifiedRoutineReply({config,answer:campaign,draft:campaignDraft,language:"en"}),campaignDraft);
  assert.equal(selectVerifiedRoutineReply({config,answer:campaign,draft:campaignDraft+" You're booked.",language:"en"}),campaign.reply);
  assert.equal(selectVerifiedRoutineReply({config:{...config,aiReplyAuthorityMode:"legacy"},answer:campaign,draft:campaignDraft,language:"en"}),campaign.reply);
@@ -457,7 +457,7 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
   "customerEnquiryEvidence","complimentaryAssessmentExperience","shadowPriceException","neutroComboOfferReply",
   "unconfirmedMediaPromiseGuard","repeatedPriceClarification","verifiedPricingBusinessFacts","neutroBreastRm68Campaign",
   "neutroAdministrativeReviewReply","neutroUnverifiedPulseDepth","appointmentCancellationSafety","attentionTriggers",
-  "aiReviewPolicy","appointmentHoursGuard","replyLanguageGuard","verifiedSpecialReply","finalPricingMediaAuthority"])
+  "aiReviewPolicy","appointmentHoursGuard","replyLanguageGuard","verifiedSpecialReply","finalPricingMediaAuthority","resultMediaTrigger"])
   Object.assign(util,require("../src/utils/"+name));
  const fixture=require("./fixtures/neutro-pricing-assessment-20261127.json");
  const now=Date.now();

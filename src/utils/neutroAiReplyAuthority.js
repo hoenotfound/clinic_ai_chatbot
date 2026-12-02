@@ -125,6 +125,8 @@ function selectVerifiedRoutineReply({config,answer,draft,language}={}){
   const {verifyLocationDraft,verifyBusinessHoursDraft}=require("./verifiedPricingBusinessFacts");
   if(answer.kind==="verified_location")return verifyLocationDraft(draft,answer,{allowNeutralCourtesy:true})==="verified_address_only"?draft:fallback;
   if(answer.kind==="verified_hours")return verifyBusinessHoursDraft(draft,answer,{allowNeutralCourtesy:true})?draft:fallback;
+  if(require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language))return fallback;
+  if(require("./verifiedSpecialReply").verifiedEquivalentReply(draft,fallback,{strictCourtesy:true}))return draft;
   // Do not approve additional unverified facts. A model can use different
   // greeting/courtesy around the same verified factual or recovery text.
   const norm=v=>String(v||"").normalize("NFKC").replace(/[😊☺️🙂💕]/gu,"").replace(/\s+/gu," ").trim().toLowerCase();
@@ -132,12 +134,52 @@ function selectVerifiedRoutineReply({config,answer,draft,language}={}){
   if(expected && value===expected)return draft;
   const index=value.indexOf(expected);
   if(!expected || index<0 || value.indexOf(expected,index+expected.length)>=0)return fallback;
-  const clean=v=>v.replace(/[\p{P}\p{S}]+/gu," ").replace(/\s+/gu," ").trim();
-  const before=clean(value.slice(0,index)),after=clean(value.slice(index+expected.length));
+  const clean=v=>v.replace(/[,.!！。:：，]+/gu," ").replace(/\s+/gu," ").trim();
+  const prefix=value.slice(0,index),suffix=value.slice(index+expected.length);
+  if(/[✅✔☑👍👌]/u.test(prefix+suffix))return fallback;
+  const before=clean(prefix),after=clean(suffix);
   const lang=String(language||"zh").slice(0,2);
-  const prefixes={zh:["","您好","你好","亲爱的","好的","是的"],en:["","hi","hello","of course","sure","yes"],ms:["","hai","helo","baik","boleh","ya"]};
-  const suffixes={zh:["","哦","呀","谢谢","谢谢您"],en:["","thanks","thank you"],ms:["","ya","terima kasih"]};
+  const prefixes={zh:["","您好","你好","亲爱的"],en:["","hi","hello"],ms:["","hai","helo"]};
+  const suffixes={zh:["","哦","呀","谢谢","谢谢您"],en:["","thanks","thank you"],ms:["","terima kasih"]};
   return (prefixes[lang]||[]).includes(before)&&(suffixes[lang]||[]).includes(after)?draft:fallback;
+}
+// Recover only a complete, independently configured administrative answer
+// after a late language error. Never recover a rejected model draft, new
+// price authorization, booking confirmation, marketing action or clinical claim.
+function recoverVerifiedRoutineLanguageReply({config,customerText,language,flagged,bookingReady,
+  keywordReason,urgentSafety,marketingStopQuestion,fixedAdFirstReply,allowMixedPrice=false,
+  approvedPricingDecision=null,conversationHistory=[],now=Date.now()}={}){
+  if(resolveAiReplyAuthorityMode(config)==="legacy"||flagged||bookingReady||keywordReason||
+    urgentSafety||marketingStopQuestion||fixedAdFirstReply||
+    isActiveSafetyConcern(customerText)||hasClinicalMediaRisk(customerText)||
+    isExplicitStaffRequest(customerText)||isDefiniteAppointmentCancellation(customerText))return null;
+  const {confirmedSingleBranchLocationAnswer,confirmedBusinessHoursAnswer,isBusinessLocationQuestion,singleBranchLocationFacts,appendRequestedBusinessFacts}=require("./verifiedPricingBusinessFacts");
+  const answer=confirmedSingleBranchLocationAnswer({customerText,branches:config.branches,
+    language,resolvedLanguage:language,omitInvitation:true})||
+    confirmedBusinessHoursAnswer({customerText,hours:config.hours,language});
+  const mismatch=require("./replyLanguageGuard").clearReplyLanguageMismatch;
+  if(answer)return !mismatch(answer.reply,language)?answer:null;
+  // Only rebuild mixed pricing/location answers from configured facts, never
+  // from a rejected translation. Any unresolved price still needs review.
+  if(!allowMixedPrice||!isBusinessLocationQuestion(customerText)||!hasExplicitPriceRequest(customerText)||
+      !singleBranchLocationFacts(config.branches,language)||approvedPricingDecision?.clinicalHistory)return null;
+  let quote=null;
+  const {approvedPackagePricesCurrent,finalApprovedQuoteStatus}=require("./finalPricingMediaAuthority");
+  const promotions=config.promotions||[],services=config.services||[],serviceAliases=config.serviceAliases||[];
+  if(approvedPricingDecision?.prices?.length && ["price","package_options"].includes(approvedPricingDecision.type)&&
+      approvedPackagePricesCurrent(approvedPricingDecision,promotions,now)){
+    const {ensureVerifiedPriceReply}=require("./verifiedPriceReply");
+    const candidate=ensureVerifiedPriceReply({customerText,reply:approvedPricingDecision.treatment,
+      treatment:approvedPricingDecision.treatment,pricingDecision:approvedPricingDecision,priceRequested:true,priceOnlyResponse:true,
+      promotions,services,serviceAliases,resultMedia:config.resultMedia||[],conversationHistory,language,aiFirstReplyAuthority:true,now}).reply;
+    if(finalApprovedQuoteStatus(candidate,approvedPricingDecision,{promotions,services,serviceAliases,now})==="quoted")quote=candidate;
+  }
+  const base=quote||(language==="ms"?"Harga semasa perlu disahkan oleh pihak pusat.":language==="en"?"The current price needs to be confirmed by the clinic.":"目前的收费需要由门店确认。");
+  const combined=appendRequestedBusinessFacts({customerText,reply:base,branches:config.branches,hours:config.hours,language});
+  const verifiedQuote=Boolean(quote && finalApprovedQuoteStatus(combined,approvedPricingDecision,{promotions,services,serviceAliases,now})==="quoted");
+  // Verify the entire reconstructed reply too, not only the price paragraph.
+  const finalReply=quote&&!verifiedQuote?appendRequestedBusinessFacts({customerText,reply:language==="ms"?"Harga semasa perlu disahkan oleh pihak pusat.":language==="en"?"The current price needs to be confirmed by the clinic.":"目前的收费需要由门店确认。",branches:config.branches,hours:config.hours,language}):combined;
+  return !mismatch(finalReply,language)?{kind:"verified_mixed_price_location",reply:finalReply,needsReview:!verifiedQuote,verifiedQuote}:null;
 }
 function routineReviewTextOnlyState(evidence,reply){
   if(evidence?.pendingClinicalReview!==false||typeof reply!=="string"||!reply.trim())return null;
@@ -225,4 +267,4 @@ async function persistSalesFollowUpIntent({contactId,inboundId,customerText,inte
     throw error;
   }finally{client.release();}
 }
-module.exports={selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};
+module.exports={recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};

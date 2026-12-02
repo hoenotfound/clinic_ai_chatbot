@@ -25,7 +25,7 @@ test("shared live-handler language stages retain treatment and suppress late wro
      {role:"assistant",contextMessageId:2,content:"我们的骨盆调理是徒手体态护理"},
      {role:"user",contextMessageId:3,content:text}];
    const writes=[],reviews=[],audit=[];
-   const ctx={...language,...guard,fallbackHandoffReply,console,
+   const ctx={...language,...guard,...require("../src/utils/neutroAiReplyAuthority"),fallbackHandoffReply,console,
      text,history,readableRecoveryHistory:history,replyHistory:history,
      contact:{id:7,whatsapp_sender_key:sender},savedInbound:{id:3},
      contactsRepo:{saveReplyLanguagePreference:async(...args)=>writes.push(args),setAiReviewAttention:async(...args)=>reviews.push(args)},

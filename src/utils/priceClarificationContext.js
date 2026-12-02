@@ -42,8 +42,9 @@ function resolveClarifiedPriceService({
   const question = clarification.content.trim();
   if (question.startsWith("[Verified STAFF message]") ||
       question.length > 240 ||
-      ![CHINESE_PRICE_CLARIFICATION, ENGLISH_PRICE_CLARIFICATION,
-        MALAY_PRICE_CLARIFICATION].some((pattern) => pattern.test(question))) {
+      (![CHINESE_PRICE_CLARIFICATION, ENGLISH_PRICE_CLARIFICATION,
+        MALAY_PRICE_CLARIFICATION].some((pattern) => pattern.test(question)) &&
+       !require("./repeatedPriceClarification").isPriceClarification(question,true))) {
     return null;
   }
 

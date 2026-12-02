@@ -86,14 +86,14 @@ const { categorizeAiReview, hasClinicalMediaRisk, isUrinaryLeakageConcern,
   require("./utils/aiReviewPolicy");
 const { isComplimentaryAssessmentFeeQuestion, complimentaryAssessmentFeeReply, ambiguousAssessmentOrTreatmentFeeReply, unresolvedIntroAssessmentPriceReference, introAssessmentPriceClarification } = require("./utils/complimentaryAssessmentExperience");
 const { isUnanswerableCustomerReply } = require("./utils/aiSilentReviewPolicy");
-const {selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,canHonorNoReply,salesFollowUpIntent,persistSalesFollowUpIntent,createReplyOverrideAudit,createClinicalReviewEvidenceReader}=require("./utils/neutroAiReplyAuthority");
+const {recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,canHonorNoReply,salesFollowUpIntent,persistSalesFollowUpIntent,createReplyOverrideAudit,createClinicalReviewEvidenceReader}=require("./utils/neutroAiReplyAuthority");
 const { resolveNeutroFacialDeviceReview } = require("./utils/neutroFacialDeviceReview");
 const { isSimpleGreeting, safeGreetingReply } = require("./utils/simpleGreetingReviewRecovery");
 const { planNeutroReviewContinuation, nonUrgentUrinaryAcknowledgement } =
   require("./utils/neutroReviewContinuation");
 const {
   resolveResultMediaForReply,
-  isEarlyContextualAdEnquiry,
+  isEarlyContextualAdEnquiry, isContextualResultOutcomeQuestion, hasIndependentResultRequest,
 } = require("./utils/resultMediaTrigger");
 const { isContextualAdServiceEnquiry, hasExplicitPriceRequest } = require("./utils/customerEnquiryEvidence");
 const { resolveFixedAdFirstReply } = require("./utils/fixedAdFirstReply");
@@ -118,7 +118,7 @@ const {
   isGreetingOrLanguageOnly,
   shouldGenerateLocalizedIntro,
 } = require("./utils/chatLanguage");
-const { preserveOriginalIntroFacts } = require("./utils/localizedIntroGuard");
+const { preserveOriginalIntroFacts, selectConfiguredIntroduction } = require("./utils/localizedIntroGuard");
 const { guardFutureOfferIntroductionReply, guardAssessmentFirstPricingReply, ensureFirstAssessmentInvitation, safeServiceFromCustomer, hasCommercialReplyContent, safeIntroReply } = require("./utils/initialOfferReplyGuard");
 const { isStandalonePriceQuestion } = require("./utils/customerEnquiryEvidence");
 const { bareServiceName, isStandaloneSpinalConcern, planTcmReviewReply } = require("./utils/tcmServiceReviewReply");
@@ -2613,7 +2613,8 @@ async function processIncomingMessage(
             }) : null);
 
     let reply = isFirstMessage && !flagged && !generateFirstIntro && !fixedAdFirstReply
-      ? `${clinicConfig.introMessage}\n\n${aiReply}`
+      ? selectConfiguredIntroduction({configuredIntro:clinicConfig.introMessage,reply:aiReply,
+          businessName:clinicConfig.businessName||clinicConfig.clinicName,preserveNaturalReply:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy"})
       : aiReply;
     replyOverrideAudit.change("configuredIntroduction",aiReply,reply);
     if (isFirstMessage && !flagged && generateFirstIntro && !fixedAdFirstReply) {
@@ -2903,27 +2904,6 @@ async function processIncomingMessage(
       }
     }
 
-    // If a verified amount still cannot be quoted, never ask the same
-    // treatment-clarification question repeatedly after the customer already
-    // specified the service. This is a text-only acknowledgement, not
-    // authorization for a price or optional graphic.
-    if (!flagged && !marketingStopQuestion && !twoTreatmentQuote) {
-      const repeated = improveRepeatedPriceClarification({
-        customerText: text, reply, conversationHistory: commercialHistory,
-        services: clinicConfig.services,
-        serviceAliases: clinicConfig.serviceAliases,
-        language: mediaLanguage,
-        allowFirstContext: clinicConfig.businessType === "tcm_clinic" &&
-          /^neutro\s+sense\b/iu.test(String(clinicConfig.businessName || clinicConfig.clinicName || "")),
-      });
-      if (repeated.changed &&
-          !suppressConversationalRewrite(clinicConfig,replyOverrideAudit,"improveRepeatedPriceClarification")) {
-        console.warn("[Reply guard] Avoided repeated pricing clarification.");
-        replyOverrideAudit.change("improveRepeatedPriceClarification",reply,repeated.reply);
-        reply = repeated.reply;
-      }
-    }
-
     // Restore only the independently verified, current configured package
     // comparison AFTER all model price-heading and repeated-clarification
     // guards have run. It must not license any fresh promo-media selection.
@@ -2994,6 +2974,41 @@ async function processIncomingMessage(
         " treatment=" + repeatVisitPriceReply.treatment);
     }
 
+    // If a verified amount still cannot be quoted, never ask the same
+    // treatment-clarification question repeatedly after the customer already
+    // specified the service. This is a text-only acknowledgement, not
+    // authorization for a price or optional graphic.
+    if (!flagged && !marketingStopQuestion && !twoTreatmentQuote && !repeatVisitPriceReply && !pelvicPackageComparison &&
+        (resolveAiReplyAuthorityMode(clinicConfig)==="legacy" || (!approvedPricingDecision && !bookingReady && !urgentSafety &&
+          !keywordReason && !fixedAdFirstReply && !staffPriceConflict && !rejectedModelPricing &&
+          !comboOfferDecision &&
+          !isContextualResultOutcomeQuestion(text) && !hasIndependentResultRequest(text) &&
+          !isActiveSafetyConcern(text) && !hasClinicalMediaRisk(text) && !isExplicitStaffRequest(text)))) {
+      const repeated = improveRepeatedPriceClarification({
+        customerText: text, reply, conversationHistory: commercialHistory,
+        services: clinicConfig.services,
+        serviceAliases: clinicConfig.serviceAliases,
+        language: mediaLanguage,
+        verifiedContextOnly:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
+        allowFirstContext: clinicConfig.businessType === "tcm_clinic" &&
+          /^neutro\s+sense\b/iu.test(String(clinicConfig.businessName || clinicConfig.clinicName || "")),
+      });
+      // Repair only a redundant question with independently verified context.
+      // This text-only correction never grants new pricing or media actions.
+      if (repeated.changed && (resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" ||
+          !suppressConversationalRewrite(clinicConfig,replyOverrideAudit,"improveRepeatedPriceClarification"))) {
+        console.warn("[Reply guard] Avoided repeated pricing clarification.");
+        replyOverrideAudit.change("improveRepeatedPriceClarification",reply,repeated.reply);
+        reply = repeated.reply;
+        if(resolveAiReplyAuthorityMode(clinicConfig)!=="legacy"){
+          // The unresolved quote fallback cannot carry stale model media flags.
+          // Independent result enquiries never enter this correction above.
+          priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
+          reviewContinuationTextOnly=true;
+        }
+      }
+    }
+
     // A marketing STOP must not become a price/promotion reply even if the
     // model adds unsolicited commercial copy. Preserve useful service answers.
     if (marketingStopQuestion && hasCommercialReplyContent(reply) && !flagged) {
@@ -3051,6 +3066,7 @@ async function processIncomingMessage(
         isCampaignAvailabilityQuestion(text) &&
         (!naturalReplyAuthority || String(text||"").trim().length>150)) {
       const rm68AvailabilityAnswer = campaignContextReply({ history:commercialHistory, customerText: text, language: mediaLanguage,
+        preserveNaturalReply:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
       });
       if (rm68AvailabilityAnswer) {
         const reviewEvidence = (naturalReplyAuthority ? await readRoutineReviewEvidence() : await contactsRepo.getTcmReviewEvidence(contact.id, savedInbound.id));
@@ -3168,7 +3184,7 @@ async function processIncomingMessage(
         flagged = true;
         reviewRequired = true;
         reviewType = "information";
-        clinicalAcknowledgement = ordinaryReply;
+        clinicalAcknowledgement = selectVerifiedRoutineReply({config:clinicConfig,answer:{kind:"verified_rm68_campaign",reply:ordinaryReply},draft:reply,language:mediaLanguage});
         bookingReady = false;
         serviceQuery = false;
         serviceQuerySource = null;
@@ -3346,7 +3362,7 @@ async function processIncomingMessage(
       });
       const campaign = campaignContinuationPolicy({
         history:commercialHistory,customerText:text,reply,verifiedNewService,language:mediaLanguage,
-        branches:clinicConfig.branches,hours:clinicConfig.hours,
+        branches:clinicConfig.branches,hours:clinicConfig.hours,preserveNaturalReply:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
       });
       if (campaign) {
         replyOverrideAudit.change("campaignContinuationPolicy",reply,campaign.reply);
@@ -3431,12 +3447,13 @@ async function processIncomingMessage(
         customerText: text, history: commercialHistory, branches: clinicConfig.branches,
         language: mediaLanguage, services: clinicConfig.services,
         serviceAliases: clinicConfig.serviceAliases,
-        promotions: clinicConfig.promotions, omitInvitation:naturalReplyAuthority,
+        promotions: clinicConfig.promotions, omitInvitation:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
       });
       if (verifiedMixed &&
           /(?:mixed_price_location_clarification|verified_rm68_campaign|explicit_verified_price|explicit_price_needs_confirmation)/u.test(verifiedMixed.kind)) {
-        replyOverrideAudit.change("mixedPriceLocation",reply,verifiedMixed.reply);
-        reply = verifiedMixed.reply;
+        const mixedReply=selectVerifiedRoutineReply({config:clinicConfig,answer:verifiedMixed,draft:reply,language:mediaLanguage});
+        replyOverrideAudit.change("mixedPriceLocation",reply,mixedReply);
+        reply = mixedReply;
         reviewContinuationTextOnly = true;
         priceQuery = false;
         packageQuery = false;
@@ -3615,10 +3632,21 @@ async function processIncomingMessage(
     if (!flagged && !bookingReady && (rm68CampaignContinuationTextOnly || reviewContinuationTextOnly || fixedAdFirstReply?.campaignKey === "neutro_breast_rm68_2026") &&
         clearReplyLanguageMismatch(reply,mediaLanguage)) {
       const beforeFinalLanguage=reply;
+      const verifiedRoutineLanguage=resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" ?
+        recoverVerifiedRoutineLanguageReply({config:clinicConfig,customerText:text,language:mediaLanguage,
+          flagged,bookingReady,keywordReason,urgentSafety,marketingStopQuestion,fixedAdFirstReply,
+          allowMixedPrice:!staffPriceConflict&&!rejectedModelPricing&&!unresolvedAssessmentPrice&&!repeatVisitPriceReply&&
+            !pelvicPackageComparison&&!twoTreatmentQuote&&!comboOfferDecision&&!rm68CampaignContinuationTextOnly,
+          approvedPricingDecision,conversationHistory:commercialHistory}) : null;
       reply = (fixedAdFirstReply?.campaignKey === "neutro_breast_rm68_2026" ? fixedAdFirstReply.reply : null) ||
-        campaignContextReply({history:commercialHistory,customerText:text,language:mediaLanguage}) ||
+        campaignContextReply({history:commercialHistory,customerText:text,language:mediaLanguage,preserveNaturalReply:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy"}) ||
+        verifiedRoutineLanguage?.reply ||
         (mediaLanguage==="ms" ? "Pihak pusat perlu mengesahkan maklumat ini dahulu 😊" :
           mediaLanguage==="zh" ? "这项资料需要由门店确认哦 😊" : "The clinic needs to confirm this first 😊");
+      if(verifiedRoutineLanguage?.needsReview && reply===verifiedRoutineLanguage.reply){
+        try{await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),"information");}
+        catch(error){console.warn("[Reply language] mixed enquiry review unavailable",error?.code||"unknown");}
+      }
       replyOverrideAudit.change("finalLanguageFallback",beforeFinalLanguage,reply);
     }
     // A verified isolated amount request must not be replaced by a later
@@ -3743,11 +3771,28 @@ async function processIncomingMessage(
     // rejected commercial or clinical claims, so never restore it wholesale.
     if (clearReplyLanguageMismatch(reply, mediaLanguage)) {
       const beforeFinalLanguage = reply;
+      let preserveRecoveredPricingMedia=false;
       if (flagged) {
         reply = fallbackHandoffReply(text, null, {urgent:urgentSafety || isActiveSafetyConcern(text),language:mediaLanguage});
       } else {
-        reply = finalReplyLanguageFallback(mediaLanguage, {bookingReady});
-        if (!bookingReady) {
+        const verifiedRoutineLanguage = resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" ? recoverVerifiedRoutineLanguageReply({config:clinicConfig,
+          customerText:text,language:mediaLanguage,flagged,bookingReady,keywordReason,urgentSafety,marketingStopQuestion,fixedAdFirstReply,
+          allowMixedPrice:!staffPriceConflict&&!rejectedModelPricing&&!unresolvedAssessmentPrice&&!repeatVisitPriceReply&&
+            !pelvicPackageComparison&&!twoTreatmentQuote&&!comboOfferDecision&&!rm68CampaignContinuationTextOnly,
+          approvedPricingDecision,conversationHistory:commercialHistory}) : null;
+        reply = verifiedRoutineLanguage?.reply || finalReplyLanguageFallback(mediaLanguage, {bookingReady});
+        // Preserve a pre-existing media-capable commercial turn only when
+        // the fully localized reconstructed quote passes the same final
+        // authority. Never clear an earlier review or special-case veto.
+        preserveRecoveredPricingMedia=Boolean(verifiedRoutineLanguage?.verifiedQuote &&
+          !verifiedRoutineLanguage.needsReview && pricingAuthorityRequired && approvedPricingDecision &&
+          !reviewContinuationTextOnly && !rm68CampaignContinuationTextOnly && !reviewRequired &&
+          !bookingReady && !flagged && !keywordReason && !urgentSafety && !marketingStopQuestion &&
+          !staffPriceConflict && !rejectedModelPricing && !unresolvedAssessmentPrice && !fixedAdFirstReply &&
+          !repeatVisitPriceReply && !pelvicPackageComparison && !twoTreatmentQuote && !comboOfferDecision &&
+          finalizePricingMediaAuthority({authorityRequired:true,approvedDecision:approvedPricingDecision,
+            reply,promotions:clinicConfig.promotions,services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases}).reason===null);
+        if (!bookingReady && (!verifiedRoutineLanguage || verifiedRoutineLanguage.needsReview)) {
           try {
             await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,
               String(text || "Reply language mismatch").slice(0,350),"information");
@@ -3756,8 +3801,8 @@ async function processIncomingMessage(
           }
         }
       }
-      priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
-      reviewContinuationTextOnly=true;
+      priceQuery=preserveRecoveredPricingMedia;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
+      if(!preserveRecoveredPricingMedia)reviewContinuationTextOnly=true;
       replyOverrideAudit.change("finalOutgoingLanguageMismatch",beforeFinalLanguage,reply);
     }
     // Reopening sales is a positive action: use the independently approved

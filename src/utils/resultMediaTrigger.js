@@ -244,6 +244,16 @@ const OUTCOME_FOLLOWUP = /(?:会|會|能|可以|会不会|會不會|能不能|�
 const NON_RESULT_OR_DECLINE = /(?:别|別|不用|不要|不想|停止|取消|退订|退訂|退费|退費|投诉|投訴|退款|不感兴趣|不感興趣|没兴趣|沒興趣|不要发|不要發|不必发|不必發|不用看|不想看|\b(?:stop|cancel|unsubscribe|opt[\s-]?out|not\s+interested|no\s+thanks|don't\s+send|do\s+not\s+send|refund|complain|appointment|address|location|opening\s+hours)\b)/iu;
 const SHORT_RELATED_CONCERN = /^(?:下巴|双下巴|雙下巴|下颚线|下顎線|下颌线|脸型|臉型|脸宽|臉寬|jawline|double\s+chin|face\s+shape|小腹|腰酸|腰痛|lower\s+back|posture)[\s。.!！?？]*$/iu;
 
+// An explicit photo request can accompany a price question. This only
+// prevents an unrelated text-only rewrite; the actual media selector still
+// verifies treatment, consent, ownership and duplicate evidence.
+function hasIndependentResultRequest(customerText){
+  const text=String(customerText||"").normalize("NFKC").trim();
+  return Boolean(text && text.length<=240 && !hasClinicalMediaRisk(text) &&
+    !NON_RESULT_OR_DECLINE.test(text) &&
+    (EXPLICIT_RESULT_IMAGE_REQUEST.test(text) ||
+      /(?:nak|mahu|boleh)\s+(?:tengok|lihat)\s+(?:gambar|foto)\s+(?:hasil|sebelum|selepas)/iu.test(text)));
+}
 function isContextualResultOutcomeQuestion(customerText) {
   const text = String(customerText || "").normalize("NFKC").trim();
   if (!text || text.length > 160 ||
@@ -596,7 +606,7 @@ module.exports = {
   mediaIdentity,
   rotateAfter,
   resolveResultMediaForReply,
-  isContextualResultOutcomeQuestion,
+  isContextualResultOutcomeQuestion,hasIndependentResultRequest,
   verifiedRecentResultTreatment,
   verifiedRecentChoiceAfterQuestion,
   isExactBareTreatmentChoice,
