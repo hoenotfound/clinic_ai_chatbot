@@ -22,7 +22,7 @@ test("booking-only staff hold recognises natural appointments and releases unrel
    "CREATE TABLE lead_activities(id SERIAL PRIMARY KEY,lead_id INT,metadata JSONB);",
    "CREATE TABLE outbound_message_evidence(message_id INT,origin TEXT);",
    "CREATE TABLE messages(id INT PRIMARY KEY,contact_id INT,role TEXT,content TEXT,sent_by_username TEXT,whatsapp_message_id TEXT,delivery_status TEXT,media_mime_type TEXT,is_automated_follow_up BOOLEAN DEFAULT FALSE,is_forwarded BOOLEAN DEFAULT FALSE,created_at TIMESTAMPTZ);",
-   "INSERT INTO contacts(id) SELECT n FROM generate_series(1,22) n;",
+   "INSERT INTO contacts(id) SELECT n FROM generate_series(1,28) n;",
    "INSERT INTO leads(id,contact_id) VALUES(50,5);",
   ].join("\n"));
   const message=async(id,contactId,role,content,minuteAgo,{staff=false,forwarded=false,delivery="sent"}={})=>{
@@ -122,6 +122,22 @@ test("booking-only staff hold recognises natural appointments and releases unrel
   assert.equal(await check(21),true,"booking fee must remain staff-owned");
   await convo(22,"Can I book an appointment?","Tomorrow at 3?","How much is 9D First Trial?");
   assert.equal(await check(22),false,"unrelated verified treatment-price question can proceed");
+
+  // A generic treatment-price question during staff booking is independent.
+  for(const [id,question] of [[23,"How much?"],[24,"请问收费多少？"],[25,"Berapa harga?"],[26,"Where is your clinic?"],[27,"营业时间？"]]){
+    await convo(id,"Can I book an appointment?","Tomorrow at 3? ",question);
+    assert.equal(await check(id),false,question+" is a direct information enquiry");
+    assert.equal(await check(id,id*100+3,false),true,"sales follow-ups remain held");
+  }
+  await message(2304,23,"assistant","Our verified price is RM388.",8,{staff:false});
+  await message(2305,23,"user","Yes, 3pm is fine",7);
+  assert.equal(await check(23,2305),true,"an independent AI price answer does not take over the appointment");
+  assert.equal(await check(23,2305,false),true,"appointment-related sales hold is retained");
+  await convo(28,"Can I book an appointment?","Tomorrow at 3?","How much is the deposit?");
+  assert.equal(await check(28),true,"booking deposit stays staff-owned");
+  await db.query("INSERT INTO outbound_message_evidence(message_id,origin) VALUES(2802,'followup')");
+  assert.equal(await check(28),false,"automated evidence never creates staff ownership");
+
 
  }finally{
   await db.query("SET search_path TO public").catch(()=>{});
