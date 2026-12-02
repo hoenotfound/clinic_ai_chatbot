@@ -5,7 +5,8 @@ const { getConversionProfile } = require("../config/conversionProfiles");
 const { getActivePromotions } = require("./activePromotion");
 const { verifiedPricesForService } = require("./verifiedPriceReply");
 const { hasExplicitPriceRequest } = require("./customerEnquiryEvidence");
-const { resolveAiReplyAuthorityMode } = require("./neutroAiReplyAuthority");
+const { resolveAiReplyAuthorityMode, usesNaturalReplyAuthority } = require("./neutroAiReplyAuthority");
+const { isOptionalNeutroWelcome } = require("./localizedIntroGuard");
 const { relatedMediaTargets } = require("./relatedServicePolicy");
 const { resolveCompactConversationPolicy, selectCompactFAQs, resolveProductionCompactPolicy } = require("./compactConversationPolicy");
 
@@ -1473,6 +1474,7 @@ function buildSystemPrompt(optionsOrFirstMessage = false) {
       ].filter(Boolean).join("\n")
     : "- Detailed contact/social handles omitted because the current conversation is not asking for contact information.";
   const introMessage = String(config.introMessage || "").trim();
+  const optionalWelcome = usesNaturalReplyAuthority(config) && isOptionalNeutroWelcome(introMessage,config.businessName||config.clinicName);
   const serviceAreasSection = config.businessType === "home_renovation"
     ? `- Project service areas / coverage:\n${serviceAreasList}\n`
     : "";
@@ -1683,7 +1685,9 @@ ${compactPolicy ? "- For booking_ready, staffSummary is 1–3 factual internal s
 CURRENT TURN CONTEXT:
 - You are currently replying on ${channelLabel(channel)}.
 - ${isFirstMessage
-    ? generateFirstIntro
+    ? optionalWelcome
+      ? `This is the first AI reply. Greet the customer naturally if useful and answer their current enquiry directly. Do not repeat a welcome or introduce the business when it adds nothing. The configured clinic name is ${context.businessName}; never invent qualifications or offers.`
+      : generateFirstIntro
       ? `This is the first AI reply. The application is NOT appending the configured business intro because its language differs from the customer's selected language. Your reply MUST begin with a faithful translation of this entire configured intro: "${introMessage}". Preserve ALL factual details and calls to action, including clinic/business name, qualifications, service names, prices, promotion conditions, free inclusions, locations, hours, contact information, and booking instructions if present. Keep phone numbers, amounts, URLs, codes, and named brands exactly unchanged. Never shorten, silently omit, change, or invent claims, prices or offer conditions. Translate naturally into the customer's selected language, then respond to the question about the relevant service without repeating the translated greeting. This is the only first-message introduction; do not add another greeting.`
       : `This is the first AI reply. The business intro ("${introMessage}") is added automatically by the application before your reply is sent. Do not introduce yourself again or repeat the business name in a greeting. Go straight into answering what the ${terms.customerSingular} asked.`
     : `This is an ongoing conversation. Do not re-introduce yourself or repeat the business name; continue the chat naturally.`}
