@@ -374,7 +374,7 @@ test("Ordinary first-trial and combination promo routing never relies on the rep
 test("Server uses only the original promotion selector and queue for First Trial follow-up graphics", () => {
   const fs = require("node:fs");
   const source = fs.readFileSync(require.resolve("../src/server.js"),"utf8");
-  assert.ok(source.includes('verifiedSubsequentTrialService: repeatVisitPriceReply?.mode === "before_promo"'));
+  assert.ok(source.includes('verifiedSubsequentTrialService: finalPricingPlan.verifiedSubsequentTrialService'));
   assert.ok(source.includes('repeatVisitPriceReply.mode !== "before_promo"'));
   assert.equal(source.includes("resolveNeutroFirstTrialPromotion"),false);
   assert.ok(source.includes("resolvePricePromotionForReply({"));

@@ -21,7 +21,7 @@ const promotions = [{
   name: "骨盆套餐", linkedService: "骨盆调理", sendOnPriceQuery: true,
   packages: [
     { name: "Package A", imageUrl: "https://example.test/pelvic-a.jpg",
-      caption: "本月限时优惠 现在只需 RM388",
+      caption: "本月限时优惠 RM100 优惠券 原价 RM488 优惠后 RM388",
       pricing: {currency:"MYR",offer:388,normal:488} },
     { name: "Package B", imageUrl: "https://example.test/pelvic-b.jpg",
       caption: "本月限时优惠 现在只需 RM288",
@@ -210,9 +210,9 @@ test("Server wires one approved decision to guard, quote, media and duplicate lo
   assert.match(server,/verifiedPricingIntent: Boolean\(approvedPricingDecision\)/u);
   assert.match(server,/const authorizedPricingInput = pricingAuthorityRequired\s*\? approvedPricingDecision : undefined/u);
   assert.match(server,/pricingDecision: authorizedPricingInput/u);
-  assert.ok(server.includes("pricingDecision: comboMediaPricingDecision ||"));
-  assert.ok(server.includes("(pricingAuthorityRequired ? approvedPricingDecision : null)"));
-  assert.match(server,/aiPricingEnabled: pricingAuthorityRequired/u);
+  assert.ok(server.includes("approvedDecision:approvedPricingDecision"));
+  assert.ok(server.includes("pricingDecision: finalPricingPlan.decision"));
+  assert.match(server,/aiPricingEnabled: finalPricingPlan.authorityRequired/u);
   assert.doesNotMatch(server,/pricingDecision: approvedPricingDecision \|\| \(aiPricingEnabled/u);
   assert.doesNotMatch(server,/service => service\.name === pricingDecision\?\.treatment/u);
 });

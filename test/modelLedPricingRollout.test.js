@@ -179,7 +179,7 @@ test("simple verified natural quote survives formatting; extra or wrong commerci
 test("server uses accepted language result and both approved price intent types in quiet hours",()=>{
  const source=require("node:fs").readFileSync(require("node:path").join(__dirname,"../src/server.js"),"utf8");
  assert.match(source,/modelPricingIntent = languageCheckedReply\.languageCorrectionFailed\s*\? null/u);
- assert.match(source,/solicitedPricing:Boolean\(secondaryAiConversation &&\s*\["price","package_options"\]\.includes\(approvedPricingDecision\?\.type\)/u);
+ assert.match(source,/solicitedPricing:Boolean\(secondaryAiConversation && finalPricingPlan\.solicitedPricing\)/u);
 });
 
 test("rejected model package scope cannot widen a legacy quote",()=>{
