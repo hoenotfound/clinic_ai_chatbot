@@ -11,7 +11,7 @@ const {
   relatedPricingConflict, unpricedRelatedPrimary, configuredServiceMention,
 } = require("./relatedServicePolicy");
 const { resolveIndependentRefusalPriceRequest } = require("./independentRefusalPriceRequest");
-const { verifiedMetaAdPriceAnchor } = require("./aiPricingIntentDecision");
+const { verifiedMetaAdPriceAnchor, resolveDeliveredResultPrice } = require("./aiPricingIntentDecision");
 const { resolveStaffResultPriceContext } = require("./neutroStaffResultPriceContext");
 const { verifiedPricesForService, verifiedSharedFacialOffer } = require("./verifiedPriceReply");
 const {approvedPackageTermsSnapshot}=require("./finalPricingMediaAuthority");
@@ -68,6 +68,7 @@ function resolveApprovedPricingAssessment({
   bookingReady = false, keywordReason = null,
   marketingStopQuestion = false, allowOfferEnquiries = false,
   allowVerifiedAdPricing = false, metaAdContext = null, promotions = [],
+  complimentaryAssessmentExperienceEnabled = false,
   now = Date.now(),
 } = {}) {
   const rejected = reason => ({ decision: null, reason });
@@ -141,6 +142,11 @@ function resolveApprovedPricingAssessment({
         confirmed.length!==prices.length ||
         confirmed.some((option,i)=>option.name!==prices[i]?.name || option.price!==prices[i]?.price))
       return rejected("staff_result_price_context_unverified");
+  }
+  if (candidate.source === "customer_delivered_result_price") {
+    const proof=resolveDeliveredResultPrice({customerText,conversationHistory,services,serviceAliases,promotions,resultMedia,complimentaryAssessmentExperienceEnabled,now});
+    if(!proof || proof.treatment!==candidate.treatment || candidate.clarifiedPriceService!==proof.treatment ||
+       JSON.stringify(proof.prices)!==JSON.stringify(prices))return rejected("delivered_result_price_context_unverified");
   }
   // A verified pelvic creative may call its offer "徒手整骨". Resolve that
   // exact generic phrase against the same current-lead ad at the final price
