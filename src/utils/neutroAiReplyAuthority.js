@@ -42,8 +42,63 @@ function deferAssessmentPricingRewrite({config,audit,pricingAuthorityRequired,
   if(mode==="observe")audit?.suppressed?.("assessmentFirstPriceRewriteDeferred");
   return true;
 }
+// A review-required draft is not normal treatment advice. Permit only bounded
+// acknowledgement sentences and a clear review/uncertainty statement. This
+// is deliberately fail-closed: arbitrary medical, commercial or appointment
+// claims are not accepted merely because the model classified them as review.
+function selectReviewDraft(category, language, context={}) {
+  if(context.structuredReview!==true||context.persisted!==true||
+      !["clinical","information"].includes(category))return null;
+  const draft=typeof context.draft==="string"?context.draft.trim():"";
+  if(!draft||draft.length>360||/[\r\n<>[\]{}:;；：?？\d]/u.test(draft))return null;
+  const lang=String(language).toLowerCase().slice(0,2);
+  const source=(Array.isArray(context.history)?context.history:[])
+    .filter(turn=>turn?.role==="user"&&typeof turn.content==="string")
+    .slice(-12).map(turn=>turn.content).concat(String(context.customerText||"")).join(" ");
+  const topics=[
+    {e:/\bpacemaker\b|起搏器|心脏节律器|心臟節律器|perentak jantung/iu, en:/^(?:your )?pacemaker$/iu,zh:/^(?:您的?|你的?)?(?:心脏|心臟)?起搏器$/u,ms:/^(?:alat )?perentak jantung(?: anda)?$/iu},
+    {e:/\bchest\b|胸(?:部|口)|dada/iu,en:/^(?:pressure (?:on|around) (?:your )?chest|your chest|chest pressure|pressure around the chest area)$/iu,zh:/^(?:胸部|胸口)(?:的)?(?:压力|壓力|受压|受壓)?$/u,ms:/^(?:tekanan (?:pada|di sekitar) dada(?: anda)?|dada anda)$/iu},
+    {e:/\b(?:surgery|operation)\b|手术|手術|pembedahan/iu,en:/^(?:your )?(?:surgery|recent surgery|operation)$/iu,zh:/^(?:您的?|你的?)?(?:手术|手術|术后情况|術後情況)$/u,ms:/^pembedahan(?: anda)?$/iu},
+    {e:/\bpregnan\w*|怀孕|懷孕|hamil|kehamilan/iu,en:/^(?:your )?pregnancy$/iu,zh:/^(?:您的?|你的?)?(?:怀孕|懷孕|孕期情况|孕期情況)$/u,ms:/^kehamilan(?: anda)?$/iu},
+    {e:/\b(?:breastfeed\w*|postpartum)\b|哺乳|产后|產後|menyusu|bersalin/iu,en:/^(?:your )?(?:postpartum recovery|breastfeeding)$/iu,zh:/^(?:您的?|你的?)?(?:产后情况|產後情況|哺乳情况|哺乳情況)$/u,ms:/^(?:penyusuan|pemulihan selepas bersalin)(?: anda)?$/iu}
+  ];
+  const courtesy={
+    en:/^(?:thank you for (?:sharing|letting us know|explaining)|thanks for (?:sharing|letting us know|explaining)|i understand|i understand your concern|i hear your concern|of course|i appreciate you telling us)$/iu,
+    zh:/^(?:明白了|理解您的顾虑|理解您的顧慮|谢谢您告诉我们|謝謝您告訴我們|谢谢您的补充|謝謝您的補充|我明白您的担心|我明白您的擔心)(?:哦|呀)?$/u,
+    ms:/^(?:terima kasih kerana berkongsi|terima kasih kerana memberitahu kami|saya faham|saya faham kebimbangan anda)$/iu
+  };
+  const concern={
+    en:/^(?:i understand|we understand|i hear) (?:your concern|your concerns) (?:about|regarding) (.+)$/iu,
+    zh:/^(?:我|我们|我們)?(?:理解|明白)(?:您|你)(?:对|對)(.+)(?:的顾虑|的顧慮|的担心|的擔心)$/u,
+    ms:/^(?:saya|kami) faham kebimbangan anda tentang (.+)$/iu
+  };
+  const clinical={
+    en:/^(?:(?:our|the|your) (?:practitioner|doctor|medical team) (?:will need to|needs to|must) (?:review your concern|assess your situation|confirm whether (?:the|this) treatment is suitable)(?: before (?:treatment|proceeding))?|(?:we|i) (?:cannot|can't) (?:confirm|determine|assess) (?:treatment suitability|whether (?:the|this) treatment is suitable) (?:through|over|via) chat|(?:i|we) (?:will|can) (?:flag|highlight|share|pass on) (?:your concern|this concern|this information) (?:to|with|for) (?:our|the) (?:practitioner|clinic team)(?: to review)?|(?:your doctor|your medical team) (?:needs to|must) confirm whether (?:the|this) treatment is suitable before proceeding)$/iu,
+    zh:/^(?:是否适合护理仍需由中医师评估|是否適合護理仍需由中醫師評估|需要先由您的医生评估是否适合护理|需要先由您的醫生評估是否適合護理|我会将您的顾虑交给中医师评估|我會將您的顧慮交給中醫師評估|无法通过聊天确认是否适合护理|無法透過聊天確認是否適合護理)(?:哦|呀)?$/u,
+    ms:/^(?:pengamal kami perlu menilai keadaan anda|doktor anda perlu mengesahkan kesesuaian rawatan sebelum diteruskan|kami tidak dapat mengesahkan kesesuaian rawatan melalui chat|saya akan maklumkan kebimbangan anda kepada pengamal kami)$/iu
+  };
+  const information={
+    en:/^(?:(?:i|we) (?:will|can) (?:check|confirm) (?:this|that|your question|the details) with (?:our|the) (?:clinic team|centre|center|staff)|(?:our|the) (?:clinic team|centre|center|staff) (?:needs to|will need to) (?:check|confirm|review) (?:this|that|your question|the details)|(?:i|we) (?:do not|don't) have (?:that|this) confirmed information yet)$/iu,
+    zh:/^(?:这个问题需要门店同事确认|這個問題需要門店同事確認|我会帮您向门店确认|我會幫您向門店確認|目前还需要门店确认|目前還需要門店確認)(?:哦|呀)?$/u,
+    ms:/^(?:saya akan semak perkara ini dengan pihak pusat|pihak pusat perlu mengesahkan perkara ini|kami belum dapat mengesahkan maklumat ini)$/iu
+  };
+  if(!courtesy[lang])return null;
+  const sentences=draft.split(/[.!。！]+/u).map(x=>x.replace(/[😊🙂💚❤️🙏]/gu,"").trim()).filter(Boolean);
+  if(!sentences.length||sentences.length>4)return null;
+  let review=false;
+  for(const sentence of sentences){
+    if(courtesy[lang].test(sentence))continue;
+    const match=concern[lang].exec(sentence);
+    if(category==="clinical"&&match&&topics.some(t=>t.e.test(source)&&t[lang].test(match[1])))continue;
+    if((category==="clinical"?clinical:information)[lang].test(sentence)){review=true;continue;}
+    return null;
+  }
+  return review?draft:null;
+}
 // Use only after a new review has actually been persisted.
-function recordedReviewAcknowledgement(category, language="zh") {
+function recordedReviewAcknowledgement(category, language="zh", context) {
+  const modelDraft=selectReviewDraft(category,language,context);
+  if(modelDraft)return modelDraft;
   const lang=String(language).toLowerCase().slice(0,2);
   if(category==="clinical")return lang==="en"?"Thank you for sharing. I've recorded your question for our practitioner to review. We can't determine suitability through chat.":lang==="ms"?"Terima kasih atas maklumat tersebut. Soalan anda telah direkodkan untuk semakan pengamal. Kesesuaian tidak dapat ditentukan melalui chat.":"谢谢您告诉我们哦，您的问题已记录并交由中医师进一步评估，是否适合护理需要专业确认。";
   return lang==="en"?"I've recorded your question for our centre to check 😊":lang==="ms"?"Soalan anda telah direkodkan untuk pihak pusat semak 😊":"您的问题已记录，让门店同事帮您确认一下哦 😊";
@@ -277,4 +332,4 @@ async function persistSalesFollowUpIntent({contactId,inboundId,customerText,inte
     throw error;
   }finally{client.release();}
 }
-module.exports={recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};
+module.exports={recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,selectReviewDraft,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};
