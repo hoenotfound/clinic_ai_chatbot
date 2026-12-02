@@ -1625,7 +1625,7 @@ async function processIncomingMessage(
         const recoveryFallback=mediaLanguage==="zh"
           ? "好的 😊 请问您想改善什么情况，或想了解哪方面的护理呢？我可以为您介绍适合的护理。"
           : safeGreetingReply(mediaLanguage);
-        const selected=naturalReplyAuthority ? await personalizeNeutralReply({
+        const selected=resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" ? await personalizeNeutralReply({
           config:clinicConfig,kind:"recovery_other",history:replyHistory,customerText:text,
           language:mediaLanguage,channel,contactId:contact.id,fallback:recoveryFallback,
           getReply:ai.getReply,parseReply:parseAiReplyResult,priorClinicalContext,
@@ -1662,7 +1662,7 @@ async function processIncomingMessage(
           : requested === "ms"
             ? "Boleh 😊 Selepas ini saya akan balas dalam Bahasa Malaysia. Apa yang anda ingin tahu tentang rawatan kami?"
             : "好的 😊 接下来我会用中文回复您。您想进一步了解哪项护理呢？";
-        if(naturalReplyAuthority){
+        if(resolveAiReplyAuthorityMode(clinicConfig)!=="legacy"){
           const selected=await personalizeNeutralReply({
             config:clinicConfig,kind:"language_preference",history:replyHistory,customerText:text,
             language:mediaLanguage,channel,contactId:contact.id,fallback:aiReply,
@@ -1979,7 +1979,7 @@ async function processIncomingMessage(
         bookingReady = false;
         clinicalAcknowledgement = null;
         const greetingFallback=safeGreetingReply(mediaLanguage);
-        const greeting=naturalReplyAuthority ? await personalizeNeutralReply({
+        const greeting=resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" ? await personalizeNeutralReply({
           config:clinicConfig,kind:"greeting",history:replyHistory,customerText:text,
           language:mediaLanguage,channel,contactId:contact.id,fallback:greetingFallback,
           getReply:ai.getReply,parseReply:parseAiReplyResult,priorClinicalContext,
@@ -2741,7 +2741,7 @@ async function processIncomingMessage(
 
     let reply = isFirstMessage && !flagged && !generateFirstIntro && !fixedAdFirstReply
       ? selectConfiguredIntroduction({configuredIntro:clinicConfig.introMessage,reply:aiReply,
-          businessName:clinicConfig.businessName||clinicConfig.clinicName,preserveNaturalReply:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",allowOmitSimpleWelcome:naturalReplyAuthority})
+          businessName:clinicConfig.businessName||clinicConfig.clinicName,preserveNaturalReply:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",allowOmitSimpleWelcome:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy"})
       : aiReply;
     replyOverrideAudit.change("configuredIntroduction",aiReply,reply);
     if (isFirstMessage && !flagged && generateFirstIntro && !fixedAdFirstReply) {
@@ -3770,7 +3770,7 @@ async function processIncomingMessage(
       if (recoveryOther || breastInvitation) {
         const beforeRecoveryReply=reply;
         reply = recoveryOther
-          ? (naturalReplyAuthority && languageCheckedModelReply && reply===languageCheckedModelReply
+          ? (resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" && languageCheckedModelReply && reply===languageCheckedModelReply
               ? reply
               : mediaLanguage==="zh"
                 ? "好的 😊 请问您想改善什么情况，或想了解哪方面的护理呢？我可以为您介绍适合的护理。"
