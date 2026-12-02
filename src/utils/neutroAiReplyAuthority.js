@@ -125,6 +125,8 @@ function selectVerifiedRoutineReply({config,answer,draft,language}={}){
   const {verifyLocationDraft,verifyBusinessHoursDraft}=require("./verifiedPricingBusinessFacts");
   if(answer.kind==="verified_location")return verifyLocationDraft(draft,answer,{allowNeutralCourtesy:true})==="verified_address_only"?draft:fallback;
   if(answer.kind==="verified_hours")return verifyBusinessHoursDraft(draft,answer,{allowNeutralCourtesy:true})?draft:fallback;
+  if(require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language))return fallback;
+  if(require("./verifiedSpecialReply").verifiedEquivalentReply(draft,fallback))return draft;
   // Do not approve additional unverified facts. A model can use different
   // greeting/courtesy around the same verified factual or recovery text.
   const norm=v=>String(v||"").normalize("NFKC").replace(/[😊☺️🙂💕]/gu,"").replace(/\s+/gu," ").trim().toLowerCase();

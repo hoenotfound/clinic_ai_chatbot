@@ -2614,7 +2614,7 @@ async function processIncomingMessage(
 
     let reply = isFirstMessage && !flagged && !generateFirstIntro && !fixedAdFirstReply
       ? selectConfiguredIntroduction({configuredIntro:clinicConfig.introMessage,reply:aiReply,
-          businessName:clinicConfig.businessName||clinicConfig.clinicName,preserveNaturalReply:naturalReplyAuthority})
+          businessName:clinicConfig.businessName||clinicConfig.clinicName,preserveNaturalReply:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy"})
       : aiReply;
     replyOverrideAudit.change("configuredIntroduction",aiReply,reply);
     if (isFirstMessage && !flagged && generateFirstIntro && !fixedAdFirstReply) {
@@ -2909,7 +2909,7 @@ async function processIncomingMessage(
     // specified the service. This is a text-only acknowledgement, not
     // authorization for a price or optional graphic.
     if (!flagged && !marketingStopQuestion && !twoTreatmentQuote &&
-        (!naturalReplyAuthority || (!approvedPricingDecision && !bookingReady && !urgentSafety &&
+        (resolveAiReplyAuthorityMode(clinicConfig)==="legacy" || (!approvedPricingDecision && !bookingReady && !urgentSafety &&
           !keywordReason && !fixedAdFirstReply && !staffPriceConflict && !rejectedModelPricing &&
           !isActiveSafetyConcern(text) && !hasClinicalMediaRisk(text) && !isExplicitStaffRequest(text)))) {
       const repeated = improveRepeatedPriceClarification({
@@ -2917,13 +2917,13 @@ async function processIncomingMessage(
         services: clinicConfig.services,
         serviceAliases: clinicConfig.serviceAliases,
         language: mediaLanguage,
-        verifiedContextOnly:naturalReplyAuthority,
+        verifiedContextOnly:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
         allowFirstContext: clinicConfig.businessType === "tcm_clinic" &&
           /^neutro\s+sense\b/iu.test(String(clinicConfig.businessName || clinicConfig.clinicName || "")),
       });
       // Repair only a redundant question with independently verified context.
       // This text-only correction never grants new pricing or media actions.
-      if (repeated.changed && (naturalReplyAuthority ||
+      if (repeated.changed && (resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" ||
           !suppressConversationalRewrite(clinicConfig,replyOverrideAudit,"improveRepeatedPriceClarification"))) {
         console.warn("[Reply guard] Avoided repeated pricing clarification.");
         replyOverrideAudit.change("improveRepeatedPriceClarification",reply,repeated.reply);
@@ -3058,6 +3058,7 @@ async function processIncomingMessage(
         isCampaignAvailabilityQuestion(text) &&
         (!naturalReplyAuthority || String(text||"").trim().length>150)) {
       const rm68AvailabilityAnswer = campaignContextReply({ history:commercialHistory, customerText: text, language: mediaLanguage,
+        preserveNaturalReply:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
       });
       if (rm68AvailabilityAnswer) {
         const reviewEvidence = (naturalReplyAuthority ? await readRoutineReviewEvidence() : await contactsRepo.getTcmReviewEvidence(contact.id, savedInbound.id));
@@ -3175,7 +3176,7 @@ async function processIncomingMessage(
         flagged = true;
         reviewRequired = true;
         reviewType = "information";
-        clinicalAcknowledgement = ordinaryReply;
+        clinicalAcknowledgement = selectVerifiedRoutineReply({config:clinicConfig,answer:{kind:"verified_rm68_campaign",reply:ordinaryReply},draft:reply,language:mediaLanguage});
         bookingReady = false;
         serviceQuery = false;
         serviceQuerySource = null;
@@ -3353,7 +3354,7 @@ async function processIncomingMessage(
       });
       const campaign = campaignContinuationPolicy({
         history:commercialHistory,customerText:text,reply,verifiedNewService,language:mediaLanguage,
-        branches:clinicConfig.branches,hours:clinicConfig.hours,preserveNaturalReply:naturalReplyAuthority,
+        branches:clinicConfig.branches,hours:clinicConfig.hours,preserveNaturalReply:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
       });
       if (campaign) {
         replyOverrideAudit.change("campaignContinuationPolicy",reply,campaign.reply);

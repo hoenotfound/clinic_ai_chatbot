@@ -30,7 +30,9 @@ function improveRepeatedPriceClarification({
    const {resolveClarifiedPriceService}=require("./priceClarificationContext");
    const {resolveEstablishedTreatmentPrice}=require("./priceConversationRecovery");
    const prior=history.at(-2);
-   const clarified=prior?.role==="assistant" && prior.pricingDeliveredBotMessage===true &&
+   const {isRecentPricingThread}=require("./priceFollowUpContext");
+   const clarified=history.length>=3 && isRecentPricingThread(history,history.length-3,now) &&
+     prior?.role==="assistant" && prior.pricingDeliveredBotMessage===true &&
      prior.pricingStaffAuthored!==true
      ? resolveClarifiedPriceService({customerText,conversationHistory:history,services,serviceAliases,now}):null;
    chosen=clarified?services.find(s=>s.name===clarified):
