@@ -490,6 +490,29 @@ async function hasNewerOutboundAttempt(contactId,inboundMessageId,database=pool)
      ) AS newer_attempt`,[contactId,inboundMessageId]);
   return result.rows[0]?.newer_attempt===true;
 }
+// A later reservation alone cannot establish that the older question was answered.
+async function getNewerAcceptedReplyEvidence(contactId, inboundMessageId, database = pool) {
+  const result = await database.query(
+    `SELECT old.content AS question, newer.content AS newer_question, reply.content AS reply,
+            (reply.reply_to_provider_message_id = old.whatsapp_message_id) AS quoted
+       FROM inbound_outbound_attempts a
+       JOIN messages old ON old.id=$2 AND old.contact_id=a.contact_id AND old.role='user'
+       JOIN messages newer ON newer.id=a.inbound_message_id AND newer.contact_id=a.contact_id AND newer.role='user'
+       JOIN messages reply ON reply.id=a.assistant_message_id AND reply.contact_id=a.contact_id AND reply.role='assistant'
+       WHERE a.contact_id=$1 AND a.inbound_message_id>$2 AND a.origin='ai_reply'
+         AND a.outcome='accepted' AND a.provider_message_id IS NOT NULL
+         AND reply.whatsapp_message_id=a.provider_message_id AND reply.sent_by_username IS NULL
+         AND reply.delivery_status IS DISTINCT FROM 'failed'
+         AND COALESCE(reply.is_automated_follow_up,false)=false
+         AND (reply.reply_to_provider_message_id=old.whatsapp_message_id OR (
+           NULLIF(btrim(old.content),'') IS NOT NULL AND btrim(old.content)=btrim(newer.content)
+           AND NOT EXISTS (SELECT 1 FROM messages between_turns
+             WHERE between_turns.contact_id=a.contact_id AND between_turns.role='user'
+               AND between_turns.id>old.id AND between_turns.id<newer.id)
+         ))
+       ORDER BY a.inbound_message_id DESC LIMIT 1`, [contactId,inboundMessageId]);
+  return result.rows[0] || null;
+}
 async function getOutboundAttempt(processingJobId, database = pool) {
   const safeJobId = Number(processingJobId);
   if (!Number.isSafeInteger(safeJobId) || safeJobId < 1) return null;
@@ -883,6 +906,26 @@ async function markCompletedByMessageId(messageId, database = pool) {
   return result.rows[0] || null;
 }
 
+// Commit the processed prefix and the retry context in one statement.
+async function markPartialBatchFailed(states, error, database = pool) {
+  const reason = String(error?.message || error || "Inbound processing failed.").slice(0, 1000);
+  const result = await database.query(
+    `WITH progress AS (
+       SELECT * FROM jsonb_to_recordset($1::jsonb) AS p(id bigint, completed boolean, context jsonb)
+     )
+     UPDATE inbound_processing_jobs j SET
+       status = CASE WHEN p.completed THEN 'completed' ELSE 'failed' END,
+       completed_at = CASE WHEN p.completed THEN NOW() ELSE j.completed_at END,
+       terminal_at = NULL, lease_owner = NULL,
+       last_error = CASE WHEN p.completed THEN NULL ELSE $2 END,
+       incoming_payload = CASE WHEN p.completed OR p.context IS NULL THEN j.incoming_payload
+         ELSE jsonb_set(j.incoming_payload, '{__replyBatchRecovery}', p.context, true) END,
+       updated_at = NOW()
+     FROM progress p WHERE j.id = p.id AND j.status <> 'completed' AND j.terminal_at IS NULL
+     RETURNING j.*`, [JSON.stringify(states), reason]);
+  return result.rows.filter(row => row.status === "failed");
+}
+
 async function markFailed(jobId, error, database = pool) {
   const text = String(error?.message || error || "Inbound processing failed.").slice(0, 1000);
   const result = await database.query(
@@ -1191,6 +1234,7 @@ module.exports = {
   markCompleted,
   markCompletedByMessageId,
   markFailed,
+  markPartialBatchFailed,
   markMetaResolutionCompleted,
   markMetaResolutionFailed,
   markMetaResolutionTerminal,
@@ -1203,7 +1247,7 @@ module.exports = {
   storeInboundClaim,
   reserveOutboundAttempt,
   cancelOutboundAttempt,
-  getOutboundAttempt,hasNewerOutboundAttempt,
+  getOutboundAttempt,hasNewerOutboundAttempt,getNewerAcceptedReplyEvidence,
   finalizeOutboundAttempt,
   finalizeOutboundAttemptByAssistantMessageId,
   markOutboundAttemptAmbiguous,
