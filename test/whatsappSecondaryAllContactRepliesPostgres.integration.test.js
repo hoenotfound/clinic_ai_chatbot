@@ -141,12 +141,26 @@ test("secondary all-contact AI replies accept only post-switch inbound on the co
     assert.equal((await db.query("SELECT needs_attention FROM contacts WHERE id=$1",[historical.id])).rows[0].needs_attention,true);
     assert.equal((await db.query("SELECT delivery_status FROM messages WHERE id=$1",[failure])).rows[0].delivery_status,"failed");
     await db.query("DELETE FROM ai_review_items WHERE id=$1",[info]);
+    // The previous broad no-pending-review exception must not allow stale text.
+    assert.equal(await isSecondaryAiReplyEligible(historical.id,freshArgs),false,"superseded text remains denied without pending review");
+    assert.equal(await isSecondaryAiReplyEligible(historical.id,{...freshArgs,inboundMessageId:latest}),true);
+    await db.query("UPDATE messages SET source_created_at=NOW()-INTERVAL '1 hour' WHERE id=$1",[latest]);
+    assert.equal(await isSecondaryAiReplyEligible(historical.id,{...freshArgs,inboundMessageId:latest}),false,"delayed old inbound cannot release delivery hold");
+    await db.query("UPDATE messages SET source_created_at=NOW() WHERE id=$1",[latest]);
     await db.query("UPDATE contacts SET needs_attention=FALSE,attention_reason=NULL,delivery_attention_message_id=NULL WHERE id=$1",[historical.id]);
 
     // Same-turn staff suppression requires accepted human-authored evidence.
-    const {hasStaffReplyAfter}=require("../src/db/messagesRepo");
+    const {hasStaffReplyAfter,canSendTrackedAiReply}=require("../src/db/messagesRepo");
     const checkStaff=()=>hasStaffReplyAfter(historical.id,latest,db.query.bind(db));
+    const finalOwnership=(handoff=false)=>canSendTrackedAiReply(historical.id,latest,{handoff,query:db.query.bind(db)});
     assert.equal(await checkStaff(),false);
+    assert.equal(await finalOwnership(),true);
+    await db.query("UPDATE contacts SET mode='human',takeover_by='staff' WHERE id=$1",[historical.id]);
+    assert.equal(await finalOwnership(),false,"late staff takeover stops AI");
+    assert.equal(await finalOwnership(true),false,"real staff owner never gets AI handoff exception");
+    await db.query("UPDATE contacts SET takeover_by='AI handoff' WHERE id=$1",[historical.id]);
+    assert.equal(await finalOwnership(true),true,"explicit AI handoff acknowledgement remains permitted");
+    await db.query("UPDATE contacts SET mode='ai',takeover_by=NULL WHERE id=$1",[historical.id]);
     const outgoing=(await db.query("INSERT INTO messages(contact_id,role,content,sent_by_username,delivery_status,whatsapp_message_id) VALUES($1,'assistant','Follow-up','Follow-up automation','sent','wamid.staff-proof-test') RETURNING id",[historical.id])).rows[0].id;
     assert.equal(await checkStaff(),false,"named automation is not staff");
     await db.query("UPDATE messages SET sent_by_username='Consent request automation' WHERE id=$1",[outgoing]);
@@ -160,8 +174,10 @@ test("secondary all-contact AI replies accept only post-switch inbound on the co
     }
     await db.query("UPDATE messages SET delivery_status='pending',whatsapp_message_id=NULL WHERE id=$1",[outgoing]);
     assert.equal(await checkStaff(),false,"local draft is not provider acceptance");
+    assert.equal(await finalOwnership(),true,"unsent staff draft alone cannot block the next reply");
     await db.query("UPDATE messages SET whatsapp_message_id='wamid.staff-proof-test' WHERE id=$1",[outgoing]);
     assert.equal(await checkStaff(),true,"accepted staff reply prevents duplicate AI");
+    assert.equal(await finalOwnership(),false,"accepted staff reply blocks at final send boundary");
     await db.query("UPDATE messages SET sent_by_username='WhatsApp Business App',delivery_status=NULL WHERE id=$1",[outgoing]);
     assert.equal(await checkStaff(),true,"accepted Business App echo remains staff");
     await db.query("DELETE FROM messages WHERE id=$1",[outgoing]);
