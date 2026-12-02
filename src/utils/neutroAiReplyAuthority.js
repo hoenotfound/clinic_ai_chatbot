@@ -60,7 +60,10 @@ function explicitSocialClosing(value){
 // An unfinished question without punctuation is still an unfinished question.
 // Do not turn a response to an open service/price/scheduling prompt into silence.
 function hasOpenCustomerPrompt(value){
- const text=String(value||"");
+ const text=String(value||"").normalize("NFKC");
+ // Selection requests and invitations can be open even without punctuation.
+ if (/(?:\b(?:reply|respond|choose|select|pick|type|tap|click|press|indicate|tell us|tell me|send us|send me|let us know|confirm|vote)\b|\b(?:balas|jawab|pilih|tekan|taip|beritahu|sahkan|nyatakan)\b|回复|回覆|选择|選擇|选一个|選一個|点击|點擊|输入|輸入|告诉我|告訴我|告诉我们|告訴我們|确认一下|確認一下|有兴趣吗|有興趣嗎|想了解|想知道)/iu.test(text)) return true;
+ if (/(?:\b(?:[a-z]|[1-9])\s*(?:or|atau|\/|\|)\s*(?:[a-z]|[1-9])\b|(?:[a-z1-9]|一|二)\s*(?:或|还是|還是|或者)\s*(?:[a-z1-9]|一|二))/iu.test(text)) return true;
  return /(?:请问|請問|方便吗|方便嗎|想不想|要不要|是否|几时|幾時|几点|幾點|哪(?:一)?(?:个|個|项|項|种|種|天|日)|什么|甚麼|\b(?:which|what|when|would you|can you|could you|do you|may i know|let me know|please (?:tell|confirm|choose|select)|boleh tak|bila|berapa|yang mana|nak tahu)\b)/iu.test(text);
 }
 // The model selects closure. Independent evidence only limits unsafe silence.
@@ -85,7 +88,7 @@ function canHonorNoReply({config,parsed,customerText,history=[],contact,isFirstM
   // acknowledgement may follow the first one; look back through at most
   // two such user turns, never through a substantive enquiry.
   let priorIndex=turns.length-2;
-  const closingAck=value=>/^(?:ok(?:ay)?|baik|好的?|嗯|thanks|thank you|谢谢|謝謝|[👍👌🙏❤️💚😊☺️🙂😄😁😃😀🤗\p{Emoji_Modifier}\s]+)[.!。！\s]*$/iu.test(String(value||"").trim());
+  const closingAck=value=>/^(?:ok(?:ay)?|baik|好的?|嗯|thanks|thank you|谢谢|謝謝|(?:[👍👌🙏❤💚😊☺🙂😄😁😃😀🤗](?:\uFE0F|\p{Emoji_Modifier})?\s*)+)[.!。！\s]*$/iu.test(String(value||"").trim());
   while(priorIndex>=0&&turns.length-2-priorIndex<2&&turns[priorIndex]?.role==="user"&&closingAck(turns[priorIndex].content))priorIndex--;
   const previous=turns[priorIndex];
   if(last?.role!=="user"||String(last.content||"").trim()!==text||
@@ -102,7 +105,7 @@ function canHonorNoReply({config,parsed,customerText,history=[],contact,isFirstM
   if(closing && closingAck(text))return true;
   // Require a short social closing, not arbitrary message content. This is
   // a restrictive safety boundary, never a standalone keyword ignore rule.
-  return /^(?:(?:thanks|thank you|terima kasih|谢谢|謝謝|多谢|多謝|tq|thx)(?:\s*(?:very much|so much|很多|您|你|ya))?|[👍👌🙏❤️💚😊☺️\s]+)[.!。！\s]*$/iu.test(text);
+  return /^(?:thanks|thank you|terima kasih|谢谢|謝謝|多谢|多謝|tq|thx)(?:\s*(?:very much|so much|很多|您|你|ya))?[.!。！\s]*$/iu.test(text);
 }
 // One eligibility boundary for late routine review recovery. A positive
 // result is NOT clinical clearance or authorization to perform an action.
