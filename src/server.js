@@ -44,6 +44,7 @@ const { resolveTwoTreatmentPriceReply, resolveFacialCategoryPriceReply,
 const { resolveNeutroPostpartumBudgetQuote } = require("./utils/neutroPostpartumBudgetQuote");
 const { resolveNeutroComboOfferReply, resolveContextualNeutroComboQuestion, resolveNeutroComboMediaPricingDecision } = require("./utils/neutroComboOfferReply");
 const { resolveApprovedPricingAssessment } = require("./utils/approvedPricingDecision");
+const {finalizePricingMediaAuthority,approvedPackagePricesCurrent,finalApprovedQuoteStatus}=require("./utils/finalPricingMediaAuthority");
 const { resolveVerifiedPriceFollowUpService } = require("./utils/priceFollowUpContext");
 const { ensureVerifiedPriceReply, verifiedPricesForService, guardUnfulfilledPriceQuote, containsApprovedPriceAmount, revalidateEngagedPriceDecision, preserveVerifiedModelQuote, isSafeUnquotedReply, allowsApprovedPromotionWithoutTextQuote } = require("./utils/verifiedPriceReply");
 const { guardUnconfirmedMediaPromise } = require("./utils/unconfirmedMediaPromiseGuard");
@@ -3695,6 +3696,28 @@ async function processIncomingMessage(
       reply=appendRequestedBusinessFacts({customerText:text,reply,language:mediaLanguage,branches:clinicConfig.branches,hours:clinicConfig.hours});
       replyOverrideAudit.change("finalRequestedBusinessFacts",beforeFacts,reply);
     }
+    // Revalidate ordinary approved package facts at the last text boundary,
+    // using the same verifier as the optional media path. No intent recovery
+    // or alternate offer selection happens here. Special text-only answers
+    // and the exact RM68 campaign keep their existing dedicated safeguards.
+    if (pricingAuthorityRequired && approvedPricingDecision?.prices?.length &&
+        !flagged && !bookingReady && !urgentSafety && !keywordReason && !marketingStopQuestion &&
+        !isActiveSafetyConcern(text) && !hasClinicalMediaRisk(text) && !isExplicitStaffRequest(text) &&
+        !staffPriceConflict && !rejectedModelPricing && !unresolvedAssessmentPrice &&
+        !reviewContinuationTextOnly && !rm68CampaignContinuationTextOnly && !fixedAdFirstReply &&
+        !repeatVisitPriceReply && !pelvicPackageComparison && !twoTreatmentQuote && !comboOfferDecision &&
+        !approvedPackagePricesCurrent(approvedPricingDecision,clinicConfig.promotions)) {
+      const before=reply;
+      const safeText=mediaLanguage==="ms" ? "Harga promosi terkini perlu disahkan oleh pihak pusat dahulu ya 😊" :
+        mediaLanguage==="en" ? "Our centre needs to confirm the current promotional price first 😊" :
+        "目前的优惠价格需要由门店重新确认哦 😊";
+      reply=appendRequestedBusinessFacts({customerText:text,
+        reply:[safeText,verifiedPricingNonPriceGuidance].filter(Boolean).join("\n\n"),
+        language:mediaLanguage,branches:clinicConfig.branches,hours:clinicConfig.hours});
+      reviewContinuationTextOnly=true;
+      priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
+      replyOverrideAudit.change("finalApprovedPackageChanged",before,reply);
+    }
     // Check the text after all transformations. An earlier draft may contain
     // rejected commercial or clinical claims, so never restore it wholesale.
     if (clearReplyLanguageMismatch(reply, mediaLanguage)) {
@@ -3960,39 +3983,27 @@ async function processIncomingMessage(
         session: comboOfferDecision ? recentVerifiedPricingSession(commercialHistory, text) : null,
         reply,
       });
-      const comboMediaUnavailable = Boolean(comboOfferDecision && !comboMediaPricingDecision);
-      let pricingMediaSkipReason = comboMediaUnavailable
-        ? "verified_combo_media_not_authorized" : twoTreatmentQuote
-          ? "two_treatments_text_only" : "not_evaluated";
-      // A verified combo quote MUST NOT fall back to an unrelated 3D or 9D
-      // image. Repeat-session enquiries enter the existing single selector
-      // with independently verified First Trial context, not a second media
-      // selector. The same safety, pause, language, duplicate and provider
-      // rules therefore apply to ordinary and repeat-session promotions.
-      const semanticQuoteMismatch = ["model_led_customer_context","customer_engaged_single_offer"].includes(approvedPricingDecision?.source) &&
-        !comboMediaPricingDecision && !approvedPricingDecision.prices.every(p =>
-          containsApprovedPriceAmount(reply,{prices:[p]})) &&
-        !(approvedPricingDecision?.source==="model_led_customer_context" &&
-          resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" &&
-          allowsApprovedPromotionWithoutTextQuote({reply,decision:approvedPricingDecision}));
-      if (semanticQuoteMismatch) pricingMediaSkipReason="approved_text_quote_changed";
-      const promoBundle = (twoTreatmentQuote && !comboMediaPricingDecision) ||
-        comboMediaUnavailable || semanticQuoteMismatch ? null : await resolvePricePromotionForReply({
+      // The final accepted reply and its already-approved commercial facts
+      // determine one media plan. The selector never recovers another offer.
+      const finalPricingPlan = finalizePricingMediaAuthority({
+        authorityRequired:pricingAuthorityRequired,approvedDecision:approvedPricingDecision,
+        comboOfferDecision,comboMediaDecision:comboMediaPricingDecision,twoTreatmentQuote,
+        repeatVisitPriceReply,reply,promotions:clinicConfig.promotions,
+        naturalReplyAuthority:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
+      });
+      let pricingMediaSkipReason=finalPricingPlan.reason||"not_evaluated";
+      const promoBundle = finalPricingPlan.reason ? null : await resolvePricePromotionForReply({
         priceQuery,
         packageQuery,
-        pricingDecision: comboMediaPricingDecision ||
-          (pricingAuthorityRequired ? approvedPricingDecision : null),
-        aiPricingEnabled: pricingAuthorityRequired || Boolean(comboMediaPricingDecision),
+        pricingDecision: finalPricingPlan.decision,
+        aiPricingEnabled: finalPricingPlan.authorityRequired,
         metaAdContext,
-        verifiedSubsequentTrialService: repeatVisitPriceReply?.mode === "before_promo"
-          ? repeatVisitPriceReply.treatment : null,
-        treatment: repeatVisitPriceReply?.mode === "before_promo"
-          ? repeatVisitPriceReply.treatment
-          : comboMediaPricingDecision?.treatment || verifiedPriceService?.name ||
-            (pricingAuthorityRequired ? null : details?.treatment),
-        verifiedServiceFromText: repeatVisitPriceReply?.mode === "before_promo"
-          ? repeatVisitPriceReply.treatment
-          : comboMediaPricingDecision?.treatment || verifiedPriceService?.name || null,
+        verifiedSubsequentTrialService: finalPricingPlan.verifiedSubsequentTrialService,
+        treatment: finalPricingPlan.verifiedSubsequentTrialService ||
+          finalPricingPlan.decision?.treatment || verifiedPriceService?.name ||
+          (pricingAuthorityRequired ? null : details?.treatment),
+        verifiedServiceFromText: finalPricingPlan.verifiedSubsequentTrialService ||
+          finalPricingPlan.decision?.treatment || verifiedPriceService?.name || null,
         verifiedNumberedSelection: pricingAuthorityRequired
           ? (approvedPricingDecision?.source === "numbered_price_menu"
               ? approvedPricingDecision.treatment : null)
@@ -4023,8 +4034,8 @@ async function processIncomingMessage(
         // when staff used an older caption than the current promotion copy.
         // Unverified legacy behaviour retains its existing matching rules.
         wasPromoRecentlySent: selectPromoDuplicateCheck({
-          aiPricingEnabled: pricingAuthorityRequired || Boolean(comboMediaPricingDecision) ||
-            repeatVisitPriceReply?.mode === "before_promo",
+          aiPricingEnabled: finalPricingPlan.authorityRequired ||
+            Boolean(finalPricingPlan.verifiedSubsequentTrialService),
           numberedPricingSelection: pricingAuthorityRequired
             ? (approvedPricingDecision?.source === "numbered_price_menu"
                 ? numberedPricingSelection : null)
@@ -4045,9 +4056,8 @@ async function processIncomingMessage(
       if (staleModelPricing || priceQuery || packageQuery || pricingDecision || approvedPricingDecision ||
           twoTreatmentQuote || comboOfferDecision?.mode === "direct" ||
           shadowPriceException || scopedPackagePrice || numberedPricingSelection) {
-        const quotedApprovedPrices = approvedPricingDecision?.prices?.length
-          ? approvedPricingDecision.prices.every(item => reply.includes(item.price))
-          : false;
+        const quotedApprovedPrices = finalPricingPlan.quoteStatus==="quoted" ||
+          finalApprovedQuoteStatus(reply,approvedPricingDecision)==="quoted";
         // Fire-and-catch the optional audit: Neon latency must never hold
         // up a WhatsApp/media send or delay an otherwise valid reply.
         void pricingDecisionAuditRepo.recordDecision({
@@ -4098,10 +4108,7 @@ async function processIncomingMessage(
               kind:"promotion",
               // Only an independently approved customer price decision can
               // exempt this specific artwork from secondary quiet hours.
-              solicitedPricing:Boolean(secondaryAiConversation &&
-                ["price","package_options"].includes(approvedPricingDecision?.type) &&
-                Array.isArray(approvedPricingDecision.prices) &&
-                approvedPricingDecision.prices.length > 0),
+              solicitedPricing:Boolean(secondaryAiConversation && finalPricingPlan.solicitedPricing),
               sequenceOffset:0,
             });
             if (secondaryAiConversation && !enqueued) {
