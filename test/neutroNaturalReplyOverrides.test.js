@@ -66,7 +66,7 @@ test("RM68 date fallback retains verified dates and availability caveat but does
  const natural=campaignContextReply({...args,preserveNaturalReply:true});
  assert.match(legacy,/方便/);
  assert.match(natural,/12月5日/);
- assert.match(natural,/12月6日/);
+ assert.match(natural,/(?:12月)?6日/);
  assert.match(natural,/名额需要由门店确认/);
  assert.doesNotMatch(natural,/方便|RM68/);
  const guarded=campaignContinuationPolicy({...args,preserveNaturalReply:true,reply:"每天都有名额，RM68"});

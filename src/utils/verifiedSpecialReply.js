@@ -35,9 +35,14 @@ function equivalentFactText(value){
 function comparableLines(value){
   return String(value||"").split(/\r?\n/u).map(s=>s.trim()).filter(Boolean);
 }
-function verifiedEquivalentReply(draft,reference){
-  const lines=comparableLines(draft).filter(line=>!harmlessLine(line));
+function verifiedEquivalentReply(draft,reference,{strictCourtesy=false}={}){
+  const safeCourtesy=line=>strictCourtesy
+    ? /^(?:hi|hello|dear|thank you|thanks|hai|helo|terima kasih|您好|你好|亲爱的|親愛的|谢谢|謝謝)$/iu.test(comparable(line).replace(/^[\s,.!！。]+|[\s,.!！。]+$/gu,""))
+    : harmlessLine(line);
+  const lines=comparableLines(draft).filter(line=>!safeCourtesy(line));
   const baseline=comparableLines(reference);
+  // A checkmark may imply confirmation; never discard it in conditional answers.
+  if(strictCourtesy && lines.some(line=>/^\s*✅/u.test(line)) && !baseline.some(line=>/^\s*✅/u.test(line)))return false;
   const actual=lines.map(equivalentFactText);
   const expected=baseline.map(equivalentFactText);
   return actual.length===expected.length&&actual.every((line,i)=>line!==null&&line===expected[i]);
