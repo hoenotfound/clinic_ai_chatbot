@@ -3941,11 +3941,13 @@ async function processIncomingMessage(
       return { wasFirstMessage, keywordReason };
     }
     if (twoTreatmentQuote) {
-      // Both offers were independently verified as TEXT only. No pricing or
-      // Before & After image may be inferred from the model's single-service
-      // label, even when the model incorrectly set serviceQuery/priceQuery.
-      await auditResultMediaEarlyExit("two_treatments_text_only");
-      return { wasFirstMessage, keywordReason };
+      // Keep independent quotes text-only. Only the explicitly shared offer
+      // may proceed to the existing independent combo-media authorization.
+      if (!(twoTreatmentQuote.source === "verified_shared_facial_offer" &&
+          comboOfferDecision?.sharedOfferKey && comboOfferDecision.mediaAllowed === true)) {
+        await auditResultMediaEarlyExit("two_treatments_text_only");
+        return { wasFirstMessage, keywordReason };
+      }
     }
     {
       // The combo reply is verified text, but optional media needs its own

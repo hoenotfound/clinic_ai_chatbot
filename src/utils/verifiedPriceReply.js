@@ -242,6 +242,47 @@ function verifiedPricesForService(treatment, promotions, customerText = "", conv
 // A price should never replace a customer’s question about pain, safety or
 // suitability. Use a short, deterministic acknowledgement instead of
 // repeating unverified clinical assurances from the model draft.
+// Shared campaign entries are routing aliases, not independently purchasable
+// offers. Equal amounts alone never prove this: require an explicit common
+// key, all three active service records, identical artwork/copy and independently
+// verified structured prices. No new database or model call is needed.
+const SHARED_FACIAL_SERVICES = ["3D 小颜术", "9D 逆龄抗衰", "3D + 9D 组合"];
+function hasSharedFacialOfferMarker(promotions, now = Date.now()) {
+  return getActivePromotions(promotions, new Date(now)).some(p =>
+    SHARED_FACIAL_SERVICES.includes(p?.linkedService) &&
+    typeof p.sharedOfferKey === "string" && p.sharedOfferKey.trim());
+}
+function verifiedSharedFacialOffer(promotions, now = Date.now()) {
+  const active = getActivePromotions(promotions, new Date(now));
+  const matches = SHARED_FACIAL_SERVICES.map(name =>
+    active.filter(p => p?.linkedService === name && p.sendOnPriceQuery === true));
+  if (matches.some(list => list.length !== 1)) return null;
+  const rows = matches.map(list => list[0]);
+  const base = rows[2];
+  const key = typeof base.sharedOfferKey === "string" && base.sharedOfferKey.trim();
+  if (!key || !base.imageUrl || !base.caption || rows.some(p =>
+    p.sharedOfferKey !== key || p.imageUrl !== base.imageUrl ||
+    p.caption !== base.caption || p.validFrom !== base.validFrom ||
+    p.validUntil !== base.validUntil || p.automaticMediaHold === true ||
+    (Array.isArray(p.packages) && p.packages.length) ||
+    p.pricing?.currency !== "MYR" || p.pricing?.offer !== base.pricing?.offer ||
+    p.pricing?.normal !== base.pricing?.normal)) return null;
+  const verified = SHARED_FACIAL_SERVICES.map(name =>
+    verifiedPricesForService(name, promotions, "", [], {allowTextOnlyOffers:true,now}));
+  if (verified.some(v => v?.length !== 1 || v[0].afterVoucher ||
+      v[0].sessionsIncluded > 1 || v[0].price !== "RM" + base.pricing?.offer)) return null;
+  return {key, treatment:base.linkedService, price:verified[2][0].price,
+    imageUrl:base.imageUrl, services:SHARED_FACIAL_SERVICES.slice()};
+}
+function sharedFacialOfferReply(offer, language = "zh") {
+  const locale = String(language).toLowerCase();
+  return locale.startsWith("en")
+    ? `The current 3D + 9D combination offer is ${offer.price} for both treatments together 😊`
+    : locale.startsWith("ms")
+      ? `Harga promosi gabungan 3D + 9D ialah ${offer.price} untuk kedua-dua rawatan bersama 😊`
+      : `目前 3D + 9D 组合优惠价是 ${offer.price}，包含两项护理哦 😊`;
+}
+
 function clinicalPricingAcknowledgement(customerText, language = "zh") {
   if (!hasClinicalMediaRisk(customerText)) return "";
   const pain = /(?:会不会很痛|會不會很痛|会不会痛|會不會痛|会痛吗|會痛嗎|痛不痛|疼不疼|疼痛|\b(?:pain\w*|hurt\w*|discomfort|uncomfortable|sakit)\b)/iu.test(
@@ -766,6 +807,23 @@ function ensureVerifiedPriceReply({
     const parts = [safeInfo, confirm, acknowledgement].filter(Boolean);
     return { reply: parts.join("\n\n"), restored: true };
   }
+  // A verified shared campaign amount belongs to the entire bundle. Do not
+  // preserve a numerically correct model draft that assigns it to one member.
+  if (SHARED_FACIAL_SERVICES.includes(treatment) && hasSharedFacialOfferMarker(promotions, now)) {
+    const shared = verifiedSharedFacialOffer(promotions, now);
+    if (!shared || prices.length !== 1 || prices[0].price !== shared.price) {
+      const confirm = locale.startsWith("en") ? "Our centre needs to confirm the current facial promotion."
+        : locale.startsWith("ms") ? "Pihak pusat perlu mengesahkan promosi wajah semasa."
+        : "目前脸部护理优惠需要由门店帮你确认哦。";
+      return {reply: [confirm, clinicalPricingAcknowledgement(customerText,language)].filter(Boolean).join("\n\n"), restored:true};
+    }
+    const guidance = recoveryPeriodGuidance(customerText,language) ||
+      (SESSION_OR_DURATION_QUESTION.test(String(customerText||"")) ||
+       hasSeparateNonPriceEnquiry(customerText)
+        ? safeNonPriceExplanation(customerText,"",language,services.find(s=>s.name===treatment),prices,true) : "");
+    return {reply:[sharedFacialOfferReply(shared,language),guidance,
+      clinicalPricingAcknowledgement(customerText,language)].filter(Boolean).join("\n\n"),restored:true,verifiedQuote:true};
+  }
   // The active configuration, not the AI draft, names Neutro's 3D/9D
   // promotional price as a First Trial. A one-off trial must not be labelled
   // as a recurring package or a subsequent-session rate.
@@ -1009,4 +1067,4 @@ function guardUnfulfilledPriceQuote(reply,language="zh",{validateMediaPromise=fa
   return {...quote,mediaChanged:media.changed,afterMediaReply};
 }
 
-module.exports = { revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
+module.exports = { verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
