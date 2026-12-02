@@ -1,7 +1,9 @@
 "use strict";
 
-const {verifiedPricesForService,isSafeUnquotedReply,verifiedSharedFacialOffer,hasSharedFacialOfferMarker}=require("./verifiedPriceReply");
-const {monetaryClaims}=require("./myrAmountClaims");
+const {verifiedPricesForService,isSafeUnquotedReply,verifiedSharedFacialOffer,hasSharedFacialOfferMarker,localizedPriceServiceName}=require("./verifiedPriceReply");
+const {monetaryClaims,normalizeMoneyText,configuredPackageMoney}=require("./myrAmountClaims");
+const {getActivePromotions,promotionPackages}=require("./activePromotion");
+const {serviceCandidates,findServicesInText}=require("./conversationPromptContext");
 
 // Recheck the selected package identities, amounts and known terms against
 // current settings, without making a new customer intent decision. Text-only
@@ -15,7 +17,7 @@ function approvedPackagePricesCurrent(decision,promotions,now=Date.now()){
        decision.prices.length!==1 || decision.prices[0].price!==shared.price)return false;
   }
   const current=verifiedPricesForService(decision.treatment,promotions,"",[],{
-    allowTextOnlyOffers:true,now,
+    allowTextOnlyOffers:true,approvedPackageNames:decision.prices.map(p=>p.name),now,
   });
   return Boolean(current?.length && decision.prices.every(p=>current.some(q=>
     q.name===p.name && q.price===p.price &&
@@ -24,29 +26,61 @@ function approvedPackagePricesCurrent(decision,promotions,now=Date.now()){
     (p.title===undefined || String(q.title||"")===String(p.title||"")))));
 }
 
-// A voucher, original price or negated amount cannot stand in for a payable
-// price. For multiple named packages the price must belong to that package,
-// not merely occur somewhere in the reply.
-function finalApprovedQuoteStatus(reply,decision){
+// Validate only monetary clauses, not repeated package names in explanatory
+// paragraphs. Every amount must have a verified role and package association.
+// Configured service aliases and localized names prevent cross-treatment quotes.
+function finalApprovedQuoteStatus(reply,decision,{promotions=[],services=[],serviceAliases=[],now=Date.now()}={}){
   if(!Array.isArray(decision?.prices)||!decision.prices.length)return "not_applicable";
   const claims=monetaryClaims(reply);
   if(!claims.length)return isSafeUnquotedReply(reply)?"safe_unquoted":"unverified";
-  const expected=decision.prices.map(p=>Number(String(p.price).slice(2)));
-  if(expected.some(n=>!Number.isSafeInteger(n)||n<=0))return "unverified";
-  const offers=claims.filter(c=>c.role==="offer"&&!c.negated&&c.amount!==null);
-  if(claims.some(c=>c.negated||c.amount===null||c.role==="unknown") ||
-     offers.some(c=>!expected.includes(c.amount)) ||
-     !expected.every(n=>offers.some(c=>c.amount===n)))return "unverified";
-  if(decision.prices.length>1){
-    const lines=String(reply||"").normalize("NFKC").split(/\r?\n|[;；，]|,(?!\d)/u);
-    for(const p of decision.prices){
-      if(p.name==="Main offer")return "unverified";
-      const matches=lines.filter(line=>line.toLowerCase().includes(p.name.normalize("NFKC").toLowerCase()));
-      if(matches.length!==1 || decision.prices.filter(other=>matches[0].toLowerCase().includes(other.name.normalize("NFKC").toLowerCase())).length!==1 ||
-         !monetaryClaims(matches[0]).some(c=>c.role==="offer"&&!c.negated&&c.amount===Number(p.price.slice(2))))return "unverified";
+  const text=normalizeMoneyText(reply);
+  const active=getActivePromotions(promotions,new Date(now));
+  const applicable=active.filter(p=>p.linkedService===decision.treatment);
+  const automatic=applicable.filter(p=>p.sendOnPriceQuery===true);
+  const campaign=(automatic.length?automatic:applicable);
+  const options=campaign.length===1?promotionPackages(campaign[0]):[];
+  const facts=decision.prices.map(p=>{
+    const option=options.find(q=>q.name===p.name);
+    const offer=Number(String(p.price).slice(2));
+    const configured=configuredPackageMoney(option);
+    return {name:p.name,offer,normal:configured?.normal??null,
+      voucher:configured?.voucher??null,afterVoucher:configured?.afterVoucher??p.afterVoucher??false};
+  });
+  if(facts.some(p=>!Number.isSafeInteger(p.offer)||p.offer<=0))return "unverified";
+  const facial=["3D 小颜术","9D 逆龄抗衰","3D + 9D 组合"];
+  const shared=facial.includes(decision.treatment)&&(decision.sharedOfferKey||hasSharedFacialOfferMarker(promotions,now));
+  const candidates=serviceCandidates(services.length?services:[...new Set([decision.treatment,...active.map(p=>p.linkedService).filter(Boolean)])].map(name=>({name})),
+    [...serviceAliases,...services.flatMap(s=>["en","ms"].map(lang=>({officialService:s.name,alias:localizedPriceServiceName(s.name,lang)})))]);
+  const names=value=>findServicesInText(value,candidates);
+  const otherNamed=value=>names(value).some(n=>n!==decision.treatment);
+  const lines=text.split(/\r?\n|[;；，。]|,(?!\d)/u).map(s=>s.trim()).filter(Boolean);
+  const paid=new Set();
+  let previousPackage=null;
+  for(const line of lines){
+    const money=monetaryClaims(line);
+    const mentioned=facts.filter(p=>p.name!=="Main offer"&&line.toLowerCase().includes(p.name.normalize("NFKC").toLowerCase()));
+    if(mentioned.length===1)previousPackage=mentioned[0];
+    else if(mentioned.length>1)previousPackage=null;
+    if(!money.length)continue;
+    if(/[?？❌🚫⛔]/u.test(line)||/(?:\b(?:maybe|perhaps|possibly|unconfirmed|estimated|tentative|mungkin|anggaran)\b|可能|大概|估计|估計|尚未确认|尚未確認|待确认|待確認)/iu.test(line))return "unverified";
+    if(shared){
+      if(!/(?:3\s*d\s*(?:[+＋&]|and|dan|和|与|與|及)\s*9\s*d|9\s*d\s*(?:[+＋&]|and|dan|和|与|與|及)\s*3\s*d)/iu.test(line)||
+         !/(?:combo|combination|combined|together|bundle|gabungan|kombo|bersama|组合|組合|一起|搭配)/iu.test(line)||
+         /(?:separately|individually|each|asing[- ]asing|分别|分別|各自|单独|單獨|每项|每項)/iu.test(line))return "unverified";
+    }else if(otherNamed(line)||(!names(line).length&&otherNamed(text)&&!names(text).includes(decision.treatment)))return "unverified";
+    const pkg=facts.length===1?facts[0]:mentioned.length===1?mentioned[0]:
+      mentioned.length===0?previousPackage:null;
+    if(!pkg)return "unverified";
+    // An explicit payable price must name its own option in a multi-package
+    // menu. A following original/voucher-only line can inherit that heading.
+    if(facts.length>1&&money.some(m=>m.role==="offer")&&mentioned.length!==1)return "unverified";
+    for(const claim of money){
+      if(claim.negated||claim.amount===null||claim.role==="unknown"||
+         pkg[claim.role]!==claim.amount||(claim.afterVoucher&&!pkg.afterVoucher))return "unverified";
+      if(claim.role==="offer")paid.add(pkg.name);
     }
   }
-  return "quoted";
+  return facts.every(p=>paid.has(p.name))?"quoted":"unverified";
 }
 
 // Produce one final immutable plan after all conversational rewrites. The
@@ -55,7 +89,7 @@ function finalApprovedQuoteStatus(reply,decision){
 function finalizePricingMediaAuthority({authorityRequired=false,approvedDecision=null,
   comboOfferDecision=null,comboMediaDecision=null,twoTreatmentQuote=null,
   repeatVisitPriceReply=null,reply="",promotions=[],naturalReplyAuthority=false,
-  textOnlyReason=null,now=Date.now()}={}){
+  textOnlyReason=null,verifiedUnquotedReply=null,services=[],serviceAliases=[],now=Date.now()}={}){
   const decision=comboMediaDecision||approvedDecision;
   const base={decision:null,authorityRequired:authorityRequired||Boolean(comboOfferDecision),
     quoteStatus:"not_applicable",solicitedPricing:false,verifiedSubsequentTrialService:null};
@@ -77,8 +111,8 @@ function finalizePricingMediaAuthority({authorityRequired=false,approvedDecision
     return finish({reason:"approved_package_price_changed",quoteStatus:"stale"});
   // The combo resolver already checked its exact final text and active shared
   // offer, including suggestion blocks which may also quote individual care.
-  const quoteStatus=comboMediaDecision?"quoted":finalApprovedQuoteStatus(reply,decision);
-  if(quoteStatus!=="quoted" && !(naturalReplyAuthority && quoteStatus==="safe_unquoted"))
+  const quoteStatus=comboMediaDecision?"quoted":finalApprovedQuoteStatus(reply,decision,{promotions,services,serviceAliases,now});
+  if(quoteStatus!=="quoted" && !(naturalReplyAuthority && quoteStatus==="safe_unquoted" && verifiedUnquotedReply===reply))
     return finish({reason:"approved_text_quote_changed",quoteStatus});
   return finish({reason:null,decision,quoteStatus,
     solicitedPricing:!comboOfferDecision||comboOfferDecision.mode==="direct"});
