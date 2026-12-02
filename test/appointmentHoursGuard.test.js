@@ -753,3 +753,35 @@ test("Dec 2 compact appointment preference",()=>{
  assert.equal(evaluateAppointmentHours({...common,customerText:"星期日1730"}).status,"outside_hours");
  assert.equal(evaluateAppointmentHours({...common,customerText:"下星期一1030"}).status,"closed");
 });
+
+
+test("Recover compact time only with verified scheduling prompt when model intent is missing",()=>{
+ const {guardAiAppointmentReply}=require("../src/utils/appointmentHoursGuard");
+ const now="2026-12-01T22:35:00Z";
+ const common={hours,receivedAt:now,now,recentCustomerMessages:[{content:"星期六",createdAt:"2026-12-01T15:32:00Z"}],durationMinutes:135,
+   customerText:"1030",reply:"那一天大概几点方便呢？",language:"zh"};
+ const prompt="好的～星期六早上我们是10am开始营业 😊 请问你比较倾向大概几点呢？我帮你向诊所确认当天的空档～";
+ for(const appointmentScheduling of [false,undefined]){
+  const checked=guardAiAppointmentReply({...common,appointmentScheduling,previousVerifiedSchedulingPrompt:prompt});
+  assert.equal(checked.repairedPreference,true);
+  assert.match(checked.reply,/2026-12-05 10:30/u);
+  assert.doesNotMatch(checked.reply,/预约成功|已经确认/u);
+ }
+ for(const previousVerifiedSchedulingPrompt of [null,"你的预算价格是多少？","请问你今年几岁？"]){
+  const checked=guardAiAppointmentReply({...common,previousVerifiedSchedulingPrompt,appointmentScheduling:false});
+  assert.equal(checked.issue.status,"not_appointment");
+ }
+ const missingDate=guardAiAppointmentReply({...common,recentCustomerMessages:[],previousVerifiedSchedulingPrompt:prompt});
+ assert.notEqual(missingDate.repairedPreference,true);
+});
+test("Relevant compact time history is preserved without borrowing from an old unrelated date",()=>{
+ const now="2026-12-02T01:00:00Z";
+ const common={hours,receivedAt:now,now,durationMinutes:135,customerText:"星期日"};
+ const bare={content:"1030",createdAt:"2026-12-02T00:58:00Z"};
+ assert.deepEqual(evaluateAppointmentHours({...common,recentCustomerMessages:[bare]}).times,[630]);
+ const earlier={content:"星期六",createdAt:"2026-12-02T00:57:00Z"};
+ assert.equal(evaluateAppointmentHours({...common,recentCustomerMessages:[bare,earlier]}).status,"valid_day");
+ assert.equal(evaluateAppointmentHours({...common,recentCustomerMessages:[{...bare,content:"RM1030"}]}).status,"valid_day");
+ const remembered=evaluateAppointmentHours({...common,customerText:"星期日",recentCustomerMessages:[{content:"星期日1030",createdAt:bare.createdAt}]});
+ assert.deepEqual(remembered.times,[630]);
+});
