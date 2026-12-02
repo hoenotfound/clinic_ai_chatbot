@@ -5,6 +5,8 @@ const {deliveryOnlySql,deliveryOnlyAttentionSql}=require("../utils/whatsappSecon
 const { pool } = require("./db");
 const { CONVERSATION_LOCK_NAMESPACE } = require("./conversationLock");
 const { followUpAttentionAllowedSql } = require("../utils/aiReviewPolicy");
+const {pendingAcceptedAppointmentAllowedSql}=require("../utils/pendingAcceptedAppointmentFollowUp");
+const {pendingCancellationFollowupAllowedSql}=require("../utils/appointmentCancellationFollowUp");
 const { temporaryStaffConversationSql } = require("../utils/temporaryStaffConversation");
 const { acceptedNormalOutboundSql } = require("../utils/normalOutboundProofSql");
 
@@ -12,7 +14,7 @@ const { acceptedNormalOutboundSql } = require("../utils/normalOutboundProofSql")
 // enquiry. No separate treatment-specific marketing consent record is
 // required in this customer-service-window path. Never bypass opt-outs,
 // sender ownership, service-window expiry, or pre-send delivery checks.
-const ELIGIBLE_SQL = `
+function buildEligibleSql(){return `
 WITH latest_inbound AS (
   SELECT DISTINCT ON (m.contact_id)
     m.id, m.contact_id, m.created_at,
@@ -152,6 +154,8 @@ LEFT JOIN LATERAL (
 WHERE c.channel='whatsapp' AND c.whatsapp_number IS NOT NULL
   AND c.mode='ai' AND c.takeover_by IS NULL
   AND (${followUpAttentionAllowedSql("c")} OR ${deliveryOnlyAttentionSql("c")})
+   AND ${pendingAcceptedAppointmentAllowedSql("c")}
+   AND ${pendingCancellationFollowupAllowedSql("c")}
   AND c.whatsapp_opt_out_at IS NULL AND c.whatsapp_marketing_opt_out_at IS NULL
   AND COALESCE(lead.marketing_consent,'unknown') <> 'opted_out'
   AND inbound.created_at >= $2::timestamptz
@@ -239,11 +243,12 @@ WHERE c.channel='whatsapp' AND c.whatsapp_number IS NOT NULL
     SELECT 1 FROM pricing_reminder_preflight_retries exhausted
     WHERE exhausted.anchor_id=inbound.id AND exhausted.attempts>=3)
 ORDER BY inbound.source_at ASC,c.id ASC LIMIT 500
-`;
+`;}
+const ELIGIBLE_SQL=buildEligibleSql();
 
 async function listCandidates({senderKeys,activatedAt},database=pool){
   if(!senderKeys.length || !Number.isFinite(Date.parse(activatedAt)))return[];
-  const result=await database.query(ELIGIBLE_SQL,[senderKeys,activatedAt]);
+  const result=await database.query(buildEligibleSql(),[senderKeys,activatedAt]);
   return result.rows||[];
 }
 
@@ -301,6 +306,8 @@ async function stillEligible(candidate,messageId,{senderKeys,activatedAt},offer,
                 ORDER BY u.created_at DESC,u.id DESC LIMIT 15) recent
         )=$11::jsonb
         AND (${followUpAttentionAllowedSql("c")} OR ${deliveryOnlyAttentionSql("c")})
+   AND ${pendingAcceptedAppointmentAllowedSql("c")}
+   AND ${pendingCancellationFollowupAllowedSql("c")}
         AND sa.id=$5 AND sa.sender_key=ANY($6::text[]) AND sa.state='active'
         AND NOT EXISTS (
           SELECT 1 FROM whatsapp_sender_followup_treatment_state withdrawal
@@ -600,4 +607,4 @@ async function recordDecision(candidate,reason,database=pool){
   );
   return result.rows?.length===1;
 }
-module.exports={ELIGIBLE_SQL,listCandidates,stillEligible,claim,claimAdditional,deferUnsent,resumeDeferred,recordDecision,listRecentStaffImages,listUnresolvedSecondaryBillingHolds};
+module.exports={ELIGIBLE_SQL,buildEligibleSql,listCandidates,stillEligible,claim,claimAdditional,deferUnsent,resumeDeferred,recordDecision,listRecentStaffImages,listUnresolvedSecondaryBillingHolds};
