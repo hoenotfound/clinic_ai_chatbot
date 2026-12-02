@@ -57,6 +57,13 @@ function preferenceText(text){
     .replace(/^(?:yes|please|ok(?:ay)?|baik|boleh)[,\s]+/iu,"")
     .replace(/(?:[,\s]+(?:please|pls|thanks|thank you|ya|ok(?:ay)?(?:\s+ma)?|terima kasih|boleh)|[，,\s]*(?:谢谢|謝謝|可以吗|可以嗎|可以的))[。.!?！？\s]*$/iu,"").trim();
 }
+// Compact HHMM is only normalized for a bare scheduling answer or a
+// weekday-qualified answer, never an amount, ID, year in prose or phone number.
+function compactAppointmentClock(text){
+  const value=preferenceText(text);
+  const match=/^((?:(?:或者|或|還是|还是|or\s+|atau\s+)\s*)?(?:(?:下|这|這|本)?(?:星期|周|週|礼拜|禮拜)[一二三四五六日天]|(?:next\s+|this\s+)?(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?))?\s*(?:上午|早上|下午|晚上|at\s+|pukul\s+|jam\s+)?)((?:[01]\d|2[0-3]))([0-5]\d)(\s*(?:am|pm|pagi|petang)?[？?.!！。\s]*)$/iu.exec(value);
+  return match ? match[1].trimEnd()+" "+match[2]+":"+match[3]+match[4] : null;
+}
 function isBareTimePreference(text){return BARE_TIME.test(preferenceText(text));}
 // A day number is never a date by itself; resolve only against customer evidence.
 function partialCalendarDay(text){
@@ -78,7 +85,7 @@ function rejectsPreference(text){
   return /(?:取消(?:预约|預約)?|不(?:要|想|能|可以)(?:来|來|过来|過來|预约|預約)|不能(?:了|来|來)|\b(?:cancel(?:led|ling)?|cannot (?:come|make it|attend)|can't (?:come|make it|attend)|not available|no longer interested|(?:decided|choose|chosen) not to proceed|(?:do not|don't|won't) (?:want to )?proceed|not proceeding|tak jadi|batal(?:kan)?|tak boleh datang)\b|\b(?:cannot|can't|not possible|doesn['’]t work|won['’]t work)\s*[.!?]*$|不(?:行|方便|可以)[。！？\s]*$)/iu.test(text);
 }
 function isBareCalendarPreference(text,anchorDate){
-  const value=preferenceText(text);
+  const value=compactAppointmentClock(text)||preferenceText(text);
   if(!detectDate(value,anchorDate))return false;
   const rest=value.replace(new RegExp(DAY_FIRST,"giu"),"")
     .replace(new RegExp(MONTH_FIRST,"giu"),"")
@@ -87,6 +94,7 @@ function isBareCalendarPreference(text,anchorDate){
     .replace(/(?:今天|今日|明天|后天|後天|(?:下|这|這|本)?(?:个|個)?(?:星期|周|週|礼拜)[一二三四五六日天1-7])/gu,"")
     .replace(/\b(?:day after tomorrow|today|tomorrow|hari ini|esok|lusa)\b/giu,"")
     .replace(new RegExp("\\b(?:(?:next|this|coming|hari)\\s+)?(?:"+WEEK_ALIASES.flat().join("|")+")\\b","giu"),"")
+    .replace(/^(?:或者|或|還是|还是|or\b|atau\b)\s*/iu,"")
     .replace(/^[\s,，。.!?！？-]+|[\s,，。.!?！？-]+$/gu,"").trim();
   return !rest||isBareTimePreference(rest);
 }
@@ -322,8 +330,12 @@ function evaluateAppointmentHours({hours,customerText="",recentCustomerTexts=[],
   if(!hours?.weekly)return {status:"unconfigured"};
   const anchor=localParts(receivedAt),today=localParts(now);
   if(!anchor||!today)return {status:"unknown"};
+  // An isolated four-digit number needs independent recent date evidence;
+  // the existing date selection and booking-ready guards still apply.
+  const originalCustomerText=customerText;
+  const compact=compactAppointmentClock(customerText);
   const current=parseCalendar(customerText,anchor.date);
-  const currentClock=parseClockPreference(customerText);
+  const currentClock=parseClockPreference(compact||customerText);
   const hasTime=currentClock.times.length>0||DAYPART.test(customerText);
   if(rejectsPreference(customerText)&&!(currentClock.rejected&&currentClock.times.length))return {status:"not_appointment"};
   if(current?.invalid)return {status:"invalid_date",hasTime};
@@ -335,7 +347,7 @@ function evaluateAppointmentHours({hours,customerText="",recentCustomerTexts=[],
   const activeHistory=boundary<0?history:history.slice(0,boundary);
   const dayOnly=partialCalendarDay(customerText);
   const modelDate=parseCalendar(appointmentPreference,anchor.date)?.date;
-  const continuation=isBareTimePreference(customerText)||dayOnly!==null;
+  const continuation=isBareTimePreference(compact||customerText)||dayOnly!==null;
   // Authenticated staff text corroborates the thread, not customer consent.
   const staffHistory=appointmentHistory({recentCustomerMessages:recentStaffMessages,
     recentCustomerTexts:[],receivedAt,now,maxAgeMs:MAX_CONTEXT_MS});
@@ -400,7 +412,7 @@ function evaluateAppointmentHours({hours,customerText="",recentCustomerTexts=[],
         !activeHistory.slice(1).some(x=>parseCalendar(x.content,x.local.date)))matchingHistory.push(item);
     }
   }
-  let timeText=customerText;
+  let timeText=compact||originalCustomerText;
   const invalidClock=text=>{const clock=parseClockPreference(text);return clock.invalid||(clock.hasClock&&!clock.times.length);};
   if(invalidClock(timeText))return {status:"valid_day",...info};
   if(!timesInText(timeText).length&&!DAYPART.test(timeText)){
@@ -475,7 +487,7 @@ function canRecoverBookingReady({customerText,previousAssistantText,issue}={}){
   const datedOffer=promptDate===issue.date&&parseClockPreference(prompt).times.length>0&&
     /(?:可以吗|可以嗎|方便|[?？]|\b(?:can|would|could|boleh)\b)/iu.test(prompt);
   return (asksSchedulingQuestion(prompt)||datedOffer)&&
-    (isBareCalendarPreference(customerText,issue.date)||isBareTimePreference(customerText)||
+    (isBareCalendarPreference(customerText,issue.date)||isBareTimePreference(compactAppointmentClock(customerText)||customerText)||
       partialCalendarDay(customerText)===+issue.date.slice(8));
 }
 function verifiedAppointmentPreference(issue){
@@ -751,6 +763,16 @@ function guardAiAppointmentReply(options={}){
   // Only executable booking-ready outcomes need independent complete evidence.
   // Ordinary enquiries remain in the model's own words, including questions
   // about a valid day with no time. The CRM boundary validates again.
+  // Avoid asking for an already supplied compact time. This acknowledgement
+  // requests staff availability verification, never confirms a booking.
+  if(issue.status==="valid_preference" && compactAppointmentClock(options.customerText) &&
+      asksSchedulingQuestion(original) && !proposal){
+    const preference=verifiedAppointmentPreference(issue);
+    const acknowledgement=lang==="en"?"I'll check "+preference+" with the clinic and let you know once confirmed 😊":
+      lang==="ms"?"Kami akan semak "+preference+" dengan pusat dan maklumkan selepas disahkan 😊":
+      "好的 😊 我帮您向诊所确认 "+preference+" 的空档，确认后再回复您哦。";
+    return {reply:acknowledgement,blocked:false,issue,repairedPreference:true};
+  }
   if(requireValidPreference&&issue.status!=="valid_preference"){
     return {reply:issue.status==="valid_day"?askTime():issue.hasTime?askDate():askBoth(),blocked:true,issue};
   }
