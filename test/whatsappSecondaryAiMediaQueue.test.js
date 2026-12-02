@@ -830,14 +830,16 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
     i===0?{...v,pricing:{...v.pricing,offer:399},caption:v.caption.replace("388","399"),mediaTranslations:{}}:v)}));};
    if(changedBeforeText)changePrice();
    vm.runInNewContext(finalPriceFragment,context);
-   if(priceChanged)changePrice();
+   if(priceChanged)context.changePriceAfterText=changePrice;
   }
   // Execute the actual pre-send plan code before the post-reply queue fragment.
   const planStart=source.indexOf("    // Freeze the same final text/media authority before submission.");
   const planEnd=source.indexOf("    responseAttempted = true;",planStart);
   assert.ok(planStart>0&&planEnd>planStart);
   context.verifiedUnquotedPricingReply=context.reply;
+  context.validatedOrdinaryQuote=null;
   context.finalPricingPlan=vm.runInNewContext("(()=>{\n"+source.slice(planStart,planEnd)+"\nreturn finalPricingPlan;\n})()",context);
+  if(context.changePriceAfterText)context.changePriceAfterText();
   await vm.runInNewContext("(async()=>{\n"+fragment+"\n})()",context);
   return {writes,audits,queueCalls,reply:context.reply,textOnly:context.reviewContinuationTextOnly};
  }
