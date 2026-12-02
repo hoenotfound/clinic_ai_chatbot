@@ -292,6 +292,9 @@ function realIncomingHandlerForManualMedia({
       setAiReviewAttention:async(...args)=>{results.reviews.push(args);},
       setTemporaryAiAttention:async(...args)=>{results.temporaryReviews.push(args);},
     },
+    ...require("../src/utils/attentionTriggers"),
+    ...require("../src/utils/aiReviewPolicy"),
+    URGENT_SAFETY_REASON:"Urgent medical safety",
     ai:{isRecoverableAiReplyFailure:()=>false},
   };
   const receive=vm.runInNewContext(source.slice(start,stop)+"\nprocessIncomingMessage;",context,{

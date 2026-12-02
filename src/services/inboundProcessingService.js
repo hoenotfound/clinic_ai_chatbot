@@ -77,15 +77,25 @@ async function processClaimedBatch(
   // Isolated PR395 signed-provider rehearsal is strictly ingest-only. A
   // webhook may enqueue a claim, but must never run the AI/send processor.
   if (process.env.PR395_STAGING_MODE === "true") return;
+  const processed=new Set();
   try {
-    await batchProcessor(items);
+    await batchProcessor(items,{onItemProcessed:item=>{if(item?.processingJobId)processed.add(item.processingJobId);}});
     await Promise.all(
       items
         .filter((item) => item?.processingJobId)
         .map((item) => repository.markCompleted(item.processingJobId))
     );
   } catch (err) {
-    err.inboundProcessingFailures = await markBatchFailed(items, err, repository);
+    // Preserve successfully processed prefixes on partial batch failure. If
+    // completion persistence fails, leave that item recoverable rather than
+    // claim that it was completed. Normal successful batches use the same
+    // number of writes as before.
+    for(const item of items){
+      if(!processed.has(item?.processingJobId))continue;
+      try{await repository.markCompleted(item.processingJobId);}
+      catch(markError){processed.delete(item.processingJobId);console.warn("[Inbound recovery] completion unavailable",markError?.code||"unknown");}
+    }
+    err.inboundProcessingFailures = await markBatchFailed(items.filter(item=>!processed.has(item?.processingJobId)), err, repository);
     throw err;
   }
 }
@@ -125,6 +135,26 @@ function replyQueueKeyForRecoveredItems(items) {
   return `contact:${contactId}`;
 }
 
+// All exhausted ordinary inbound jobs have an original message anchor.
+// Use the persisted readable content as well as the original payload. This
+// also works after a crash on the last attempt erased a prior error string.
+async function recordUnansweredRecoveryReview(job,contacts,repository,summary){
+  const mid=Number(job.message_id);
+  if(!Number.isSafeInteger(mid)||mid<1||typeof contacts.setAiReviewAttention!=="function"){
+    await contacts.setAttention(job.contact_id,true,summary);return;
+  }
+  const context=typeof repository.getJobContext==="function"?await repository.getJobContext(job.id):null;
+  if(typeof repository.getJobContext==="function"&&!context)throw new Error("Missing persisted recovery message");
+  const text=[context?.savedInbound?.content,job.incoming_payload?.text].filter(Boolean).join("\n");
+  const {hasClinicalMediaRisk}=require("../utils/aiReviewPolicy");
+  const {isActiveSafetyConcern,isUrgentSafetyMessage}=require("../utils/attentionTriggers");
+  const category=hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isUrgentSafetyMessage(text)?"clinical":"information";
+  // A genuine staff-owned conversation needs a guarded staff attention
+  // record, not an AI review. The existing staff answer guard is retained.
+  const review=await contacts.setAiReviewAttention(job.contact_id,mid,summary,category,{unansweredOnly:true});
+  if(review?.mode==="human" && !review.needs_attention)
+    await contacts.setAttention(job.contact_id,true,summary,{unansweredInboundId:mid});
+}
 async function flagTerminalFailure(
   job,
   contacts = contactsRepo,
@@ -133,21 +163,7 @@ async function flagTerminalFailure(
   if (!job || Number(job.attempts) < MAX_PROCESSING_ATTEMPTS) return false;
   try {
     const summary="A customer message could not be processed after multiple automatic retries. Staff review is required.";
-    // Do not manufacture a clinical review or overwrite a prior staff/safety
-    // banner when an eligibility check (not a provider send) is exhausted.
-    // Keep the original inbound anchored so future distinct replies can use
-    // existing information-review continuation rules.
-    const deferred=/^Automatic reply deferred before outbound reservation: AI_REPLY_(?:PENDING_STAFF_ECHO|ELIGIBILITY_UNAVAILABLE)$/u.test(String(job.last_error||""));
-    if(deferred && Number.isSafeInteger(Number(job.message_id)) && Number(job.message_id)>0 &&
-      typeof contacts.setAiReviewAttention==="function"){
-      const text=String(job.incoming_payload?.text||"");
-      const {hasClinicalMediaRisk}=require("../utils/aiReviewPolicy");
-      const {isActiveSafetyConcern,isUrgentSafetyMessage}=require("../utils/attentionTriggers");
-      const category=hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isUrgentSafetyMessage(text)?"clinical":"information";
-      await contacts.setAiReviewAttention(job.contact_id,job.message_id,summary,category,{unansweredOnly:true});
-      // If staff already owns or answered it, the guarded update can be a
-      // no-op. The existing Inbox state remains authoritative.
-    }else await contacts.setAttention(job.contact_id,true,summary);
+    await recordUnansweredRecoveryReview(job,contacts,repository,summary);
   } catch (err) {
     // Do not mark the job terminal until the staff-attention write succeeds.
     // That leaves it discoverable so a later sweep can try the handoff again.
@@ -514,7 +530,21 @@ async function runInboundProcessingRecovery({
         // recovery can never race a fresh message from this customer.
         await enqueueReplyConversation(
           replyQueueKeyForRecoveredItems(items),
-          () => processClaimedBatch(items, processBatch, repository)
+          () => processClaimedBatch(items, async (batch,progress)=>{
+            const ready=[];
+            for(const item of batch){
+              const job=group.find(candidate=>Number(candidate.id)===Number(item.processingJobId));
+              // This read runs INSIDE the live reply lane, not before waiting
+              // behind a possibly newer accepted provider send.
+              if(job && typeof repository.hasNewerOutboundAttempt==="function" &&
+                await repository.hasNewerOutboundAttempt(job.contact_id,job.message_id)){
+                await recordUnansweredRecoveryReview(job,contacts,repository,
+                  "An earlier customer message could not be answered before a newer reply. Staff should check whether any question remains unanswered.");
+                progress.onItemProcessed(item);
+              }else ready.push(item);
+            }
+            if(ready.length)await processBatch(ready,progress);
+          }, repository)
         );
       } catch (err) {
         console.error(

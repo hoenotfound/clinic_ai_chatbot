@@ -249,11 +249,13 @@ async function sendTrackedText(
   text,
   origin = "ai_reply",
   { canSend = null, processingJobId = null, latePreSendCheck = null,
-    interactiveButtons = null, recoveryContinuationButtons = null, reviewReplyToInboundMessageId = null } = {}
+    interactiveButtons = null, recoveryContinuationButtons = null, reviewReplyToInboundMessageId = null,
+    deferPendingCheck = null } = {}
 ) {
   const guarded = typeof canSend === "function";
 
   if (guarded && canSend() !== true) {
+    if(deferPendingCheck)deferPendingCheck();
     return {
       finalMessage: null,
       sendResult: { success: false, wamid: null, cancelled: true, error: null },
@@ -313,6 +315,12 @@ async function sendTrackedText(
     }
   }
 
+  // The eligibility read above can yield to a staff echo. Check again before
+  // reserving any outbound row; never defer after reservation.
+  if(guarded && canSend()!==true){
+    if(deferPendingCheck)deferPendingCheck();
+    return {finalMessage:null,sendResult:{success:false,wamid:null,cancelled:true,error:null}};
+  }
   // For durable inbound work, reserve the assistant row and the outbound-attempt
   // marker in one database transaction before calling Meta. A restart after
   // this point is therefore reconciled as accepted/rejected/ambiguous instead
@@ -598,7 +606,7 @@ function canGenerateAutomatedReplyForIncoming(item) {
   return true;
 }
 
-async function processIncomingBatch(items) {
+async function processIncomingBatch(items,{onItemProcessed=()=>{}}={}) {
   const batch = dedupeIncomingBatch(items);
   if (!batch.length) return;
 
@@ -633,6 +641,7 @@ async function processIncomingBatch(items) {
       inheritedKeywordReason,
     });
 
+    onItemProcessed(batch[index]);
     if (result?.wasFirstMessage) firstMessageWasSuppressed = true;
     // Never make a benign final enquiry inherit an earlier complaint or
     // ordinary staff-review keyword. Only urgent safety stays sticky.
@@ -727,6 +736,10 @@ async function processIncomingMessage(
   let aiCancellationKey = null;
   let aiCancellationToken = 0;
   let canSendAutomatedReply = null;
+  const deferPendingCheck=()=>{
+    if(processingJobId && aiReplyCancellation.pendingEchoNeedsRetry(aiCancellationKey,aiCancellationToken,savedInbound.id))
+      throw aiReplyCancellation.deferredReplyError("AI_REPLY_PENDING_STAFF_ECHO");
+  };
 
   const { customerLabel, customerSingular } = getOperationalLabels(clinicConfig);
   let contact = preclaimed?.contact || null;
@@ -3277,12 +3290,13 @@ async function processIncomingMessage(
           inboundMessageId: savedInbound.id,
         });
         if (!reviewOwner || (canSendAutomatedReply && !canSendAutomatedReply())) {
+          if(reviewOwner)deferPendingCheck();
           return { wasFirstMessage, keywordReason };
         }
         responseAttempted = true;
         await sendTrackedText(
           reviewOwner, clinicalAcknowledgement, "ai_reply",
-          { canSend: canSendAutomatedReply, processingJobId,
+          { canSend: canSendAutomatedReply, processingJobId,deferPendingCheck,
             reviewReplyToInboundMessageId: savedInbound.id }
         );
       }
@@ -3855,7 +3869,7 @@ async function processIncomingMessage(
       contact,
       reply,
       "ai_reply",
-      { canSend: canSendAutomatedReply, processingJobId,
+      { canSend: canSendAutomatedReply, processingJobId,deferPendingCheck,
         reviewReplyToInboundMessageId: savedInbound.id }
     );
     if (sendOutcome.sendResult.cancelled) {
@@ -4657,8 +4671,7 @@ async function processIncomingMessage(
     // or ordinary manual-only contacts through this path.
     // The eligibility helper can throw this specific error only when called
     // before an outbound reservation. The pre-send echo deferral is earlier.
-    if(processingJobId && (err?.code==="AI_REPLY_ELIGIBILITY_UNAVAILABLE" ||
-      (!responseAttempted && err?.code==="AI_REPLY_PENDING_STAFF_ECHO")))throw err;
+    if(processingJobId && ["AI_REPLY_ELIGIBILITY_UNAVAILABLE","AI_REPLY_PENDING_STAFF_ECHO"].includes(err?.code))throw err;
 
     // A manual secondary message may fail at any Inbox-media/storage stage,
     // including voice, image, video or an unexpected persistence error.

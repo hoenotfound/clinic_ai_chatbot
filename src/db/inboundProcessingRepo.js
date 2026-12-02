@@ -478,6 +478,18 @@ async function cancelOutboundAttempt(processingJobId, database = pool) {
   }
 }
 
+// A newer outbound attempt may have been accepted while a deferred older
+// job waited in the live queue. Unknown/started attempts also fail closed;
+// a proven cancelled or rejected attempt is not evidence of a newer reply.
+async function hasNewerOutboundAttempt(contactId,inboundMessageId,database=pool){
+  const result=await database.query(
+    `SELECT EXISTS (
+       SELECT 1 FROM inbound_outbound_attempts a
+       WHERE a.contact_id=$1 AND a.inbound_message_id>$2
+       AND (a.outcome IN ('accepted','ambiguous','started') OR a.provider_message_id IS NOT NULL)
+     ) AS newer_attempt`,[contactId,inboundMessageId]);
+  return result.rows[0]?.newer_attempt===true;
+}
 async function getOutboundAttempt(processingJobId, database = pool) {
   const safeJobId = Number(processingJobId);
   if (!Number.isSafeInteger(safeJobId) || safeJobId < 1) return null;
@@ -793,7 +805,6 @@ async function claimRecoverable({
          attempts = j.attempts + 1,
          claimed_at = NOW(),
          lease_owner = $4,
-         last_error = NULL,
          updated_at = NOW()
      FROM eligible
      WHERE j.id = eligible.id
@@ -1192,7 +1203,7 @@ module.exports = {
   storeInboundClaim,
   reserveOutboundAttempt,
   cancelOutboundAttempt,
-  getOutboundAttempt,
+  getOutboundAttempt,hasNewerOutboundAttempt,
   finalizeOutboundAttempt,
   finalizeOutboundAttemptByAssistantMessageId,
   markOutboundAttemptAmbiguous,

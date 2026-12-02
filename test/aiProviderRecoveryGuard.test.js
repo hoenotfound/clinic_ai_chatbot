@@ -6,7 +6,7 @@ const path = require("node:path");
 const server = fs.readFileSync(path.join(__dirname, "../src/server.js"), "utf8");
 
 test("temporary AI provider outages alert staff quietly and keep AI mode", () => {
-  const start = server.indexOf("if (ai.isRecoverableAiReplyFailure(err))");
+  const start = server.indexOf('if (ai.isRecoverableAiReplyFailure(err) && failureCategory==="information")');
   const end = server.indexOf("} else {", start);
   assert.ok(start >= 0);
   assert.ok(end > start);
