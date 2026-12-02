@@ -19,7 +19,7 @@ const configRepo=require("../db/configRepo");
 const {isCurrentApprovedFollowUpVideo,selectApprovedTreatmentVideo}=require("./whatsappSecondaryFollowUpVideoApproval");
 const {localizedFollowUpText,resolveFollowUpTreatment,neutral20hFallbackText,neutralTreatmentFollowUpText,staffDiscussedFollowUpText}=require("./whatsappSecondaryFollowUpLanguage");
 const {classifyVerifiedTreatmentTurn,isStoppedDecision,
-  chooseSecondaryFollowUpTreatment,recoveryTopicDecision,DISTANCE_OBJECTION_SQL}=
+  chooseSecondaryFollowUpTreatment,recoveryTopicDecision}=
   require("./whatsappSecondaryFollowUpDecision");
 const {resolveAdFollowUpTreatment,neutralMixedAdFollowUp}=
   require("../utils/adFollowUpTreatment");
@@ -39,7 +39,6 @@ const {secondaryAutomationActivation,secondaryAutomationEligibleSql,
   reviewedContactFollowupGuardSql,originalAdsOnlyCutoff,secondaryAutomationAttentionAllowedSql }=require("./whatsappSecondaryAdsOnlyEligibility");
 const { pendingAcceptedAppointmentAllowedSql }=require("../utils/pendingAcceptedAppointmentFollowUp");
 const realtimeEvents=require("../utils/realtimeEvents");
-const {remoteConversationGoodbyeSql}=require("../utils/whatsappRemoteGoodbyeGuard");
 const { runFollowUpRead } = require("../utils/namedFollowUpRead");
 const {deriveSecondaryPotentialDueSql,createSecondaryDueScheduler,
   hasSecondaryClinicQuietHoursGuard}=
@@ -361,8 +360,6 @@ const CUSTOMER_FOLLOWUP_GUARD_SQL=String.raw`
  -- An automatic request to resend must never start the 2h/6h/20h sequence.
  AND (COALESCE(inbound.content,'') NOT LIKE '📎 [%sent a WhatsApp message that could not be displayed]'
       OR ${RECOVERY_NO_SELECTION_SQL})
- AND COALESCE(inbound.content,'') !~* '^(谢谢|謝謝|多谢|多謝|thanks|thank you|thank u|tq|terima kasih)[[:space:].!！。🙏😊]*$'
- AND COALESCE(inbound.content,'') !~* '${DISTANCE_OBJECTION_SQL}'
  AND COALESCE(inbound.content,'') !~* '(health[[:space:]]+professional[[:space:]]+program|business[[:space:]]+(collaboration|partnership)|医疗专业人员|醫療專業人員|商务合作|商業合作|邀请.{0,50}zoom|邀請.{0,50}zoom)'
  -- If the same authenticated inbound explicitly replaces an old treatment,
  -- its recorded new selection clears a lexical "not interested in 3D" match.
@@ -382,10 +379,7 @@ const CUSTOMER_FOLLOWUP_GUARD_SQL=String.raw`
    AND COALESCE(inbound.content,'') !~* '(petaling jaya|[[:<:]]pj[[:>:]]|kuala lumpur|[[:<:]]kl[[:>:]])'
  )
 `;
-// An AI closing a remote customer's enquiry is stronger evidence than an
-// earlier treatment mention. Do not start or continue sales reminders after
-// a verified closing reply. A fresh inbound after the goodbye is a new cycle.
-const CLOSED_REMOTE_CONVERSATION_SQL=remoteConversationGoodbyeSql();
+// Distance and conversational goodbyes do not revoke genuine service interest.
 // An explicit, sender-verified withdrawal or deferral blocks every reminder.
 const SECONDARY_DECISION_HOLD_SQL=`
  AND NOT EXISTS(
@@ -756,7 +750,6 @@ const CANDIDATES_SQL=`
    AND ${reviewedContactFollowupGuardSql("c","inbound")}
    AND ${pendingAcceptedAppointmentAllowedSql("c")}
    ${CUSTOMER_FOLLOWUP_GUARD_SQL}
-   ${CLOSED_REMOTE_CONVERSATION_SQL}
    ${SECONDARY_DECISION_HOLD_SQL}
    AND NOT ${temporaryStaffConversationSql('c','inbound')}
    AND ${pendingCancellationFollowupAllowedSql('c')}
@@ -882,7 +875,6 @@ const RECHECK_SQL=`
    AND ${reviewedContactFollowupGuardSql("c","inbound")}
    AND ${pendingAcceptedAppointmentAllowedSql("c")}
    ${CUSTOMER_FOLLOWUP_GUARD_SQL}
-   ${CLOSED_REMOTE_CONVERSATION_SQL}
    ${SECONDARY_DECISION_HOLD_SQL}
    AND NOT ${temporaryStaffConversationSql('c','inbound')}
    AND ${pendingCancellationFollowupAllowedSql('c')}
