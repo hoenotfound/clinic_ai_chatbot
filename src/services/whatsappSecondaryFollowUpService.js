@@ -374,10 +374,7 @@ const CUSTOMER_FOLLOWUP_GUARD_SQL=String.raw`
        AND explicit_switch.status='selected'
    )
  )
- AND NOT (
-   COALESCE(inbound.content,'') ~* '(penang|槟城|檳城|johor|jb).{0,35}(branch|分行|分店)'
-   AND COALESCE(inbound.content,'') !~* '(petaling jaya|[[:<:]]pj[[:>:]]|kuala lumpur|[[:<:]]kl[[:>:]])'
- )
+ -- Asking whether there is a branch nearer home is not a withdrawal.
 `;
 // Distance and conversational goodbyes do not revoke genuine service interest.
 // An explicit, sender-verified withdrawal or deferral blocks every reminder.
