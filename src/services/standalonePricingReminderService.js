@@ -222,6 +222,7 @@ async function safeContact(candidate){
   return contact;
 }
 async function dispatch(candidate,offer,options,row,allOffers){
+  const sendCaption=row.content??offer.sendCaption??offer.caption;
   const originalRecipient=candidate.whatsapp_number;
   let preflightCode="preflight";
   const blocked=code=>{preflightCode=code;return false;};
@@ -264,7 +265,7 @@ async function dispatch(candidate,offer,options,row,allOffers){
   if(candidate.whatsapp_sender_key===PRIMARY){
     // The original primary sender/policy path already verifies sender identity,
     // marketing purpose, the service window and the image receipt.
-    const result=await channelMessaging.sendImageByUrl(contact,offer.imageUrl,offer.caption,{
+    const result=await channelMessaging.sendImageByUrl(contact,offer.imageUrl,sendCaption,{
       purpose:"marketing",currentMessageId:row.id,preSendCheck
     });
     return result?.cancelled===true && preflightCode!=="preflight" ? {...result,code:preflightCode}:result;
@@ -274,7 +275,7 @@ async function dispatch(candidate,offer,options,row,allOffers){
   // Secondary MUST NOT call channelMessaging's legacy media path. It uses
   // its own sender-bound transport, billing reservations and verified WAMIDs.
   const result=await sendSecondaryStaffText({
-    contact,messageId:row.id,text:offer.caption,
+    contact,messageId:row.id,text:sendCaption,
     origin:"ai_media",anchorMessageId:candidate.inbound_id,preSendCheck,
     dispatchTransport:async transport=>{
       if(!await preSendCheck())
@@ -289,14 +290,14 @@ async function dispatch(candidate,offer,options,row,allOffers){
           return {success:false,unknown:true,ambiguous:true,retryable:false};
         if(!await preSendCheck())
           return {success:false,unknown:true,ambiguous:true,retryable:false};
-        return transport.sendMediaById("image",uploaded.mediaId,{caption:offer.caption});
+        return transport.sendMediaById("image",uploaded.mediaId,{caption:sendCaption});
       }
       // External image URLs are accepted only if still present in the
       // clinic's current approved promotion settings.
       if(!approval.isCurrentApprovedClinicImage({
         imageUrl:offer.imageUrl,kind:"promotion",config:clinicConfig
       }))return {success:false,unknown:true,ambiguous:true,retryable:false};
-      return transport.sendImageByUrl(offer.imageUrl,offer.caption);
+      return transport.sendImageByUrl(offer.imageUrl,sendCaption);
     }
   });
   return result?.cancelled===true && preflightCode!=="preflight" ? {...result,code:preflightCode}:result;
