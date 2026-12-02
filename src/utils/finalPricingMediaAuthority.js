@@ -8,6 +8,30 @@ const {serviceCandidates,findServicesInText}=require("./conversationPromptContex
 // Recheck the selected package identities, amounts and known terms against
 // current settings, without making a new customer intent decision. Text-only
 // and legacy service-price paths do not gain media permission.
+// Capture the commercial terms at approval time without changing the
+// customer-intent result. A settings edit with the same payable amount but
+// different original price, voucher, session unit or shared campaign is
+// still a changed offer.
+function approvedPackageTermsSnapshot(decision,promotions,now=Date.now()){
+  if(!decision?.prices?.length)return null;
+  const active=getActivePromotions(promotions,new Date(now));
+  const related=active.filter(p=>p.linkedService===decision.treatment);
+  const automatic=related.filter(p=>p.sendOnPriceQuery===true);
+  const campaigns=automatic.length?automatic:related;
+  if(campaigns.length!==1)return null;
+  const campaign=campaigns[0];
+  const packages=promotionPackages(campaign);
+  const terms=decision.prices.map(p=>{
+    const option=packages.find(q=>q.name===p.name);
+    if(!option)return null;
+    const money=configuredPackageMoney(option);
+    return {name:p.name,normal:money?.normal??null,voucher:money?.voucher??null,
+      afterVoucher:money?.afterVoucher??null,sessionsIncluded:option.pricing?.sessionsIncluded??null,
+      title:option.title||"",sharedOfferKey:campaign.sharedOfferKey||null};
+  });
+  return terms.every(Boolean)?JSON.stringify(terms):null;
+}
+
 function approvedPackagePricesCurrent(decision,promotions,now=Date.now()){
   if(!decision?.treatment || !Array.isArray(decision.prices) || !decision.prices.length)return false;
   if(["3D 小颜术","9D 逆龄抗衰","3D + 9D 组合"].includes(decision.treatment) &&
@@ -16,6 +40,7 @@ function approvedPackagePricesCurrent(decision,promotions,now=Date.now()){
     if(!shared || (decision.sharedOfferKey && shared.key!==decision.sharedOfferKey) ||
        decision.prices.length!==1 || decision.prices[0].price!==shared.price)return false;
   }
+  if(decision.packageTermsSnapshot && decision.packageTermsSnapshot!==approvedPackageTermsSnapshot(decision,promotions,now))return false;
   const current=verifiedPricesForService(decision.treatment,promotions,"",[],{
     allowTextOnlyOffers:true,approvedPackageNames:decision.prices.map(p=>p.name),now,
   });
@@ -95,7 +120,7 @@ function finalApprovedQuoteStatus(reply,decision,{promotions=[],services=[],serv
 function finalizePricingMediaAuthority({authorityRequired=false,approvedDecision=null,
   comboOfferDecision=null,comboMediaDecision=null,twoTreatmentQuote=null,
   repeatVisitPriceReply=null,reply="",promotions=[],naturalReplyAuthority=false,
-  textOnlyReason=null,verifiedUnquotedReply=null,services=[],serviceAliases=[],now=Date.now()}={}){
+  textOnlyReason=null,verifiedUnquotedReply=null,validatedOrdinaryQuote=null,services=[],serviceAliases=[],now=Date.now()}={}){
   const decision=comboMediaDecision||approvedDecision;
   const base={decision:null,authorityRequired:authorityRequired||Boolean(comboOfferDecision),
     quoteStatus:"not_applicable",solicitedPricing:false,verifiedSubsequentTrialService:null};
@@ -113,14 +138,17 @@ function finalizePricingMediaAuthority({authorityRequired=false,approvedDecision
     return finish({reason:"no_approved_pricing_decision"});
   if(decision.clinicalHistory===true || decision.source==="customer_concern_both" || decision.source==="confirmed_prior_quote")
     return finish({reason:decision.clinicalHistory===true?"clinical_history_price_text_only":decision.source==="customer_concern_both"?"ambiguous_both_concerns_text_only":"price_confirmation_no_new_graphic"});
-  if(!approvedPackagePricesCurrent(decision,promotions,now))
+  const reused=!comboMediaDecision && validatedOrdinaryQuote?.decision===decision &&
+    validatedOrdinaryQuote.promotions===promotions && validatedOrdinaryQuote.reply===reply &&
+    now>=validatedOrdinaryQuote.at && now-validatedOrdinaryQuote.at<=1000;
+  if(!(reused?validatedOrdinaryQuote.current:approvedPackagePricesCurrent(decision,promotions,now)))
     return finish({reason:"approved_package_price_changed",quoteStatus:"stale"});
   // The combo resolver already checked its exact final text and active shared
   // offer, including suggestion blocks which may also quote individual care.
-  const quoteStatus=comboMediaDecision?"quoted":finalApprovedQuoteStatus(reply,decision,{promotions,services,serviceAliases,now});
+  const quoteStatus=comboMediaDecision?"quoted":reused?validatedOrdinaryQuote.status:finalApprovedQuoteStatus(reply,decision,{promotions,services,serviceAliases,now});
   if(quoteStatus!=="quoted" && !(naturalReplyAuthority && quoteStatus==="safe_unquoted" && verifiedUnquotedReply===reply))
     return finish({reason:"approved_text_quote_changed",quoteStatus});
   return finish({reason:null,decision,quoteStatus,
     solicitedPricing:!comboOfferDecision||comboOfferDecision.mode==="direct"});
 }
-module.exports={approvedPackagePricesCurrent,finalApprovedQuoteStatus,finalizePricingMediaAuthority};
+module.exports={approvedPackageTermsSnapshot,approvedPackagePricesCurrent,finalApprovedQuoteStatus,finalizePricingMediaAuthority};
