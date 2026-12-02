@@ -5,6 +5,8 @@ const {deliveryOnlySql,deliveryOnlyAttentionSql}=require("../utils/whatsappSecon
 const { pool } = require("./db");
 const { CONVERSATION_LOCK_NAMESPACE } = require("./conversationLock");
 const { followUpAttentionAllowedSql } = require("../utils/aiReviewPolicy");
+const {pendingAcceptedAppointmentAllowedSql}=require("../utils/pendingAcceptedAppointmentFollowUp");
+const {pendingCancellationFollowupAllowedSql}=require("../utils/appointmentCancellationSafety");
 const { temporaryStaffConversationSql } = require("../utils/temporaryStaffConversation");
 const { acceptedNormalOutboundSql } = require("../utils/normalOutboundProofSql");
 
@@ -12,7 +14,7 @@ const { acceptedNormalOutboundSql } = require("../utils/normalOutboundProofSql")
 // enquiry. No separate treatment-specific marketing consent record is
 // required in this customer-service-window path. Never bypass opt-outs,
 // sender ownership, service-window expiry, or pre-send delivery checks.
-const ELIGIBLE_SQL = `
+function buildEligibleSql(){return `
 WITH latest_inbound AS (
   SELECT DISTINCT ON (m.contact_id)
     m.id, m.contact_id, m.created_at,
@@ -152,6 +154,8 @@ LEFT JOIN LATERAL (
 WHERE c.channel='whatsapp' AND c.whatsapp_number IS NOT NULL
   AND c.mode='ai' AND c.takeover_by IS NULL
   AND (${followUpAttentionAllowedSql("c")} OR ${deliveryOnlyAttentionSql("c")})
+   AND ${pendingAcceptedAppointmentAllowedSql("c")}
+   AND ${pendingCancellationFollowupAllowedSql("c")}
   AND c.whatsapp_opt_out_at IS NULL AND c.whatsapp_marketing_opt_out_at IS NULL
   AND COALESCE(lead.marketing_consent,'unknown') <> 'opted_out'
   AND inbound.created_at >= $2::timestamptz
@@ -173,8 +177,7 @@ WHERE c.channel='whatsapp' AND c.whatsapp_number IS NOT NULL
       SELECT 1 FROM whatsapp_sender_coexistence_history_messages history
       WHERE history.sender_id=sa.id AND history.message_id=inbound.id)))
   AND NOT ${temporaryStaffConversationSql("c","inbound")}
-  AND COALESCE(inbound.content,'') !~*
-     '^(谢谢|謝謝|多谢|多謝|thanks|thank you|tq|terima kasih)[[:space:].!！。🙏😊]*$'
+  -- A polite thank-you does not revoke the verified service enquiry.
   AND COALESCE(inbound.content,'') !~*
      '(不要了|不需要|没兴趣|沒興趣|not interested|stop promotions|unsubscribe|tak berminat|不要优惠|停止优惠|停止推送|停止跟进|停止跟進)'
   AND NOT EXISTS (
@@ -240,11 +243,12 @@ WHERE c.channel='whatsapp' AND c.whatsapp_number IS NOT NULL
     SELECT 1 FROM pricing_reminder_preflight_retries exhausted
     WHERE exhausted.anchor_id=inbound.id AND exhausted.attempts>=3)
 ORDER BY inbound.source_at ASC,c.id ASC LIMIT 500
-`;
+`;}
+const ELIGIBLE_SQL=buildEligibleSql();
 
 async function listCandidates({senderKeys,activatedAt},database=pool){
   if(!senderKeys.length || !Number.isFinite(Date.parse(activatedAt)))return[];
-  const result=await database.query(ELIGIBLE_SQL,[senderKeys,activatedAt]);
+  const result=await database.query(buildEligibleSql(),[senderKeys,activatedAt]);
   return result.rows||[];
 }
 
@@ -302,6 +306,8 @@ async function stillEligible(candidate,messageId,{senderKeys,activatedAt},offer,
                 ORDER BY u.created_at DESC,u.id DESC LIMIT 15) recent
         )=$11::jsonb
         AND (${followUpAttentionAllowedSql("c")} OR ${deliveryOnlyAttentionSql("c")})
+   AND ${pendingAcceptedAppointmentAllowedSql("c")}
+   AND ${pendingCancellationFollowupAllowedSql("c")}
         AND sa.id=$5 AND sa.sender_key=ANY($6::text[]) AND sa.state='active'
         AND NOT EXISTS (
           SELECT 1 FROM whatsapp_sender_followup_treatment_state withdrawal
@@ -382,8 +388,8 @@ async function claim(candidate,offer,database=pool){
           AND (SELECT recent.id FROM messages recent
                WHERE recent.contact_id=c.id AND recent.role='user'
                ORDER BY recent.created_at DESC,recent.id DESC LIMIT 1)=inbound.id)
-    ON CONFLICT DO NOTHING RETURNING id,contact_id,delivery_status,pricing_reminder_package_key
-  `,[candidate.contact_id,candidate.inbound_id,offer.caption,offer.imageUrl,
+    ON CONFLICT DO NOTHING RETURNING id,contact_id,delivery_status,pricing_reminder_package_key,content
+  `,[candidate.contact_id,candidate.inbound_id,offer.sendCaption??offer.caption,offer.imageUrl,
       offer.packageName,offer.serviceName,candidate.whatsapp_sender_id]);
   return result.rows?.[0]||null;
 }
@@ -434,8 +440,8 @@ async function claimAdditional(candidate,offer,database=pool){
       AND NOT EXISTS(
         SELECT 1 FROM messages same WHERE same.pricing_reminder_anchor_id=$2
         AND same.pricing_reminder_package_key=$5)
-    ON CONFLICT DO NOTHING RETURNING id,contact_id,delivery_status,pricing_reminder_package_key
-  `,[candidate.contact_id,candidate.inbound_id,offer.caption,offer.imageUrl,
+    ON CONFLICT DO NOTHING RETURNING id,contact_id,delivery_status,pricing_reminder_package_key,content
+  `,[candidate.contact_id,candidate.inbound_id,offer.sendCaption??offer.caption,offer.imageUrl,
      offer.packageName,offer.serviceName,candidate.whatsapp_sender_id]);
   return result.rows?.[0]||null;
 }
@@ -445,38 +451,49 @@ async function claimAdditional(candidate,offer,database=pool){
 // No Meta reservation, accepted provider ID or unresolved delivery may be
 // present when a preflight rejection becomes safely retryable.
 async function deferUnsent(candidate,row,code,database=pool){
+  // The row lock, retry counter and visible terminal state are one statement.
+  // A concurrent retry cannot increment the counter for an already queued row.
   const result=await database.query(
-    `UPDATE messages m SET delivery_status='queued',
-       delivery_error='Pricing image not sent: pre-provider block ('||$3||').'
-     WHERE m.id=$1 AND m.contact_id=$2
-       AND m.pricing_reminder_anchor_id=$4
-       AND m.whatsapp_message_id IS NULL AND m.whatsapp_accepted_at IS NULL
-       AND m.delivery_status IN ('unknown','queued')
-       AND NOT EXISTS(
-         SELECT 1 FROM whatsapp_sender_billing_attempts attempt
-         WHERE attempt.message_id=m.id AND attempt.state<>'rejected')
-     RETURNING m.id,m.contact_id,m.delivery_status,m.pricing_reminder_package_key`,
+    `WITH eligible AS (
+       SELECT m.id,m.contact_id,m.pricing_reminder_anchor_id,m.pricing_reminder_package_key
+       FROM messages m
+       WHERE m.id=$1 AND m.contact_id=$2
+         AND m.pricing_reminder_anchor_id=$4
+         AND m.whatsapp_message_id IS NULL AND m.whatsapp_accepted_at IS NULL
+         AND m.delivery_status='unknown'
+         AND NOT EXISTS(SELECT 1 FROM whatsapp_sender_billing_attempts a
+           WHERE a.message_id=m.id AND a.state<>'rejected')
+         AND NOT EXISTS(SELECT 1 FROM outbound_message_evidence e
+           WHERE e.message_id=m.id AND (e.accepted OR e.provider_message_id IS NOT NULL))
+       FOR UPDATE OF m
+     ), retry AS (
+       INSERT INTO pricing_reminder_preflight_retries
+         (anchor_id,contact_id,package_key,attempts,retry_after,last_error)
+       SELECT pricing_reminder_anchor_id,contact_id,pricing_reminder_package_key,
+              1,NOW()+INTERVAL '30 seconds','standalone:'||$3 FROM eligible
+       ON CONFLICT (anchor_id,package_key) DO UPDATE
+         SET attempts=LEAST(pricing_reminder_preflight_retries.attempts+1,3),
+             retry_after=NOW()+CASE pricing_reminder_preflight_retries.attempts
+               WHEN 1 THEN INTERVAL '1 minute' ELSE INTERVAL '2 minutes' END,
+             last_error=EXCLUDED.last_error,updated_at=NOW()
+       RETURNING anchor_id,package_key,attempts,retry_after
+     )
+     UPDATE messages m SET
+       delivery_status=CASE WHEN retry.attempts>=3 THEN 'cancelled' ELSE 'queued' END,
+       delivery_error=CASE WHEN retry.attempts>=3
+         THEN 'Pricing image not sent: pre-provider retries exhausted ('||$3||'). Staff review required.'
+         ELSE 'Pricing image not sent: pre-provider block ('||$3||').' END
+     FROM eligible, retry
+     WHERE m.id=eligible.id AND retry.anchor_id=eligible.pricing_reminder_anchor_id
+       AND retry.package_key=eligible.pricing_reminder_package_key
+     RETURNING m.id,m.contact_id,m.delivery_status,m.pricing_reminder_package_key,
+               retry.attempts,retry.retry_after`,
     [row.id,candidate.contact_id,String(code||"preflight").slice(0,80),candidate.inbound_id]
   );
-  if(result.rows?.length!==1)return null;
-  const retryRows=await database.query(
-    `INSERT INTO pricing_reminder_preflight_retries
-       (anchor_id,contact_id,package_key,attempts,retry_after,last_error)
-     VALUES($1,$2,$3,1,NOW()+INTERVAL '30 seconds',$4)
-     ON CONFLICT (anchor_id,package_key) DO UPDATE
-       SET attempts=LEAST(pricing_reminder_preflight_retries.attempts+1,3),
-           retry_after=NOW()+
-             CASE pricing_reminder_preflight_retries.attempts
-               WHEN 1 THEN INTERVAL '1 minute'
-               ELSE INTERVAL '2 minutes' END,
-           last_error=EXCLUDED.last_error,updated_at=NOW()
-     RETURNING attempts,retry_after`,
-    [candidate.inbound_id,candidate.contact_id,
-     result.rows[0].pricing_reminder_package_key,
-     "standalone:"+String(code||"blocked").slice(0,160)]
-  );
-  const retry=retryRows.rows?.[0]||null;
-  return {row:result.rows[0],retry};
+  const updated=result.rows?.[0];
+  if(!updated)return null;
+  const {attempts,retry_after,...message}=updated;
+  return {row:message,retry:{attempts,retry_after}};
 }
 
 // Reusing an unsent row is permitted only after its recorded backoff, with
@@ -484,11 +501,14 @@ async function deferUnsent(candidate,row,code,database=pool){
 // eligible for this path.
 async function resumeDeferred(candidate,offer,database=pool){
   const result=await database.query(
-    `UPDATE messages m SET delivery_status='unknown',
+    `UPDATE messages m SET content=$5,delivery_status='unknown',
        delivery_error='Pricing reminder resumed after verified pre-provider block.'
      WHERE m.contact_id=$1 AND m.pricing_reminder_anchor_id=$2
        AND m.pricing_reminder_package_key=$3 AND m.delivery_status='queued'
        AND m.whatsapp_message_id IS NULL AND m.whatsapp_accepted_at IS NULL
+       AND m.media_url=$6 AND m.automated_follow_up_target_service=$7
+       AND NOT EXISTS(SELECT 1 FROM outbound_message_evidence e
+         WHERE e.message_id=m.id AND (e.accepted OR e.provider_message_id IS NOT NULL))
        AND EXISTS(SELECT 1 FROM pricing_reminder_preflight_retries retry
          WHERE retry.anchor_id=m.pricing_reminder_anchor_id
            AND retry.package_key=m.pricing_reminder_package_key
@@ -498,9 +518,9 @@ async function resumeDeferred(candidate,offer,database=pool){
        AND EXISTS(SELECT 1 FROM contacts c
           WHERE c.id=m.contact_id AND c.mode='ai'
             AND c.takeover_by IS NULL AND c.whatsapp_sender_id=$4)
-     RETURNING m.id,m.contact_id,m.delivery_status,m.pricing_reminder_package_key`,
+     RETURNING m.id,m.contact_id,m.delivery_status,m.pricing_reminder_package_key,m.content`,
     [candidate.contact_id,candidate.inbound_id,offer.packageName,
-     candidate.whatsapp_sender_id]
+     candidate.whatsapp_sender_id,offer.sendCaption??offer.caption,offer.imageUrl,offer.serviceName]
   );
   return result.rows?.[0]||null;
 }
@@ -587,4 +607,4 @@ async function recordDecision(candidate,reason,database=pool){
   );
   return result.rows?.length===1;
 }
-module.exports={ELIGIBLE_SQL,listCandidates,stillEligible,claim,claimAdditional,deferUnsent,resumeDeferred,recordDecision,listRecentStaffImages,listUnresolvedSecondaryBillingHolds};
+module.exports={ELIGIBLE_SQL,buildEligibleSql,listCandidates,stillEligible,claim,claimAdditional,deferUnsent,resumeDeferred,recordDecision,listRecentStaffImages,listUnresolvedSecondaryBillingHolds};

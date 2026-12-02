@@ -11,7 +11,7 @@ const {pendingCancellationFollowupAllowedSql}=require("../utils/appointmentCance
 const contactsRepo=require("../db/contactsRepo");
 const messagesRepo=require("../db/messagesRepo");
 const configRepo=require("../db/configRepo");
-const {latestMarketingIntentMatches,DISTANCE_OBJECTION_SQL}=require("./whatsappSecondaryFollowUpDecision");
+const {latestMarketingIntentMatches}=require("./whatsappSecondaryFollowUpDecision");
 const policy=require("./whatsappSecondaryPolicyService");
 const tools=require("./whatsappTemplateService");
 const generalSql=require("./neutroSecondaryGeneralMarketingSql");
@@ -24,7 +24,6 @@ const { pendingAcceptedAppointmentAllowedSql }=require("../utils/pendingAccepted
 const {secondaryAdsOnlyFullAiMode}=require("./whatsappSenderActivationGate");
 const {detectConversationLanguage}=require("../utils/chatLanguage");
 const realtimeEvents=require("../utils/realtimeEvents");
-const {remoteConversationGoodbyeSql}=require("../utils/whatsappRemoteGoodbyeGuard");
 const {reviewedUnknownGateCandidateSql}=require("../utils/whatsappSecondaryReviewedUnknownSend");
 const {deriveSecondaryPotentialDueSql,createSecondaryDueScheduler,
  hasSecondaryClinicQuietHoursGuard}=
@@ -78,16 +77,9 @@ const FIRST_REPLY_SQL=marketingReplyAnchorSql();
 
 // Guard current message intent at discovery AND at the last provider recheck.
 // The same SQL is inherited by the separately disabled Day4/Day6 path.
-const CLOSED_REMOTE_CONVERSATION_SQL=remoteConversationGoodbyeSql();
 const MARKETING_CUSTOMER_INTENT_SQL=String.raw`
- AND COALESCE(inbound.last_customer_text,'') !~* '^(谢谢|謝謝|多谢|多謝|thanks|thank you|thank u|tq|terima kasih)[[:space:].!！。🙏😊]*$'
- AND COALESCE(inbound.last_customer_text,'') !~* '${DISTANCE_OBJECTION_SQL}'
  AND COALESCE(inbound.last_customer_text,'') !~* '(health[[:space:]]+professional[[:space:]]+program|business[[:space:]]+(collaboration|partnership)|医疗专业人员|醫療專業人員|商务合作|商業合作|邀请.{0,50}zoom|邀請.{0,50}zoom)'
- AND NOT (
-  COALESCE(inbound.last_customer_text,'') ~* '(penang|槟城|檳城|johor|jb).{0,35}(branch|分行|分店)'
-  AND COALESCE(inbound.last_customer_text,'') !~* '(petaling jaya|[[:<:]]pj[[:>:]]|kuala lumpur|[[:<:]]kl[[:>:]])'
- )
- ${CLOSED_REMOTE_CONVERSATION_SQL}
+ -- Asking whether there is a branch nearer home is not a withdrawal.
 `;
 // Legacy ads-only proof includes historical and cross-number safety checks.
 // Calculate that unchanged predicate once per recent contact instead of

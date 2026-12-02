@@ -184,6 +184,70 @@ test("standalone pricing uses migrated sender receipts, safe retry and captionle
   await db.query("UPDATE contacts SET needs_attention=TRUE WHERE id=$1",[contact]);
   assert.equal((await repo.listUnresolvedSecondaryBillingHolds(db)).length,0,
     "existing higher-priority staff attention is never overwritten");
+  // A proven pre-provider cancellation never attaches a contact-wide hold.
+  await db.query("UPDATE contacts SET needs_attention=FALSE WHERE id=$1",[contact]);
+  for(let attempt=1;attempt<=3;attempt++){
+    const deferred=await repo.deferUnsent(c,second,"pricing_live_eligibility_changed",db);
+    assert.equal(Number(deferred.retry.attempts),attempt);
+    assert.equal(deferred.row.delivery_status,attempt===3?"cancelled":"queued");
+    assert.equal(await repo.deferUnsent(c,second,"duplicate_worker",db),null,
+      "an already queued or cancelled row cannot increment the retry count");
+    if(attempt<3){
+      await db.query("UPDATE pricing_reminder_preflight_retries SET retry_after=NOW()-INTERVAL '1 second' WHERE anchor_id=$1 AND package_key='Package B'",[inbound]);
+      const resumed=await repo.resumeDeferred(c,{...b,sendCaption:"Package B RM288. Visit PJ when convenient."},db);
+      assert.equal(resumed.id,second.id);
+      assert.equal(resumed.content,"Package B RM288. Visit PJ when convenient.");
+    }
+  }
+  assert.equal(await repo.resumeDeferred(c,b,db),null,"terminal exhausted claims cannot be replayed");
+  const terminal=(await db.query("SELECT delivery_status,delivery_error,whatsapp_message_id FROM messages WHERE id=$1",[second.id])).rows[0];
+  assert.equal(terminal.delivery_status,"cancelled");
+  assert.match(terminal.delivery_error,/retries exhausted/);
+  assert.equal(terminal.whatsapp_message_id,null);
+  assert.equal((await db.query("SELECT needs_attention FROM contacts WHERE id=$1",[contact])).rows[0].needs_attention,false);
+  assert.equal(await repo.deferUnsent(c,first,"bad_retry",db),null,
+    "an accepted provider message can never become queued again");
+  // Reproduce the false distance decline that can be observed only after
+  // stored clinic configuration loads. Keep the exact provider source and
+  // prove the repair does not grant consent or erase an actual refusal.
+  const clinicConfig=require("../src/config/clinicConfig");
+  const savedConfig={businessType:clinicConfig.businessType,businessName:clinicConfig.businessName,
+    aiPricingIntentMode:clinicConfig.aiPricingIntentMode};
+  const repair=require("node:fs").readFileSync(require("node:path").join(__dirname,
+    "../src/db/migrations/143_neutro_location_and_pricing_status_repair.sql"),"utf8");
+  async function customerDecision(text,state){
+    const source=(await db.query("INSERT INTO messages(contact_id,role,content,source_created_at,whatsapp_message_id) VALUES($1,'user',$2,NOW(),$3) RETURNING id",
+      [contact,text,"wamid.synthetic.location."+Math.random()])).rows[0].id;
+    await db.query("INSERT INTO whatsapp_sender_message_context(message_id,conversation_id) VALUES($1,$2)",[source,conversation]);
+    await db.query("INSERT INTO lead_activities(lead_id,activity_type,description,actor,metadata) VALUES($1,'updated','Test intent','Automation',jsonb_build_object('outcome','customer_sales_followup_state','inboundMessageId',$2::integer,'state',$3::text))",[lead,source,state]);
+    return source;
+  }
+  try{
+    Object.assign(clinicConfig,{businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"});
+    const guard=require("../src/utils/pendingAcceptedAppointmentFollowUp");
+    const allowed=async()=> (await db.query("SELECT ("+guard.pendingAcceptedAppointmentAllowedSql("c")+") AS allowed FROM contacts c WHERE c.id=$1",[contact])).rows[0].allowed;
+    assert.equal(await allowed(),true);
+    const wrong=await customerDecision("我stay ipoh","declined");
+    assert.equal(await allowed(),false,"reproduce erroneous final pricing hold");
+    assert.match(repo.buildEligibleSql(),/customer_sales_followup_state/,"discovery now also uses live config");
+    await db.query(repair);
+    assert.equal(await allowed(),true,"distance-only repair restores eligibility");
+    const archived=(await db.query("SELECT metadata FROM lead_activities WHERE metadata->>'inboundMessageId'=$1",[String(wrong)])).rows[0].metadata;
+    assert.equal(archived.outcome,"customer_sales_followup_location_corrected");
+    assert.equal(archived.previousState,"declined");
+    const refusal=await customerDecision("我不要了","declined");
+    const wrongAgain=await customerDecision("我在penang的","deferred");
+    await db.query("INSERT INTO whatsapp_sender_followup_treatment_state(sender_id,contact_id,source_message_id,status) VALUES($1,$2,$3,'deferred')",[sender,contact,wrongAgain]);
+    await db.query(repair);
+    assert.equal(await allowed(),false,"an earlier genuine refusal survives location repair");
+    assert.equal((await db.query("SELECT metadata->>'outcome' AS outcome FROM lead_activities WHERE metadata->>'inboundMessageId'=$1",[String(refusal)])).rows[0].outcome,"customer_sales_followup_state");
+    assert.equal((await db.query("SELECT count(*)::int AS count FROM whatsapp_sender_followup_treatment_state WHERE contact_id=$1",[contact])).rows[0].count,0);
+    assert.equal((await db.query("SELECT marketing_consent FROM leads WHERE id=$1",[lead])).rows[0].marketing_consent,"opted_in");
+    await db.query(repair); // repair is idempotent
+    assert.equal(await allowed(),false);
+  }finally{Object.assign(clinicConfig,savedConfig);}
+
+
  }finally{
   await db.query("SET search_path TO public").catch(()=>{});
   await db.query("DROP SCHEMA IF EXISTS "+schema+" CASCADE").catch(()=>{});

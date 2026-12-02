@@ -6,25 +6,17 @@ const service=require("../src/services/whatsappSecondaryFollowUpService");
 const marketing=require("../src/services/whatsappSecondaryMarketingFollowUpService");
 const general=require("../src/services/neutroSecondaryGeneralMarketingSql");
 
-test("a real remote AI goodbye stops all secondary follow-ups and cannot cross sender or contact",()=>{
+test("all secondary follow-up paths allow remote conversational closures",()=>{
  const scope=remoteConversationGoodbyeSql();
- const statements=[
-   service.CANDIDATES_SQL,service.RECHECK_SQL,
+ for(const sql of [service.CANDIDATES_SQL,service.RECHECK_SQL,
    marketing.CANDIDATES_SQL,marketing.RECHECK_SQL,
    marketing.EXTENDED_CANDIDATES_SQL,marketing.EXTENDED_RECHECK_SQL,
-   general.CANDIDATES_SQL,general.RECHECK_SQL,
- ];
- for(const sql of statements){
-  assert.ok(sql.includes(scope.trim()),
-   "both discovery and last pre-send must use the exact shared guard");
-  assert.match(sql,/closing_context\.conversation_id=sc\.id/);
-  assert.match(sql,/closing_reply\.contact_id=c\.id/);
-  assert.match(sql,/closing_reply\.delivery_status IN \('sent','delivered','read'\)/);
-  assert.match(sql,/new_enquiry\.whatsapp_message_id IS NOT NULL/);
-  assert.match(sql,/new_context\.conversation_id=sc\.id/);
-  assert.match(sql,/imported\.sender_id=sa\.id/);
-  assert.match(sql,/new_enquiry\.created_at,new_enquiry\.id/);
+   general.CANDIDATES_SQL,general.RECHECK_SQL]){
+  assert.ok(!sql.includes(scope.trim()));
+  assert.doesNotMatch(sql,/SELECT 1 FROM messages closing_reply/);
   assert.doesNotMatch(sql,/@@REMOTE_GOODBYE@@/);
+  assert.match(sql,/whatsapp_opt_out_at IS NULL/);
+  assert.match(sql,/whatsapp_marketing_opt_out_at IS NULL/);
  }
 });
 

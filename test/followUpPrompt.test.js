@@ -23,8 +23,8 @@ test("AI follow-up prompt keeps the decision contract while using compact busine
   assert.match(prompt, /Current relevant promotion:/);
   assert.match(prompt, /PROMOTION AUTHORITY:/);
   assert.match(prompt, /send \| skip \| stop_sequence \| human_review/);
-  assert.match(prompt, /Use "stop_sequence" when the conversation has ended/);
-  assert.match(prompt, /Never return "skip" for these conditions/);
+  assert.match(prompt, /Use "stop_sequence" when the customer explicitly declined/);
+  assert.match(prompt, /Never return "skip" for explicit stop conditions/);
   assert.match(prompt, /Keep it low pressure\./);
   assert.match(prompt, /Earlier follow-up/);
   assert.match(prompt, /Messages labeled STAFF were manually sent/i);
@@ -280,7 +280,7 @@ test("follow-up conversion prompt carries customer context and moves booking for
   assert.match(prompt, /advance to the missing date or time/);
   assert.match(prompt, /never promise a confirmed slot/);
   assert.match(prompt, /paid First Trial or full treatment/);
-  assert.match(prompt, /return stop_sequence instead of pushing for a booking/);
+  assert.match(prompt, /a customer living far from PJ, politely thanking us, or being unavailable now is not by itself a request to stop/);
   assert.match(prompt, /Ask for an actionable date or time, without pressure/);
 });
 
