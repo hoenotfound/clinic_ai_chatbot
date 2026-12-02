@@ -248,6 +248,7 @@ function resolveNeutroComboMediaPricingDecision({
       prices[0].name !== bundle.packages[0].name ||
       prices[0].price !== comboOfferDecision.price) return null;
   return {
+    ...(comboOfferDecision.sharedOfferKey ? {sharedOfferKey:comboOfferDecision.sharedOfferKey}:{}),
     source: "verified_neutro_combo_image",
     treatment: COMBO_SERVICE,
     type: "price",
