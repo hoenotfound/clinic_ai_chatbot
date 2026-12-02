@@ -476,6 +476,23 @@ async function deferUnsent(candidate,row,code,database=pool){
      "standalone:"+String(code||"blocked").slice(0,160)]
   );
   const retry=retryRows.rows?.[0]||null;
+  if(retry && Number(retry.attempts)>=3){
+    // Exhausted pre-provider retries are known not sent, not an ambiguous
+    // provider failure. Never relabel a concurrent accepted/attempted send.
+    const terminal=await database.query(
+      `UPDATE messages m SET delivery_status='cancelled',
+         delivery_error='Pricing image not sent: pre-provider retries exhausted ('||$3||'). Staff review required.'
+       WHERE m.id=$1 AND m.contact_id=$2
+         AND m.pricing_reminder_anchor_id=$4 AND m.delivery_status='queued'
+         AND m.whatsapp_message_id IS NULL AND m.whatsapp_accepted_at IS NULL
+         AND NOT EXISTS(SELECT 1 FROM whatsapp_sender_billing_attempts attempt
+           WHERE attempt.message_id=m.id AND attempt.state<>'rejected')
+       RETURNING m.id,m.contact_id,m.delivery_status,m.pricing_reminder_package_key`,
+      [row.id,candidate.contact_id,String(code||"preflight").slice(0,80),candidate.inbound_id]
+    );
+    if(terminal.rows?.length!==1)return null;
+    return {row:terminal.rows[0],retry};
+  }
   return {row:result.rows[0],retry};
 }
 
