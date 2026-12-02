@@ -249,7 +249,7 @@ test("guarded server path keeps this branch text-only and information reviews fa
   assert.match(server, /resolveNeutroPostpartumBudgetQuote\(/u);
   assert.match(server, /!\(shadowPriceException &&\s*safeServiceFromCustomer\(/u);
   assert.match(server, /if \(twoTreatmentQuote\) \{[\s\S]{0,450}two_treatments_text_only/u);
-  assert.match(server, /const promoBundle = \(twoTreatmentQuote && !comboMediaPricingDecision\)/u);
+  assert.match(server, /const promoBundle = finalPricingPlan.reason \? null/u);
 });
 
 test("latest pelvic Package B RM268 stays verified in mixed-treatment pricing", () => {
