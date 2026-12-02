@@ -106,7 +106,7 @@ function appointmentHistory({recentCustomerMessages,recentCustomerTexts,received
     const content=typeof item==="string"?item:String(item?.content||"");
     const at=typeof item==="string"?receivedAt:(item?.createdAt||item?.created_at||item?.pricingCreatedAtMs||null);
     const timestamp=at==null?NaN:new Date(at).getTime();
-    return {content,timestamp,local:Number.isFinite(timestamp)?localParts(timestamp):null};
+    return {content,timestamp,local:Number.isFinite(timestamp)?localParts(timestamp):null,verifiedSchedulingPrompt: item?.verifiedSchedulingPrompt===true};
   }).filter(item=>item.local&&item.timestamp<=latest&&item.timestamp<=current+120000&&
     current-item.timestamp<=maxAgeMs).sort((a,b)=>b.timestamp-a.timestamp).slice(0,APPOINTMENT_HISTORY_LIMIT);
 }
@@ -403,13 +403,21 @@ function evaluateAppointmentHours({hours,customerText="",recentCustomerTexts=[],
     if(referenced?.invalid||referenced?.ambiguous||(referenced?.date&&referenced.date!==selected)||
       (partial!==null&&partial!==+selected.slice(8)))break;
     if(referenced?.date===selected&&customerDateEvidence(item.content,item.local.date)){
-      matchingHistory.push(item);continue;
+      matchingHistory.push({...item,content:compactAppointmentClock(item.content)||item.content});continue;
     }
-    if(!referenced&&isBareTimePreference(item.content)&&new Date(now).getTime()-item.timestamp<=SHORT_CONTEXT_MS){
-      if(selectedIndex>=0&&i<selectedIndex){matchingHistory.push(item);continue;}
+    const compactHistory=compactAppointmentClock(item.content);
+    // Bare numeric history is only trusted with a delivered scheduling
+    // prompt, or an immediately preceding time-then-date exchange.
+    const adjacentTimeThenDate=selectedIndex<0&&i===0&&isBareCalendarPreference(customerText,anchor.date)&&
+      new Date(receivedAt).getTime()-item.timestamp<=5*60000&&
+      !activeHistory.slice(1).some(x=>parseCalendar(x.content,x.local.date));
+    const normalizedHistory=compactHistory && (item.verifiedSchedulingPrompt||referenced?.date||adjacentTimeThenDate)
+      ? compactHistory : item.content;
+    if(!referenced&&isBareTimePreference(normalizedHistory)&&new Date(now).getTime()-item.timestamp<=SHORT_CONTEXT_MS){
+      if(selectedIndex>=0&&i<selectedIndex){matchingHistory.push({...item,content:normalizedHistory});continue;}
       if(selectedIndex<0&&i===0&&isBareCalendarPreference(customerText,anchor.date)&&
         new Date(receivedAt).getTime()-item.timestamp<=5*60000&&
-        !activeHistory.slice(1).some(x=>parseCalendar(x.content,x.local.date)))matchingHistory.push(item);
+        !activeHistory.slice(1).some(x=>parseCalendar(x.content,x.local.date)))matchingHistory.push({...item,content:normalizedHistory});
     }
   }
   let timeText=compact||originalCustomerText;
@@ -699,6 +707,14 @@ function guardAppointmentReply({hours,reply,customerText="",recentCustomerTexts=
 // treatment-frequency, pricing or other conversational prose as calendar dates.
 // Booking Ready still requires independent customer-evidence validation.
 // The narrowly scoped confirmation-claim check remains a safety backstop.
+// Only a trusted preceding scheduling question can recover missing model
+// intent. Date evidence is independently validated by the existing guard.
+function isVerifiedSchedulingPrompt(text){
+  const value=String(text||"");
+  return asksSchedulingQuestion(value) &&
+    !/(?:收费|收費|价格|價格|价钱|價錢|费用|費用|\b(?:price|cost|budget|fee|harga)\b)/iu.test(value) &&
+    /(?:预约|預約|空档|空檔|过来|過來|方便|当天|當天|星期|哪天|哪一天|appointment|slot|book|visit|convenient|sesuai|temujanji)/iu.test(value);
+}
 function guardAiAppointmentReply(options={}){
   const original=String(options.reply||"");
   const {appointmentScheduling,requireValidPreference=false,language="zh"}=options;
@@ -711,10 +727,18 @@ function guardAiAppointmentReply(options={}){
     return {reply:safe,blocked:true,issue:{status:"unverified_confirmation"}};
   }
   const proposal=String(options.appointmentProposal||"").trim();
-  if(appointmentScheduling!==true&&!proposal&&!(requireValidPreference&&appointmentScheduling!==false))
+  const previousPrompt=options.previousVerifiedSchedulingPrompt;
+  const compact=compactAppointmentClock(options.customerText);
+  const contextualTime=Boolean(previousPrompt && isVerifiedSchedulingPrompt(previousPrompt) &&
+    (compact || (isBareTimePreference(options.customerText) && parseClockPreference(options.customerText).times.length)) &&
+    !proposal);
+  const recoveredIssue=contextualTime?evaluateAppointmentHours(options):null;
+  const recoveredScheduling=Boolean(recoveredIssue?.date &&
+    ["valid_preference","valid_day","closed","past","outside_hours"].includes(recoveredIssue.status));
+  if(!recoveredScheduling&&appointmentScheduling!==true&&!proposal&&!(requireValidPreference&&appointmentScheduling!==false))
     return {reply:original,blocked:requireValidPreference,issue:{status:"not_appointment"}};
   const {hours,now=new Date(),durationMinutes=0}=options;
-  const issue=appointmentScheduling===false?{status:"not_appointment"}:evaluateAppointmentHours(options);
+  const issue=recoveredScheduling?recoveredIssue:appointmentScheduling===false?{status:"not_appointment"}:evaluateAppointmentHours(options);
   const lang=String(language||"zh").toLowerCase().slice(0,2);
   const askTime=()=>lang==="en"?"What time on that day would suit you? I can check with the clinic 😊":
     lang==="ms"?"Pukul berapa pada hari itu yang sesuai? Kami boleh semak dengan pusat 😊":
@@ -765,8 +789,8 @@ function guardAiAppointmentReply(options={}){
   // about a valid day with no time. The CRM boundary validates again.
   // Avoid asking for an already supplied compact time. This acknowledgement
   // requests staff availability verification, never confirms a booking.
-  if(issue.status==="valid_preference" && compactAppointmentClock(options.customerText) &&
-      asksSchedulingQuestion(original) && !proposal){
+  if(issue.status==="valid_preference" && (compact || recoveredScheduling) &&
+      (asksSchedulingQuestion(original) || recoveredScheduling && appointmentScheduling!==true) && !proposal){
     const preference=verifiedAppointmentPreference(issue);
     const acknowledgement=lang==="en"?"I'll check "+preference+" with the clinic and let you know once confirmed 😊":
       lang==="ms"?"Kami akan semak "+preference+" dengan pusat dan maklumkan selepas disahkan 😊":
@@ -804,6 +828,6 @@ function currentClinicDate(value=new Date()){
     String(Math.floor(p.minute/60)).padStart(2,"0")+":"+
     String(p.minute%60).padStart(2,"0")+" ("+ZONE+")":"Malaysia time unavailable";
 }
-module.exports={ZONE,localParts,detectDate,intervals,timesInText,
+module.exports={isVerifiedSchedulingPrompt,ZONE,localParts,detectDate,intervals,timesInText,
   durationMinutesForPackage,evaluateAppointmentHours,issueReply,
   guardAppointmentReply,guardAiAppointmentReply,currentClinicDate,describeWeeklyHours,durationFromText,verifiedAppointmentPreference,canRecoverBookingReady,parseClockPreference,claimsConfirmedAppointment,appointmentCustomerContext};
