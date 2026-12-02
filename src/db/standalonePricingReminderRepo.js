@@ -173,8 +173,7 @@ WHERE c.channel='whatsapp' AND c.whatsapp_number IS NOT NULL
       SELECT 1 FROM whatsapp_sender_coexistence_history_messages history
       WHERE history.sender_id=sa.id AND history.message_id=inbound.id)))
   AND NOT ${temporaryStaffConversationSql("c","inbound")}
-  AND COALESCE(inbound.content,'') !~*
-     '^(谢谢|謝謝|多谢|多謝|thanks|thank you|tq|terima kasih)[[:space:].!！。🙏😊]*$'
+  -- A polite thank-you does not revoke the verified service enquiry.
   AND COALESCE(inbound.content,'') !~*
      '(不要了|不需要|没兴趣|沒興趣|not interested|stop promotions|unsubscribe|tak berminat|不要优惠|停止优惠|停止推送|停止跟进|停止跟進)'
   AND NOT EXISTS (
