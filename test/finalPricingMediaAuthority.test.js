@@ -34,7 +34,7 @@ test("missing, wrong, swapped and negated prices do not authorize mismatched med
    "Package A RM388",
  ])assert.equal(finalizePricingMediaAuthority({...common,reply:bad}).reason,"approved_text_quote_changed",bad);
  assert.equal(finalApprovedQuoteStatus("Package A RM388, Package B RM268",decision),"quoted");
- assert.equal(finalizePricingMediaAuthority({...common,reply:"目前有两个护理配套哦 😊"}).reason,null);
+ assert.equal(finalizePricingMediaAuthority({...common,reply:"目前有两个护理配套哦 😊",verifiedUnquotedReply:"目前有两个护理配套哦 😊"}).reason,null);
  assert.equal(finalizePricingMediaAuthority({...common,reply:"目前有两个护理配套哦 😊",naturalReplyAuthority:false}).reason,"approved_text_quote_changed");
  assert.equal(finalizePricingMediaAuthority({...common,approvedDecision:null}).reason,"no_approved_pricing_decision");
 });
@@ -70,4 +70,34 @@ test("a safe ordinary verified single offer keeps the model wording",()=>{
  priceRequested:true,preserveNaturalReply:true,aiFirstReplyAuthority:true,promotions:configured,services:[{name:treatment}]});
  assert.equal(result.reply,original);
  assert.equal(result.restored,false);
+});
+
+test("repeated package names in voucher explanations do not block valid graphics",()=>{
+ const discounted=[{...promotions[0],packages:[
+  {...packages[0],caption:"RM100 优惠券 原价 RM488 优惠后 RM388",pricing:{currency:"MYR",normal:488,offer:388}},
+  {...packages[1],caption:"RM100 优惠券 原价 RM368 优惠后 RM268",pricing:{currency:"MYR",normal:368,offer:268}}
+ ]}];
+ const approvedDecision={...decision,prices:decision.prices.map(p=>({...p,afterVoucher:true}))};
+ const quote="Package A：RM388\nPackage B：RM268\n\nPackage A, Package B 的上述价格为使用优惠券后的价格";
+ const input={...common,promotions:discounted,approvedDecision,reply:quote};
+ assert.equal(finalizePricingMediaAuthority(input).reason,null);
+ for(const wrong of ["Package A RM388\nPackage B RM268\nPackage A original price RM999",
+  "Package A RM388\nPackage B RM268\nPackage A voucher RM200",
+  "Package A RM268\nPackage B RM388"]){
+   assert.equal(finalizePricingMediaAuthority({...input,reply:wrong}).reason,"approved_text_quote_changed",wrong);
+ }
+ assert.equal(finalizePricingMediaAuthority({...input,reply:"Package A original price RM488; Package A voucher RM100; Package A RM388\nPackage B RM268"}).reason,null);
+});
+test("neutral wording cannot gain media permission after an unrelated rewrite",()=>{
+ assert.equal(finalizePricingMediaAuthority({...common,reply:"Of course, we have two care packages.",verifiedUnquotedReply:"Let me explain the prices."}).reason,"approved_text_quote_changed");
+ assert.equal(finalizePricingMediaAuthority({...common,reply:"Of course, we have two care packages.",verifiedUnquotedReply:"Of course, we have two care packages."}).reason,null);
+});
+test("single selected package and treatment identities cannot be swapped",()=>{
+ const one={...decision,prices:[decision.prices[0]]};
+ const services=[{name:"骨盆调理"},{name:"脉冲波调理"}];
+ const opts={promotions,services,serviceAliases:[]};
+ assert.equal(finalApprovedQuoteStatus("骨盆调理 Package A RM388",one,opts),"quoted");
+ assert.equal(finalApprovedQuoteStatus("脉冲波调理 Package A RM388",one,opts),"unverified");
+ assert.equal(finalApprovedQuoteStatus("骨盆调理 Package B RM388",one,opts),"unverified");
+ assert.equal(finalApprovedQuoteStatus("Package A RM388 per session",one,opts),"unverified");
 });
