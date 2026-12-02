@@ -132,11 +132,18 @@ async function flagTerminalFailure(
 ) {
   if (!job || Number(job.attempts) < MAX_PROCESSING_ATTEMPTS) return false;
   try {
-    await contacts.setAttention(
-      job.contact_id,
-      true,
-      "A customer message could not be processed after multiple automatic retries. Staff review is required."
-    );
+    const summary="A customer message could not be processed after multiple automatic retries. Staff review is required.";
+    // Do not manufacture a clinical review or overwrite a prior staff/safety
+    // banner when an eligibility check (not a provider send) is exhausted.
+    // Keep the original inbound anchored so future distinct replies can use
+    // existing information-review continuation rules.
+    const deferred=/^Automatic reply deferred before outbound reservation: AI_REPLY_(?:PENDING_STAFF_ECHO|ELIGIBILITY_UNAVAILABLE)$/u.test(String(job.last_error||""));
+    if(deferred && Number.isSafeInteger(Number(job.message_id)) && Number(job.message_id)>0 &&
+      typeof contacts.setAiReviewAttention==="function"){
+      const result=await contacts.setAiReviewAttention(job.contact_id,job.message_id,summary,"information",{unansweredOnly:true});
+      // If staff already owns or answered it, the guarded update can be a
+      // no-op. The existing Inbox state remains authoritative.
+    }else await contacts.setAttention(job.contact_id,true,summary);
   } catch (err) {
     // Do not mark the job terminal until the staff-attention write succeeds.
     // That leaves it discoverable so a later sweep can try the handoff again.

@@ -298,6 +298,7 @@ async function sendTrackedText(
         inboundMessageId: directReplyAnchor,
         allowReviewContinuation: reviewContinuationAnchor != null,
         allowAutomaticFreshReply: true,
+        throwOnUnavailable:Boolean(processingJobId),
       }) ||
       (origin === "ai_reply" &&
        await isSecondarySupervisedAiTextTestEligible(contact.id));
@@ -4654,8 +4655,10 @@ async function processIncomingMessage(
     // These explicitly pre-reservation failures remain durable retry work.
     // Do not retry ambiguous provider attempts, genuine staff cancellation,
     // or ordinary manual-only contacts through this path.
-    if(processingJobId && !responseAttempted &&
-      ["AI_REPLY_PENDING_STAFF_ECHO","AI_REPLY_ELIGIBILITY_UNAVAILABLE"].includes(err?.code))throw err;
+    // The eligibility helper can throw this specific error only when called
+    // before an outbound reservation. The pre-send echo deferral is earlier.
+    if(processingJobId && (err?.code==="AI_REPLY_ELIGIBILITY_UNAVAILABLE" ||
+      (!responseAttempted && err?.code==="AI_REPLY_PENDING_STAFF_ECHO")))throw err;
 
     // A manual secondary message may fail at any Inbox-media/storage stage,
     // including voice, image, video or an unexpected persistence error.
@@ -4668,14 +4671,14 @@ async function processIncomingMessage(
       try {
         // Save an internal review, not a customer-facing error message.
         // A later customer message may still be handled by the AI normally.
-        if (ai.isRecoverableAiReplyFailure(err)) {
-          await contactsRepo.setTemporaryAiAttention(contact.id);
+        // A technical failure is not a clinical finding. Preserve real
+        // safety evidence from the current text, including transcribed audio.
+        const failureCategory = hasClinicalMediaRisk(failureReviewText) ||
+          isActiveSafetyConcern(failureReviewText) || isUrgentSafetyMessage(failureReviewText) ||
+          keywordReason===URGENT_SAFETY_REASON ? "clinical" : "information";
+        if (ai.isRecoverableAiReplyFailure(err) && failureCategory==="information") {
+          await contactsRepo.setTemporaryAiAttention(contact.id,{unansweredInboundId:savedInbound.id});
         } else {
-          // A technical failure is not a clinical finding. Preserve real
-          // safety evidence from the current text, including transcribed audio.
-          const failureCategory = hasClinicalMediaRisk(failureReviewText) ||
-            isActiveSafetyConcern(failureReviewText) || isUrgentSafetyMessage(failureReviewText) ||
-            keywordReason===URGENT_SAFETY_REASON ? "clinical" : "information";
           await contactsRepo.setAiReviewAttention(
             contact.id,
             savedInbound.id,

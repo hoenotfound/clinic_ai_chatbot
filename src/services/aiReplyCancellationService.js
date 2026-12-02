@@ -164,7 +164,7 @@ function pendingEchoNeedsRetry(key,token,inboundId){
     inboundMessageCanSend(inboundId) && hasPendingEcho(key));
 }
 function deferredReplyError(code){
-  const err=new Error("Automatic reply deferred until eligibility can be verified.");
+  const err=new Error("Automatic reply deferred before outbound reservation: "+code);
   err.code=code;
   return err;
 }
