@@ -690,8 +690,17 @@ test("server can mark a solicited image only from approved pricing authority",()
   const match=s.match(/kind:"promotion",[\s\S]{0,370}solicitedPricing:(Boolean\([\s\S]*?\)),\s*sequenceOffset:0/);
   assert.ok(match,"Missing approved promotion queue eligibility expression");
   const vm=require("node:vm");
-  const qualifies=(secondaryAiConversation,approvedPricingDecision)=>
-    vm.runInNewContext(match[1],{secondaryAiConversation,approvedPricingDecision});
+  const {finalizePricingMediaAuthority}=require("../src/utils/finalPricingMediaAuthority");
+  const promotions=[{linkedService:"骨盆调理",name:"Pelvic",sendOnPriceQuery:true,packages:[
+    {name:"Package B",caption:"Package B RM268",imageUrl:"https://example.test/b.jpg",pricing:{currency:"MYR",offer:268}}
+  ]}];
+  const qualifies=(secondaryAiConversation,approvedPricingDecision)=>{
+    const finalPricingPlan=finalizePricingMediaAuthority({
+      authorityRequired:true,approvedDecision:approvedPricingDecision?{treatment:"骨盆调理",...approvedPricingDecision}:null,
+      promotions,reply:"Package B RM268"
+    });
+    return vm.runInNewContext(match[1],{secondaryAiConversation,finalPricingPlan});
+  };
   const prices=[{name:"Package B",price:"RM268"}];
   for(const type of ["price","package_options"]){
     assert.equal(qualifies(true,{type,prices}),true,type);
@@ -823,6 +832,12 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
    vm.runInNewContext(finalPriceFragment,context);
    if(priceChanged)changePrice();
   }
+  // Execute the actual pre-send plan code before the post-reply queue fragment.
+  const planStart=source.indexOf("    // Freeze the same final text/media authority before submission.");
+  const planEnd=source.indexOf("    responseAttempted = true;",planStart);
+  assert.ok(planStart>0&&planEnd>planStart);
+  context.verifiedUnquotedPricingReply=context.reply;
+  context.finalPricingPlan=vm.runInNewContext("(()=>{\n"+source.slice(planStart,planEnd)+"\nreturn finalPricingPlan;\n})()",context);
   await vm.runInNewContext("(async()=>{\n"+fragment+"\n})()",context);
   return {writes,audits,queueCalls,reply:context.reply,textOnly:context.reviewContinuationTextOnly};
  }
