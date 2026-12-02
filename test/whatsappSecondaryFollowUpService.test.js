@@ -449,7 +449,7 @@ test("secondary reminders exclude closed and non-patient enquiries at both SQL g
   for(const sql of [worker.CANDIDATES_SQL,worker.RECHECK_SQL]){
     assert.match(sql,/health\[\[:space:\]\]\+professional/);
     assert.doesNotMatch(sql,/\^\(谢谢\|謝謝/);
-    assert.match(sql,/penang/);
+    assert.doesNotMatch(sql,/penang\|槟城\|檳城\|johor\|jb/);
     assert.match(sql,/same_slot\.status='accepted'/);
     assert.match(sql,/same_slot\.slot_hours=rule\.slot_hours/);
     assert.match(sql,/INTERVAL '12 hours'/);
