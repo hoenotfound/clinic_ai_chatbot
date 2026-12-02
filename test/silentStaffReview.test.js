@@ -168,3 +168,13 @@ test("actual batch handler restores first-turn and urgent safety context on the 
   await process([{incoming:{id:"two",text:"thanks"},processingJobId:3,replyBatchRecovery:{...recovery,replyTargetProcessed:true}}]);
   assert.equal(calls[0].options.suppressAutoReply,true);
 });
+
+test("actual processing failure handler does not complete a durable job when attention persistence fails",async()=>{
+ const vm=require("node:vm");
+ const start=server.indexOf("      } catch (attentionErr) {",server.indexOf("const failureCategory ="));
+ const end=server.indexOf("\n    }\n    return { wasFirstMessage, keywordReason };",start);
+ assert.ok(start>0&&end>start);
+ const code=server.slice(start,end).replace("      } catch (attentionErr) {","try { throw Error('attention unavailable'); } catch (attentionErr) {");
+ assert.throws(()=>vm.runInNewContext(code,{processingJobId:42,console:{error(){}}}),/attention unavailable/);
+ assert.doesNotThrow(()=>vm.runInNewContext(code,{processingJobId:null,console:{error(){}}}));
+});

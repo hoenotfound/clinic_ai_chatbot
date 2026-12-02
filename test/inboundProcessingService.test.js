@@ -535,6 +535,8 @@ test("accepted final burst reply still covers earlier messages when completion b
     async claimRecoverable() {
       return [oldJob, finalJob];
     },
+    async hasAcceptedReplyBatchCoverage(cid,id) { return cid===oldJob.contact_id && id===oldJob.id; },
+    async getJobContext() { return {savedInbound:{content:"hello"}}; },
     async getOutboundAttempt(jobId) {
       if (jobId !== finalJob.id) return null;
       return {
@@ -636,6 +638,11 @@ test("rejected final burst reply still covers earlier messages when attention pe
   await runInboundProcessingRecovery({
     repository,
     contacts: {
+      async setAiReviewAttention(cid,mid,reason,category) {
+        assert.equal(cid,oldJob.contact_id); assert.equal(mid,oldJob.message_id);
+        assert.equal(category,"information"); assert.match(reason,/earlier customer message/);
+        return {mode:"ai"};
+      },
       async setDeliveryAttention(contactId, reason) {
         assert.equal(contactId, finalJob.contact_id);
         assert.match(reason, /Meta rejected the send/);
@@ -722,6 +729,11 @@ test("ambiguous final burst reply still covers earlier messages when terminal bo
   await runInboundProcessingRecovery({
     repository,
     contacts: {
+      async setAiReviewAttention(cid,mid,reason,category) {
+        assert.equal(cid,oldJob.contact_id); assert.equal(mid,oldJob.message_id);
+        assert.equal(category,"information"); assert.match(reason,/earlier customer message/);
+        return {mode:"ai"};
+      },
       async setAttention(contactId, enabled, reason) {
         attention.push([contactId, enabled, reason]);
       },
@@ -999,8 +1011,13 @@ test("partial batch persistence atomically carries first-message and urgent cont
 test("accepted later answer suppresses recovery review only with positive coverage evidence",async()=>{
  const {isCoveredRecoveryQuestion}=require("../src/services/inboundProcessingService");
  const question="3D 多少钱";
- const evidence={question,newer_question:question,reply:"3D First Trial RM488"};
+ const evidence={question,newer_question:question,reply:"3D First Trial RM488",pricing_approved:true,pricing_mode:"enabled",pricing_treatment:"3D 小颜术",pricing_reply_status:"approved_price_quoted"};
  assert.equal(isCoveredRecoveryQuestion(evidence),true);
+ assert.equal(isCoveredRecoveryQuestion({...evidence,pricing_approved:false}),false);
+ assert.equal(isCoveredRecoveryQuestion({...evidence,pricing_treatment:"9D 逆龄"}),false);
+ assert.equal(isCoveredRecoveryQuestion({...evidence,pricing_reply_status:"approved_price_neutral_reply"}),false);
+ assert.equal(isCoveredRecoveryQuestion({...evidence,reply:"We offer 3D treatment. Our 9D promotion is RM488."}),false);
+ assert.equal(isCoveredRecoveryQuestion({...evidence,reply:"3D and 9D promotion RM488"}),false);
  assert.equal(isCoveredRecoveryQuestion({...evidence,reply:"Which treatment would you like?"}),false);
  assert.equal(isCoveredRecoveryQuestion({...evidence,newer_question:"9D 多少钱"}),false);
  assert.equal(isCoveredRecoveryQuestion({...evidence,question:"我怀孕了可以做吗",newer_question:"我怀孕了可以做吗"}),false);
@@ -1023,4 +1040,30 @@ test("exhausted recovery preserves inherited urgent safety even when current mes
   const repository={getJobContext:async()=>({savedInbound:{content:"OK"}}),markTerminal:async id=>calls.push(id)};
   assert.equal(await flagTerminalFailure(job,{setAiReviewAttention:async(...args)=>{calls.push(args);return {mode:"ai"};},setAttention:async()=>assert.fail("broad hold")},repository),true);
   assert.equal(calls[0][3],"clinical");
+});
+
+test("independent older pricing enquiry gets a review even when a newer job has an accepted outbound fence",async()=>{
+ const jobs=[{id:501,contact_id:42,message_id:601,attempts:2,incoming_payload:{text:"3D 多少钱"}},{id:502,contact_id:42,message_id:602,attempts:2,incoming_payload:{text:"Where are you"}}];
+ const calls=[];
+ await runInboundProcessingRecovery({
+   repository:{claimRecoverable:async()=>jobs,getOutboundAttempt:async id=>id===502?{outcome:"accepted",provider_message_id:"wamid-later",delivery_status:"sent"}:null,
+     getNewerAcceptedReplyEvidence:async()=>null,hasAcceptedReplyBatchCoverage:async()=>false,
+     getJobContext:async()=>({savedInbound:{content:"3D 多少钱"}}),markCompleted:async id=>calls.push(["done",id]),
+     listExhausted:async()=>[],markFailed:async()=>assert.fail("unexpected failure")},
+   contacts:{setAiReviewAttention:async(cid,mid,_reason,category)=>{calls.push(["review",cid,mid,category]);return {mode:"ai"};}},
+   resumeJob:async()=>assert.fail("must not replay older enquiry"),processBatch:async()=>assert.fail("must not send another reply")
+ });
+ assert.deepEqual(calls,[["done",502],["review",42,601,"information"],["done",501]]);
+});
+test("a superseded job with an unavailable attention write remains recoverable",async()=>{
+ const jobs=[{id:501,contact_id:42,message_id:601,attempts:2,incoming_payload:{text:"3D 多少钱"}},{id:502,contact_id:42,message_id:602,attempts:2}];
+ const calls=[];
+ await runInboundProcessingRecovery({
+   repository:{claimRecoverable:async()=>jobs,getOutboundAttempt:async id=>id===502?{outcome:"accepted",provider_message_id:"wamid-later",delivery_status:"sent"}:null,
+     getJobContext:async()=>({savedInbound:{content:"3D 多少钱"}}),markCompleted:async id=>calls.push(["done",id]),
+     listExhausted:async()=>[],markFailed:async(id,err)=>{calls.push(["failed",id,err.message]);return {...jobs[0],attempts:3};}},
+   contacts:{setAiReviewAttention:async()=>{throw Error("attention unavailable");}},
+   resumeJob:async()=>assert.fail("must not replay"),processBatch:async()=>assert.fail("must not send")
+ });
+ assert.deepEqual(calls,[["done",502],["failed",501,"attention unavailable"]]);
 });

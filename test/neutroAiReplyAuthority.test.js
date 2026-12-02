@@ -486,7 +486,7 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
     resolveNeutroSubsequentPricing:require("../src/services/neutroSubsequentPricingService").createNeutroSubsequentPricingService({
       wasMediaRecentlySent:async()=>false,hasRecentAcceptedPackageSuggestion:async()=>false}),
     getAiOwnedContact:async contact=>owned?contact:null,
-    deferPendingCheck:()=>{},
+    deferPendingCheck:()=>{},replyBatchPrefixJobIds:[],
     sendTrackedText:async(contact,value,origin,options)=>{assert.equal(typeof options.deferPendingCheck,"function");sends.push(value);return {sendResult:{success:true}};},
     console:{warn(){},info(){},log(){},error(){}},
   };
