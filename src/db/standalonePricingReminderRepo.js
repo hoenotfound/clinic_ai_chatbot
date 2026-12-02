@@ -444,55 +444,49 @@ async function claimAdditional(candidate,offer,database=pool){
 // No Meta reservation, accepted provider ID or unresolved delivery may be
 // present when a preflight rejection becomes safely retryable.
 async function deferUnsent(candidate,row,code,database=pool){
+  // The row lock, retry counter and visible terminal state are one statement.
+  // A concurrent retry cannot increment the counter for an already queued row.
   const result=await database.query(
-    `UPDATE messages m SET delivery_status='queued',
-       delivery_error='Pricing image not sent: pre-provider block ('||$3||').'
-     WHERE m.id=$1 AND m.contact_id=$2
-       AND m.pricing_reminder_anchor_id=$4
-       AND m.whatsapp_message_id IS NULL AND m.whatsapp_accepted_at IS NULL
-       AND m.delivery_status IN ('unknown','queued')
-       AND NOT EXISTS(
-         SELECT 1 FROM whatsapp_sender_billing_attempts attempt
-         WHERE attempt.message_id=m.id AND attempt.state<>'rejected')
-     RETURNING m.id,m.contact_id,m.delivery_status,m.pricing_reminder_package_key`,
+    `WITH eligible AS (
+       SELECT m.id,m.contact_id,m.pricing_reminder_anchor_id,m.pricing_reminder_package_key
+       FROM messages m
+       WHERE m.id=$1 AND m.contact_id=$2
+         AND m.pricing_reminder_anchor_id=$4
+         AND m.whatsapp_message_id IS NULL AND m.whatsapp_accepted_at IS NULL
+         AND m.delivery_status='unknown'
+         AND NOT EXISTS(SELECT 1 FROM whatsapp_sender_billing_attempts a
+           WHERE a.message_id=m.id AND a.state<>'rejected')
+         AND NOT EXISTS(SELECT 1 FROM outbound_message_evidence e
+           WHERE e.message_id=m.id AND (e.accepted OR e.provider_message_id IS NOT NULL))
+       FOR UPDATE OF m
+     ), retry AS (
+       INSERT INTO pricing_reminder_preflight_retries
+         (anchor_id,contact_id,package_key,attempts,retry_after,last_error)
+       SELECT pricing_reminder_anchor_id,contact_id,pricing_reminder_package_key,
+              1,NOW()+INTERVAL '30 seconds','standalone:'||$3 FROM eligible
+       ON CONFLICT (anchor_id,package_key) DO UPDATE
+         SET attempts=LEAST(pricing_reminder_preflight_retries.attempts+1,3),
+             retry_after=NOW()+CASE pricing_reminder_preflight_retries.attempts
+               WHEN 1 THEN INTERVAL '1 minute' ELSE INTERVAL '2 minutes' END,
+             last_error=EXCLUDED.last_error,updated_at=NOW()
+       RETURNING anchor_id,package_key,attempts,retry_after
+     )
+     UPDATE messages m SET
+       delivery_status=CASE WHEN retry.attempts>=3 THEN 'cancelled' ELSE 'queued' END,
+       delivery_error=CASE WHEN retry.attempts>=3
+         THEN 'Pricing image not sent: pre-provider retries exhausted ('||$3||'). Staff review required.'
+         ELSE 'Pricing image not sent: pre-provider block ('||$3||').' END
+     FROM eligible, retry
+     WHERE m.id=eligible.id AND retry.anchor_id=eligible.pricing_reminder_anchor_id
+       AND retry.package_key=eligible.pricing_reminder_package_key
+     RETURNING m.id,m.contact_id,m.delivery_status,m.pricing_reminder_package_key,
+               retry.attempts,retry.retry_after`,
     [row.id,candidate.contact_id,String(code||"preflight").slice(0,80),candidate.inbound_id]
   );
-  if(result.rows?.length!==1)return null;
-  const retryRows=await database.query(
-    `INSERT INTO pricing_reminder_preflight_retries
-       (anchor_id,contact_id,package_key,attempts,retry_after,last_error)
-     VALUES($1,$2,$3,1,NOW()+INTERVAL '30 seconds',$4)
-     ON CONFLICT (anchor_id,package_key) DO UPDATE
-       SET attempts=LEAST(pricing_reminder_preflight_retries.attempts+1,3),
-           retry_after=NOW()+
-             CASE pricing_reminder_preflight_retries.attempts
-               WHEN 1 THEN INTERVAL '1 minute'
-               ELSE INTERVAL '2 minutes' END,
-           last_error=EXCLUDED.last_error,updated_at=NOW()
-     RETURNING attempts,retry_after`,
-    [candidate.inbound_id,candidate.contact_id,
-     result.rows[0].pricing_reminder_package_key,
-     "standalone:"+String(code||"blocked").slice(0,160)]
-  );
-  const retry=retryRows.rows?.[0]||null;
-  if(retry && Number(retry.attempts)>=3){
-    // Exhausted pre-provider retries are known not sent, not an ambiguous
-    // provider failure. Never relabel a concurrent accepted/attempted send.
-    const terminal=await database.query(
-      `UPDATE messages m SET delivery_status='cancelled',
-         delivery_error='Pricing image not sent: pre-provider retries exhausted ('||$3||'). Staff review required.'
-       WHERE m.id=$1 AND m.contact_id=$2
-         AND m.pricing_reminder_anchor_id=$4 AND m.delivery_status='queued'
-         AND m.whatsapp_message_id IS NULL AND m.whatsapp_accepted_at IS NULL
-         AND NOT EXISTS(SELECT 1 FROM whatsapp_sender_billing_attempts attempt
-           WHERE attempt.message_id=m.id AND attempt.state<>'rejected')
-       RETURNING m.id,m.contact_id,m.delivery_status,m.pricing_reminder_package_key`,
-      [row.id,candidate.contact_id,String(code||"preflight").slice(0,80),candidate.inbound_id]
-    );
-    if(terminal.rows?.length!==1)return null;
-    return {row:terminal.rows[0],retry};
-  }
-  return {row:result.rows[0],retry};
+  const updated=result.rows?.[0];
+  if(!updated)return null;
+  const {attempts,retry_after,...message}=updated;
+  return {row:message,retry:{attempts,retry_after}};
 }
 
 // Reusing an unsent row is permitted only after its recorded backoff, with
