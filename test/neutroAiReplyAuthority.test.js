@@ -524,3 +524,29 @@ test("unfinished prompts without punctuation and negative or questioning emoji d
  }
  assert.equal(check("👍","We offer pelvic correction."),false);
 });
+
+test("persisted structured review prefers safe model wording grounded in customer history",()=>{
+  const {selectReviewDraft}=require("../src/utils/neutroAiReplyAuthority");
+  const history=[{role:"user",content:"I have a pacemaker"}];
+  const customerText="My chest area would need less stress";
+  const draft="I understand your concern about pressure around your chest because of your pacemaker. Your medical team needs to confirm whether the treatment is suitable before proceeding.";
+  const context={structuredReview:true,persisted:true,history,customerText,draft};
+  assert.equal(selectReviewDraft("clinical","en",context),draft);
+  assert.equal(recordedReviewAcknowledgement("clinical","en",context),draft);
+  for(const extra of [{persisted:false},{structuredReview:false},{history:[]},{customerText:"Hello"},{draft:draft+" It is safe."},{draft:draft+" We can avoid your chest."},{draft:draft+" Book now."},{draft:draft+" Of course."},{draft:draft+" RM388."},{draft:"Staff review requested"}]){
+    assert.equal(selectReviewDraft("clinical","en",{...context,...extra}),null);
+  }
+  assert.equal(recordedReviewAcknowledgement("clinical","en",{...context,draft:"It is safe."}),recordedReviewAcknowledgement("clinical","en"));
+});
+test("review wording supports Chinese and Malay and does not trust assistant disclosures",()=>{
+  const {selectReviewDraft}=require("../src/utils/neutroAiReplyAuthority");
+  const base={structuredReview:true,persisted:true};
+  const zh="我明白您对胸部压力的顾虑。需要先由您的医生评估是否适合护理。";
+  const ms="Saya faham kebimbangan anda tentang tekanan pada dada. Doktor anda perlu mengesahkan kesesuaian rawatan sebelum diteruskan.";
+  assert.equal(selectReviewDraft("clinical","zh",{...base,customerText:"胸部不能受压",draft:zh}),zh);
+  assert.equal(selectReviewDraft("clinical","ms",{...base,customerText:"Tekanan pada dada",draft:ms}),ms);
+  assert.equal(selectReviewDraft("clinical","zh",{...base,history:[{role:"assistant",content:"胸部压力"}],customerText:"你好",draft:zh}),null);
+  const info="Thanks for letting us know. I will check this with our clinic team.";
+  assert.equal(selectReviewDraft("information","en",{...base,draft:info}),info);
+  assert.equal(selectReviewDraft("information","en",{...base,draft:info+" Your appointment is confirmed."}),null);
+});
