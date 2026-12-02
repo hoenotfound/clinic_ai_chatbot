@@ -223,21 +223,25 @@ async function safeContact(candidate){
 }
 async function dispatch(candidate,offer,options,row,allOffers){
   const originalRecipient=candidate.whatsapp_number;
+  let preflightCode="preflight";
+  const blocked=code=>{preflightCode=code;return false;};
   const preSendCheck=async()=>{
     const live=settings();
     if(!live || live.activatedAt!==options.activatedAt ||
-       !live.senderKeys.includes(candidate.whatsapp_sender_key) ||
-       !beforeEnd(candidate) || quietHoursStatus(new Date(),live.quietHours).active)
-      return false;
+       !live.senderKeys.includes(candidate.whatsapp_sender_key))
+      return blocked("pricing_configuration_changed");
+    if(!beforeEnd(candidate))return blocked("pricing_service_window_ended");
+    if(quietHoursStatus(new Date(),live.quietHours).active)
+      return blocked("pricing_quiet_hours");
     const fresh=await safeContact(candidate);
-    if(!fresh || fresh.whatsapp_number!==originalRecipient)return false;
+    if(!fresh || fresh.whatsapp_number!==originalRecipient)return blocked("pricing_sender_or_contact_changed");
     // Preserve the secondary AI media review/approval hold used by normal
     // promotional media. Text permission alone never authorizes images.
     if(candidate.whatsapp_sender_key===SECONDARY &&
        !(await contactsRepo.canSendAutomaticReviewMedia(candidate.contact_id)))
-      return false;
+      return blocked("pricing_media_review_hold");
     const still=await repo.stillEligible(candidate,row.id,options,offer);
-    if(!still)return false;
+    if(!still)return blocked("pricing_live_eligibility_changed");
     const selected=select(candidate,options);
     // Staff may have just sent the graphic from the WhatsApp Business App,
     // using a different R2 key. Recheck immediately before the Meta call.
@@ -245,15 +249,17 @@ async function dispatch(candidate,offer,options,row,allOffers){
     if(manual.action!=="clear"){
       if(manual.action==="review")await staffReview(candidate,manual.reason);
       else await repo.recordDecision(candidate,"skipped:"+manual.reason);
-      return false;
+      return blocked("pricing_staff_image_"+manual.action);
     }
-    return selected.offers.length===allOffers.length &&
+    const sameOffer=selected.offers.length===allOffers.length &&
       selected.offers.some(item=>
         item.packageName===offer.packageName &&
         item.imageUrl===offer.imageUrl && item.caption===offer.caption);
+    return sameOffer || blocked("pricing_offer_changed");
   };
   const contact=await safeContact(candidate);
-  if(!contact || !await preSendCheck())return {success:false,cancelled:true};
+  if(!contact)return {success:false,cancelled:true,code:"pricing_sender_or_contact_changed"};
+  if(!await preSendCheck())return {success:false,cancelled:true,code:preflightCode};
 
   if(candidate.whatsapp_sender_key===PRIMARY){
     // The original primary sender/policy path already verifies sender identity,
@@ -338,6 +344,8 @@ async function sendOne(candidate,offer,options,allOffers){
       await repo.recordDecision(candidate,"deferred:"+String(result.code||"preflight")).catch(()=>{});
       if(retry && Number(retry.attempts)>=3){
         await repo.recordDecision(candidate,"preflight_exhausted:"+offer.packageName).catch(()=>{});
+        await contactsRepo.setDeliveryAttention(candidate.contact_id,
+          "Scheduled pricing image was not sent; pre-provider retries exhausted ("+String(result.code||"preflight")+").",row.id).catch(()=>{});
         return {sent:false,review:true};
       }
       return {sent:false,nextAt:retry?.retry_after||null};
