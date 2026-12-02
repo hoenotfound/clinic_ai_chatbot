@@ -210,9 +210,9 @@ test("Server wires one approved decision to guard, quote, media and duplicate lo
   assert.match(server,/verifiedPricingIntent: Boolean\(approvedPricingDecision\)/u);
   assert.match(server,/const authorizedPricingInput = pricingAuthorityRequired\s*\? approvedPricingDecision : undefined/u);
   assert.match(server,/pricingDecision: authorizedPricingInput/u);
-  assert.ok(server.includes("pricingDecision: comboMediaPricingDecision ||"));
-  assert.ok(server.includes("(pricingAuthorityRequired ? approvedPricingDecision : null)"));
-  assert.match(server,/aiPricingEnabled: pricingAuthorityRequired/u);
+  assert.ok(server.includes("approvedDecision:approvedPricingDecision"));
+  assert.ok(server.includes("pricingDecision: finalPricingPlan.decision"));
+  assert.match(server,/aiPricingEnabled: finalPricingPlan.authorityRequired/u);
   assert.doesNotMatch(server,/pricingDecision: approvedPricingDecision \|\| \(aiPricingEnabled/u);
   assert.doesNotMatch(server,/service => service\.name === pricingDecision\?\.treatment/u);
 });
