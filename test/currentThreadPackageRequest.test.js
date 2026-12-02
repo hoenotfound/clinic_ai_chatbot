@@ -187,6 +187,7 @@ test("server routes this proof through existing Shadow approval, text and promo 
   const media=server.indexOf("const promoBundle =",approval);
   assert.ok(verify>0 && verify<review && review<approval && approval<media);
   assert.match(server,/exceptionalPricingCandidate = Boolean\([\s\S]{0,200}scopedPackagePrice/);
-  assert.match(server,/pricingDecision: comboMediaPricingDecision \|\|[\s\S]{0,160}approvedPricingDecision/);
+  assert.match(server,/finalizePricingMediaAuthority\(\{[\s\S]{0,250}approvedDecision:approvedPricingDecision/);
+  assert.match(server,/pricingDecision: finalPricingPlan.decision/);
   assert.match(server,/secondaryAiMediaQueue/);
 });
