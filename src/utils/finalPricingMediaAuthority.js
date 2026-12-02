@@ -1,6 +1,6 @@
 "use strict";
 
-const {verifiedPricesForService,isSafeUnquotedReply}=require("./verifiedPriceReply");
+const {verifiedPricesForService,isSafeUnquotedReply,verifiedSharedFacialOffer,hasSharedFacialOfferMarker}=require("./verifiedPriceReply");
 const {monetaryClaims}=require("./myrAmountClaims");
 
 // Recheck the selected package identities, amounts and known terms against
@@ -8,6 +8,12 @@ const {monetaryClaims}=require("./myrAmountClaims");
 // and legacy service-price paths do not gain media permission.
 function approvedPackagePricesCurrent(decision,promotions,now=Date.now()){
   if(!decision?.treatment || !Array.isArray(decision.prices) || !decision.prices.length)return false;
+  if(["3D 小颜术","9D 逆龄抗衰","3D + 9D 组合"].includes(decision.treatment) &&
+     (decision.sharedOfferKey || hasSharedFacialOfferMarker(promotions,now))){
+    const shared=verifiedSharedFacialOffer(promotions,now);
+    if(!shared || (decision.sharedOfferKey && shared.key!==decision.sharedOfferKey) ||
+       decision.prices.length!==1 || decision.prices[0].price!==shared.price)return false;
+  }
   const current=verifiedPricesForService(decision.treatment,promotions,"",[],{
     allowTextOnlyOffers:true,now,
   });
@@ -32,7 +38,7 @@ function finalApprovedQuoteStatus(reply,decision){
      offers.some(c=>!expected.includes(c.amount)) ||
      !expected.every(n=>offers.some(c=>c.amount===n)))return "unverified";
   if(decision.prices.length>1){
-    const lines=String(reply||"").normalize("NFKC").split(/\r?\n|[;；]/u);
+    const lines=String(reply||"").normalize("NFKC").split(/\r?\n|[;；，]|(?<!\d),(?!\d)/u);
     for(const p of decision.prices){
       if(p.name==="Main offer")return "unverified";
       const matches=lines.filter(line=>line.toLowerCase().includes(p.name.normalize("NFKC").toLowerCase()));
@@ -56,7 +62,8 @@ function finalizePricingMediaAuthority({authorityRequired=false,approvedDecision
   const finish=(values)=>Object.freeze({...base,...values});
   if(textOnlyReason)return finish({reason:textOnlyReason});
   if(comboOfferDecision && !comboMediaDecision)return finish({reason:"verified_combo_media_not_authorized"});
-  if(twoTreatmentQuote && !comboMediaDecision)return finish({reason:"two_treatments_text_only"});
+  if(twoTreatmentQuote && !(twoTreatmentQuote.source==="verified_shared_facial_offer" &&
+    comboOfferDecision?.sharedOfferKey && comboMediaDecision))return finish({reason:"two_treatments_text_only"});
   if(repeatVisitPriceReply && repeatVisitPriceReply.mode!=="before_promo")return finish({reason:"subsequent_session_text_only"});
   if(repeatVisitPriceReply?.mode==="before_promo")return finish({
     reason:null,decision:null,verifiedSubsequentTrialService:repeatVisitPriceReply.treatment,
