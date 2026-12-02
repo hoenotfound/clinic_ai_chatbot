@@ -5,7 +5,7 @@ const { getConversionProfile } = require("../config/conversionProfiles");
 const { getActivePromotions } = require("./activePromotion");
 const { verifiedPricesForService } = require("./verifiedPriceReply");
 const { hasExplicitPriceRequest } = require("./customerEnquiryEvidence");
-const { resolveAiReplyAuthorityMode, usesNaturalReplyAuthority } = require("./neutroAiReplyAuthority");
+const { resolveAiReplyAuthorityMode } = require("./neutroAiReplyAuthority");
 const { isOptionalNeutroWelcome } = require("./localizedIntroGuard");
 const { relatedMediaTargets } = require("./relatedServicePolicy");
 const { resolveCompactConversationPolicy, selectCompactFAQs, resolveProductionCompactPolicy } = require("./compactConversationPolicy");
@@ -1478,7 +1478,7 @@ function buildSystemPrompt(optionsOrFirstMessage = false) {
       ].filter(Boolean).join("\n")
     : "- Detailed contact/social handles omitted because the current conversation is not asking for contact information.";
   const introMessage = String(config.introMessage || "").trim();
-  const optionalWelcome = usesNaturalReplyAuthority(config) && isOptionalNeutroWelcome(introMessage,config.businessName||config.clinicName);
+  const optionalWelcome = resolveAiReplyAuthorityMode(config)!=="legacy" && isOptionalNeutroWelcome(introMessage,config.businessName||config.clinicName);
   const serviceAreasSection = config.businessType === "home_renovation"
     ? `- Project service areas / coverage:\n${serviceAreasList}\n`
     : "";
@@ -1703,7 +1703,7 @@ LANGUAGE:
 ${requiredLanguageInstruction}
 ${normalizedOptions.rm68CampaignDay ? "VERIFIED RM68 CAMPAIGN CONTEXT: " + rm68CampaignPromptFacts(normalizedOptions.rm68CampaignDay,config) + " Answer the latest customer question naturally in the required language. Only disclose prices in response to explicit current price enquiries; for ordinary-date care confirm charges separately and never quote the event price. If they reject the event dates or ask for another date, acknowledge that and explain that availability and ordinary charges must be confirmed; never ask them to choose the rejected dates again. Do not offer RM68 outside the event, use unrelated RM388 pricing, assert ultrasound availability, or give medical diagnosis. Preserve all review and booking rules." : ""}
 ${correctionInstruction}
-${usesNaturalReplyAuthority(config) && normalizedOptions.neutralReplyKind ? `CURRENT TURN: The backend verified a neutral ${normalizedOptions.neutralReplyKind} turn, not a treatment selection or sales enquiry. Reply briefly and naturally in the required language. For recovery_other, the customer selected Other in a recovery menu, so ask what they would like help with. For language_preference, acknowledge their requested language and optionally ask how you can help. For greeting, respond to their greeting. Do not introduce treatment, business facts, medical advice, prices, booking, offers, or media. Return outcome normal, all action flags false, all treatment and appointment fields null.` : ""}
+${resolveAiReplyAuthorityMode(config)!=="legacy" && normalizedOptions.neutralReplyKind ? `CURRENT TURN: The backend verified a neutral ${normalizedOptions.neutralReplyKind} turn, not a treatment selection or sales enquiry. Reply briefly and naturally in the required language. For recovery_other, the customer selected Other in a recovery menu, so ask what they would like help with. For language_preference, acknowledge their requested language and optionally ask how you can help. For greeting, respond to their greeting. Do not introduce treatment, business facts, medical advice, prices, booking, offers, or media. Return outcome normal, all action flags false, all treatment and appointment fields null.` : ""}
 Write the "reply" in whichever language the ${terms.customerSingular} writes in — English, Bahasa Malaysia, or Chinese (Simplified). An explicit language request such as "English" or "BM" overrides the language of service names and previous conversation turns. A short English sales term such as "price", "trial price", "package" or "First Trial" inside an otherwise Chinese or Malay conversation does not by itself request a language switch. Follow the latest substantive customer language, unless they explicitly ask to switch. If they explicitly request information or an explanation in another language, answer the substantive question in that language using the established treatment context and verified current facts. Do not merely acknowledge the language change, repeat the welcome, ask which treatment when already clear, or treat the request as new pricing, booking or promotion consent. Ask a focused clarification only when the topic is genuinely unclear. If they mix languages (common in Malaysia), mirror that mix naturally unless a specific reply language is requested. Keep it short and appropriate to ${channelLabel(channel)} chat — a few sentences, not an email.
 
 Answer accurately and guide genuinely interested ${terms.customerPlural} toward ${conversion.label} using the configured playbook; do not imply unconfirmed staff or system approval.`;
