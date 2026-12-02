@@ -43,7 +43,7 @@ function finalApprovedQuoteStatus(reply,decision,{promotions=[],services=[],serv
     const option=options.find(q=>q.name===p.name);
     const offer=Number(String(p.price).slice(2));
     const configured=configuredPackageMoney(option);
-    return {name:p.name,offer,normal:configured?.normal??null,
+    return {name:p.name,offer,sessionsIncluded:p.sessionsIncluded,normal:configured?.normal??null,
       voucher:configured?.voucher??null,afterVoucher:configured?.afterVoucher??p.afterVoucher??false};
   });
   if(facts.some(p=>!Number.isSafeInteger(p.offer)||p.offer<=0))return "unverified";
@@ -59,9 +59,11 @@ function finalApprovedQuoteStatus(reply,decision,{promotions=[],services=[],serv
   for(const line of lines){
     const money=monetaryClaims(line);
     const mentioned=facts.filter(p=>p.name!=="Main offer"&&line.toLowerCase().includes(p.name.normalize("NFKC").toLowerCase()));
+    const unapprovedPackage=options.some(p=>p.name!=="Main offer"&&!facts.some(f=>f.name===p.name)&&line.toLowerCase().includes(p.name.normalize("NFKC").toLowerCase()));
     if(mentioned.length===1)previousPackage=mentioned[0];
     else if(mentioned.length>1)previousPackage=null;
     if(!money.length)continue;
+    if(unapprovedPackage)return "unverified";
     if(/[?？❌🚫⛔]/u.test(line)||/(?:\b(?:maybe|perhaps|possibly|unconfirmed|estimated|tentative|mungkin|anggaran)\b|可能|大概|估计|估計|尚未确认|尚未確認|待确认|待確認)/iu.test(line))return "unverified";
     if(shared){
       if(!/(?:3\s*d\s*(?:[+＋&]|and|dan|和|与|與|及)\s*9\s*d|9\s*d\s*(?:[+＋&]|and|dan|和|与|與|及)\s*3\s*d)/iu.test(line)||
@@ -71,9 +73,13 @@ function finalApprovedQuoteStatus(reply,decision,{promotions=[],services=[],serv
     const pkg=facts.length===1?facts[0]:mentioned.length===1?mentioned[0]:
       mentioned.length===0?previousPackage:null;
     if(!pkg)return "unverified";
+    if(facts.length===1 && pkg.name!=="Main offer" && money.some(m=>m.role==="offer") && mentioned.length!==1 && previousPackage!==pkg)return "unverified";
     // An explicit payable price must name its own option in a multi-package
     // menu. A following original/voucher-only line can inherit that heading.
     if(facts.length>1&&money.some(m=>m.role==="offer")&&mentioned.length!==1)return "unverified";
+    const unit=/\b(?:per|each)\s+(?:session|visit|treatment)\b|每(?:次|回)|单次|單次|setiap\s+sesi/iu.test(line);
+    const count=line.match(/(?:\b(?:covers?|includes?)\s+(\d+)\s+(?:sessions?|visits?)\b|包含\s*(\d+)\s*次|merangkumi\s+(\d+)\s+sesi)/iu);
+    if((unit && pkg.sessionsIncluded!==1)||(count&&Number(count[1]||count[2]||count[3])!==pkg.sessionsIncluded))return "unverified";
     for(const claim of money){
       if(claim.negated||claim.amount===null||claim.role==="unknown"||
          pkg[claim.role]!==claim.amount||(claim.afterVoucher&&!pkg.afterVoucher))return "unverified";
