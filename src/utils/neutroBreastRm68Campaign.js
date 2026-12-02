@@ -275,7 +275,7 @@ function screeningAcknowledgement({history,customerText,language:requestedLangua
     "The wellness assessment is not a medical screening. I can’t confirm whether ultrasound or other medical screening is available; our staff will need to check. 😊",
     "Penilaian penjagaan ini bukan saringan perubatan. Saya belum boleh mengesahkan sama ada ultrabunyi atau saringan perubatan lain tersedia; staf perlu menyemaknya. 😊");
 }
-function campaignContextReply({ history, customerText, now = Date.now(), language:requestedLanguage } = {}) {
+function campaignContextReply({ history, customerText, now = Date.now(), language:requestedLanguage, preserveNaturalReply=false } = {}) {
   const text=String(customerText||"");
   if (!activeCampaignThread(history,text) || hasClinicalMediaRisk(text) || campaignAdministrativeKind(text)) return null;
   const language=localeFor(history,text,requestedLanguage || campaignLanguage(history,text));
@@ -323,7 +323,7 @@ function campaignContextReply({ history, customerText, now = Date.now(), languag
     // A date-only question must not disclose a price. Keep the availability
     // caveat and only offer dates still valid in Malaysia.
     return localized(language,
-      (askedAmount?"RM68 ":"")+"胸部健康评估 + 脉冲波舒缓护理的活动日期是"+dates+"，全程约1小时30分钟。具体名额需要由门店确认哦 😊 "+dayQuestion(now),
+      (askedAmount?"RM68 ":"")+"胸部健康评估 + 脉冲波舒缓护理的活动日期是"+dates+"，全程约1小时30分钟。具体名额需要由门店确认哦 😊"+(preserveNaturalReply?"":" "+dayQuestion(now)),
       "The breast assessment and pulse-wave care event is on "+enDates+". The full visit takes about 90 minutes."+(askedAmount?" The event price is RM68.":"")+" Availability is subject to clinic confirmation. 😊",
       "Acara penilaian payudara dan penjagaan gelombang nadi pada "+msDates+". Tempoh keseluruhan kira-kira 90 minit."+(askedAmount?" Harga acara RM68.":"")+" Slot tertakluk pada pengesahan pusat. 😊");
   }
@@ -403,7 +403,7 @@ function campaignClaimsSafe(value, now=Date.now()) {
   if(amounts.length && !/(?:\bevent\b|\bpromotion\b|\btrial\b|\bonly\b|\bpromo\b|活动|活動|体验|體驗|限时|限時|优惠|優惠|\bacara\b|\bpromosi\b|\bpercubaan\b)/iu.test(text))return false;
   return true;
 }
-function guardCampaignPriceConflicts({ history, customerText, reply, now = Date.now(), language } = {}) {
+function guardCampaignPriceConflicts({ history, customerText, reply, now = Date.now(), language, preserveNaturalReply=false } = {}) {
   const original=String(reply||"");
   const text=String(customerText||"");
   if(!activeCampaignThread(history,text))return original;
@@ -419,7 +419,7 @@ function guardCampaignPriceConflicts({ history, customerText, reply, now = Date.
   // Also validate non-price drafts: slot confirmations and unsupported
   // duration claims can appear without RM or a named calendar date.
   if(!bad && campaignClaimsSafe(original,now))return original;
-  return campaignContextReply({history,customerText:text,now,language}) ||
+  return campaignContextReply({history,customerText:text,now,language,preserveNaturalReply}) ||
     localized(localeFor(history,text,language || campaignLanguage(history,text)),
       "这项胸部护理的具体安排需要由门店确认哦 😊",
       "The clinic will need to confirm the details of this breast-care enquiry. 😊",
@@ -447,12 +447,20 @@ function campaignHasVerifiedNewService({history,customerText,services,serviceAli
     return true;
   });
 }
-function selectCampaignReply({reply,fallback,history,customerText,language,now=Date.now()}={}){
+function selectCampaignReply({reply,fallback,history,customerText,language,now=Date.now(),preserveNaturalReply=false}={}){
   if(!fallback)return reply;
   const text=String(customerText||""), value=String(reply||"").trim();
   const locale=localeFor(history,text,language||campaignLanguage(history,text));
   const asked=campaignAmountRequested(text);
-  if(!value||SCREENING.test(text)||campaignDateScope(history,text,now)==="ordinary"||campaignDay(now)==="expired")return fallback;
+  if(!value||SCREENING.test(text))return fallback;
+  if(campaignDateScope(history,text,now)==="ordinary"||campaignDay(now)==="expired"){
+    // Historical/ordinary-date answers may not inherit event pricing or
+    // booking permission. Preserve only fact-equivalent, localized wording.
+    if(preserveNaturalReply &&
+       !require("./replyLanguageGuard").clearReplyLanguageMismatch(value,locale) &&
+       require("./verifiedSpecialReply").verifiedEquivalentReply(value,fallback))return reply;
+    return fallback;
+  }
   if(!asked&&scanMyrAmounts(value).length)return fallback;
   const {clearReplyLanguageMismatch}=require("./replyLanguageGuard");
   if(clearReplyLanguageMismatch(value,locale)||!campaignClaimsSafe(value,now))return fallback;
@@ -483,7 +491,7 @@ function unansweredCampaignPrefill(history,customerText,now=Date.now()){
   return Number.isFinite(at)&&Number.isFinite(currentAt)&&currentAt>=at&&
     currentAt-at<=15000&&currentAt<=Number(now)+60000&&Number(now)-currentAt<=300000;
 }
-function campaignContinuationPolicy({history,customerText,reply,now=Date.now(),verifiedNewService=false,language,branches,hours}={}) {
+function campaignContinuationPolicy({history,customerText,reply,now=Date.now(),verifiedNewService=false,language,branches,hours,preserveNaturalReply=false}={}) {
   const pendingPrefill=unansweredCampaignPrefill(history,customerText,now);
   if(verifiedNewService || (!pendingPrefill&&!activeCampaignThread(history,customerText)) || hasClinicalMediaRisk(customerText))return null;
   const adminKind=campaignAdministrativeKind(customerText);
@@ -505,7 +513,7 @@ function campaignContinuationPolicy({history,customerText,reply,now=Date.now(),v
       textOnly:true,blocksBooking:true,administrativeKind:adminKind,
       ...(pendingPrefill&&campaignDay(now)!=="expired"?{recoveredCampaignOpening:true}:{})};
   }
-  const answer=campaignContextReply({history,customerText,now,language});
+  const answer=campaignContextReply({history,customerText,now,language,preserveNaturalReply});
   // An old ad is context, not permission to control every later reply.
   // Even outside the event topic, reject unsolicited money and unverified
   // booking/campaign claims; ordinary unrelated prose remains AI-owned.
@@ -515,8 +523,8 @@ function campaignContinuationPolicy({history,customerText,reply,now=Date.now(),v
     SCREENING.test(request)||VISIT_ACTION.test(request)||CAMPAIGN_QUERY.test(request);
   const draftClaims=scanMyrAmounts(value).length||/(?:乳腺|胸部护理|胸部護理|乳房护理|乳房護理|\b(?:breast care|breast assessment|breast wellness|payudara|moxibustion|moksibusi|event|appointment|booking|confirmed|booked|slot|ultrasound|screening)\b|艾灸|名额|名額|预约|預約|已确认|已確認|超声|超聲|筛查|篩查)/iu.test(value);
   if(!scoped&&!draftClaims)return null;
-  const guarded=guardCampaignPriceConflicts({history,customerText,reply,now,language});
-  const corrected=answer?selectCampaignReply({reply:guarded,fallback:answer,history,customerText,language,now}):guarded;
+  const guarded=guardCampaignPriceConflicts({history,customerText,reply,now,language,preserveNaturalReply});
+  const corrected=answer?selectCampaignReply({reply:guarded,fallback:answer,history,customerText,language,now,preserveNaturalReply}):guarded;
   const scope=campaignDateScope(history,customerText,now);
   const currentScope=dateScope(customerText,now);
   const scheduling=isCampaignAvailabilityQuestion(customerText);

@@ -139,6 +139,21 @@ function selectVerifiedRoutineReply({config,answer,draft,language}={}){
   const suffixes={zh:["","哦","呀","谢谢","谢谢您"],en:["","thanks","thank you"],ms:["","ya","terima kasih"]};
   return (prefixes[lang]||[]).includes(before)&&(suffixes[lang]||[]).includes(after)?draft:fallback;
 }
+// Recover only a complete, independently configured administrative answer
+// after a late language error. Never recover a rejected model draft, price,
+// booking confirmation, marketing action or clinical claim.
+function recoverVerifiedRoutineLanguageReply({config,customerText,language,flagged,bookingReady,
+  keywordReason,urgentSafety,marketingStopQuestion,fixedAdFirstReply}={}){
+  if(resolveAiReplyAuthorityMode(config)==="legacy"||flagged||bookingReady||keywordReason||
+    urgentSafety||marketingStopQuestion||fixedAdFirstReply||
+    isActiveSafetyConcern(customerText)||hasClinicalMediaRisk(customerText)||
+    isExplicitStaffRequest(customerText)||isDefiniteAppointmentCancellation(customerText))return null;
+  const {confirmedSingleBranchLocationAnswer,confirmedBusinessHoursAnswer}=require("./verifiedPricingBusinessFacts");
+  const answer=confirmedSingleBranchLocationAnswer({customerText,branches:config.branches,
+    language,resolvedLanguage:language,omitInvitation:true})||
+    confirmedBusinessHoursAnswer({customerText,hours:config.hours,language});
+  return answer && !require("./replyLanguageGuard").clearReplyLanguageMismatch(answer.reply,language)?answer:null;
+}
 function routineReviewTextOnlyState(evidence,reply){
   if(evidence?.pendingClinicalReview!==false||typeof reply!=="string"||!reply.trim())return null;
   return {reply,flagged:false,reviewRequired:false,reviewType:null,bookingReady:false,
@@ -225,4 +240,4 @@ async function persistSalesFollowUpIntent({contactId,inboundId,customerText,inte
     throw error;
   }finally{client.release();}
 }
-module.exports={selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};
+module.exports={recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};

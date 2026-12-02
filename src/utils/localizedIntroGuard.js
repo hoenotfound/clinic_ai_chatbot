@@ -145,4 +145,22 @@ function preserveOriginalIntroFacts(configuredIntro, generatedReply, {language=n
   };
 }
 
-module.exports = { missingProtectedIntroFacts, preserveOriginalIntroFacts };
+// A saved welcome containing only the clinic name is not a commercial
+// offer. Avoid greeting twice if the draft already welcomes the customer
+// to the same clinic. Richer introductions require the complete literal.
+function selectConfiguredIntroduction({configuredIntro,reply,businessName,preserveNaturalReply=false}={}){
+  const intro=String(configuredIntro||"").trim();
+  const draft=String(reply||"");
+  if(!intro)return draft;
+  if(!preserveNaturalReply)return intro+"\n\n"+draft;
+  const start=draft.trimStart();
+  if(start.startsWith(intro)&&(!start.slice(intro.length)||/^\s/u.test(start.slice(intro.length))))return draft;
+  const plain=value=>String(value||"").normalize("NFKC").toLowerCase().replace(/[\p{P}\p{S}\s\uFE0F\u200D]/gu,"");
+  const name=plain(businessName);
+  if(!/^neutrosensetcm(?:centre|center)?$/u.test(name))return intro+"\n\n"+draft;
+  const simple=/^(?:(?:hi|hello|hai|helo|你好|您好))*(?:欢迎来到|歡迎來到|welcometo|selamatdatangke)neutrosensetcm(?:centre|center)?$/u;
+  const opening=/^\s*(?:(?:hi|hello|hai|helo|你好|您好)[\s\p{P}\p{S}\uFE0F\u200D]*)*(?:欢迎来到|歡迎來到|welcome\s+to|selamat\s+datang\s+ke)\s*Neutro\s+Sense\s+TCM(?:\s+Cent(?:re|er))?(?=$|[\s\p{P}\p{S}\uFE0F\u200D])/iu;
+  return simple.test(plain(intro)) && opening.test(draft) ? draft : intro+"\n\n"+draft;
+}
+
+module.exports = { missingProtectedIntroFacts, preserveOriginalIntroFacts, selectConfiguredIntroduction };

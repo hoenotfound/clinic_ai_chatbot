@@ -7,7 +7,7 @@ const STAFF = /^\[Verified STAFF message\]/u;
 const TWO = /\b3\s*d\b.*(?:和|与|及|、|and|&)\s*9\s*d\b|\b9\s*d\b.*(?:和|与|及|、|and|&)\s*3\s*d\b/iu;
 function improveRepeatedPriceClarification({
  customerText,reply,conversationHistory=[],services=[],serviceAliases=[],language="zh",
- allowFirstContext=false,
+ allowFirstContext=false, verifiedContextOnly=false, now=Date.now(),
 }={}) {
  const original=String(reply||"");
  if(!GENERIC.test(original.trim()))return {reply:original,changed:false};
@@ -24,7 +24,19 @@ function improveRepeatedPriceClarification({
  if(!(hasExplicitPriceRequest(customerText)||
       customerTurns.some(t=>hasExplicitPriceRequest(t.content))))
    return {reply:original,changed:false};
- let chosen=safeServiceFromCustomer(customerText,services,serviceAliases);
+ let chosen=null;
+ if(verifiedContextOnly){
+   // Reuse independently bounded pricing context rather than a model guess.
+   const {resolveClarifiedPriceService}=require("./priceClarificationContext");
+   const {resolveEstablishedTreatmentPrice}=require("./priceConversationRecovery");
+   const prior=history.at(-2);
+   const clarified=prior?.role==="assistant" && prior.pricingDeliveredBotMessage===true &&
+     prior.pricingStaffAuthored!==true
+     ? resolveClarifiedPriceService({customerText,conversationHistory:history,services,serviceAliases,now}):null;
+   chosen=clarified?services.find(s=>s.name===clarified):
+     resolveEstablishedTreatmentPrice({customerText,session:history,services,serviceAliases,now});
+   if(!chosen)return {reply:original,changed:false};
+ } else chosen=safeServiceFromCustomer(customerText,services,serviceAliases);
  if(!chosen) {
   const earlier=customerTurns.map(t=>safeServiceFromCustomer(t.content,services,serviceAliases)?.name).filter(Boolean);
   if(new Set(earlier).size===1)chosen=services.find(s=>s.name===earlier[0])||null;
@@ -47,8 +59,9 @@ function improveRepeatedPriceClarification({
  if(!hadPriorClarification && !history.some(t=>t?.role==="assistant") &&
     !customerTurns.slice(0,-1).some(t=>safeServiceFromCustomer(t.content,services,serviceAliases)))
    return {reply:original,changed:false};
- const label=two?"3D 小颜术和9D 逆龄抗衰":chosen.name;
  const locale=String(language||"").toLowerCase();
+ const label=two?"3D 小颜术和9D 逆龄抗衰":verifiedContextOnly
+   ?require("./verifiedPriceReply").localizedPriceServiceName(chosen.name,locale):chosen.name;
  const message=locale.startsWith("en")
    ?"For "+label+", the centre needs to confirm the current price so we don't give you an incorrect amount."
    :locale.startsWith("ms")
