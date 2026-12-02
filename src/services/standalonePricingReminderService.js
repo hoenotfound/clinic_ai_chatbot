@@ -283,25 +283,31 @@ async function dispatch(candidate,offer,options,row,allOffers){
     contact,messageId:row.id,text:sendCaption,
     origin:"ai_media",anchorMessageId:candidate.inbound_id,preSendCheck,
     dispatchTransport:async transport=>{
-      if(!await preSendCheck())
-        return {success:false,unknown:true,ambiguous:true,retryable:false};
+      // A failed /media upload or local validation is not a /messages
+      // request. Use the dispatcher's existing proven-unsent contract.
+      const notSent=code=>({success:false,preProviderCancelled:true,code});
+      const cancelled=()=>notSent("secondary_ai_media_cancelled_before_provider");
+      if(!await preSendCheck())return cancelled();
       if(clinicImage.storedClinicImageRef(offer.imageUrl)){
-        const image=await clinicImage.loadOwnedClinicImage(offer.imageUrl);
-        if(!image || !await preSendCheck())
-          return {success:false,unknown:true,ambiguous:true,retryable:false};
-        const uploaded=await transport.uploadMedia(
-          image.buffer,image.mimeType,image.filename);
+        let uploaded;
+        try{
+          const image=await clinicImage.loadOwnedClinicImage(offer.imageUrl);
+          if(!image)return notSent("secondary_ai_media_preparation_failed");
+          if(!await preSendCheck())return cancelled();
+          uploaded=await transport.uploadMedia(image.buffer,image.mimeType,image.filename);
+        }catch{
+          return notSent("secondary_ai_media_preparation_retryable");
+        }
         if(!uploaded?.success || !/^[0-9]+$/.test(String(uploaded.mediaId||"")))
-          return {success:false,unknown:true,ambiguous:true,retryable:false};
-        if(!await preSendCheck())
-          return {success:false,unknown:true,ambiguous:true,retryable:false};
+          return notSent("secondary_ai_media_preparation_retryable");
+        if(!await preSendCheck())return cancelled();
+        // Never catch an ambiguous customer-message send as a preparation error.
         return transport.sendMediaById("image",uploaded.mediaId,{caption:sendCaption});
       }
-      // External image URLs are accepted only if still present in the
-      // clinic's current approved promotion settings.
+      // External image URLs must still be configured and approved.
       if(!approval.isCurrentApprovedClinicImage({
         imageUrl:offer.imageUrl,kind:"promotion",config:clinicConfig
-      }))return {success:false,unknown:true,ambiguous:true,retryable:false};
+      }))return notSent("secondary_ai_media_preparation_failed");
       return transport.sendImageByUrl(offer.imageUrl,sendCaption);
     }
   });
