@@ -445,10 +445,10 @@ test("sequential sender follow-ups never skip FU1 for FU2 or send after a failed
   assert.doesNotMatch(worker.CANDIDATES_SQL,/newer_rule\.slot_hours/);
 });
 
-test("secondary reminders exclude closed, non-patient and out-of-area enquiries at both SQL gates",()=>{
+test("secondary reminders exclude closed and non-patient enquiries at both SQL gates",()=>{
   for(const sql of [worker.CANDIDATES_SQL,worker.RECHECK_SQL]){
     assert.match(sql,/health\[\[:space:\]\]\+professional/);
-    assert.match(sql,/谢谢/);
+    assert.doesNotMatch(sql,/\^\(谢谢\|謝謝/);
     assert.match(sql,/penang/);
     assert.match(sql,/same_slot\.status='accepted'/);
     assert.match(sql,/same_slot\.slot_hours=rule\.slot_hours/);
@@ -902,20 +902,13 @@ test("Neutro 6h approved treatment video keeps its media without an opt-in capti
  assert.doesNotMatch(saved[2],/我同意通过 WhatsApp 接收 Neutro Sense TCM/);
 });
 
-test("remote goodbye is respected at discovery and immediately before sending",()=>{
+test("remote goodbye or polite thanks alone do not block eligible secondary follow-ups",()=>{
  for(const sql of [worker.CANDIDATES_SQL,worker.RECHECK_SQL]){
-  assert.match(sql,/closing_reply\.whatsapp_message_id IS NOT NULL/);
-  assert.match(sql,/closing_reply\.delivery_status IN \('sent','delivered','read'\)/);
-  assert.match(sql,/closing_reply\.sent_by_username IS NULL/);
-  assert.match(sql,/closing_context\.conversation_id=sc\.id/);
-  assert.match(sql,/柔佛\|新山\|johor/);
-  assert.match(sql,/祝\(你\|您\)/);
-  assert.match(sql,/closing_reply\.created_at,closing_reply\.id/);
-  assert.match(sql,/NOT EXISTS\(\s*SELECT 1 FROM messages closing_reply/);
+  assert.doesNotMatch(sql,/SELECT 1 FROM messages closing_reply/);
+  assert.doesNotMatch(sql,/\^\(谢谢\|謝謝/);
+  assert.match(sql,/whatsapp_opt_out_at IS NULL/);
+  assert.match(sql,/declined_state/);
  }
- // Thanks alone and explicit distance objections remain separate hard stops.
- assert.match(worker.CANDIDATES_SQL,/谢谢\|謝謝/);
- assert.match(worker.RECHECK_SQL,/too\[\[:space:\]\]\+far/);
 });
 
 test("forwarded Before & After photos and routine staff messages do not stop secondary follow-ups",()=>{
