@@ -46,7 +46,7 @@ const { resolveNeutroComboOfferReply, resolveContextualNeutroComboQuestion, reso
 const { resolveApprovedPricingAssessment } = require("./utils/approvedPricingDecision");
 const {finalizePricingMediaAuthority,approvedPackagePricesCurrent,finalApprovedQuoteStatus}=require("./utils/finalPricingMediaAuthority");
 const { resolveVerifiedPriceFollowUpService } = require("./utils/priceFollowUpContext");
-const { ensureVerifiedPriceReply, verifiedPricesForService, guardUnfulfilledPriceQuote, containsApprovedPriceAmount, revalidateEngagedPriceDecision, preserveVerifiedModelQuote, isSafeUnquotedReply, allowsApprovedPromotionWithoutTextQuote } = require("./utils/verifiedPriceReply");
+const { ensureVerifiedPriceReply, verifiedPricesForService, guardUnfulfilledPriceQuote, containsApprovedPriceAmount, revalidateEngagedPriceDecision, preserveVerifiedModelQuote, isSafeUnquotedReply } = require("./utils/verifiedPriceReply");
 const { guardUnconfirmedMediaPromise } = require("./utils/unconfirmedMediaPromiseGuard");
 const { needsUnverifiedPulseDepthReview } = require("./utils/neutroUnverifiedPulseDepth");
 const { improveRepeatedPriceClarification } = require("./utils/repeatedPriceClarification");
@@ -2698,6 +2698,7 @@ async function processIncomingMessage(
     }
 
     let verifiedPricingNonPriceGuidance = "";
+    let verifiedUnquotedPricingReply = null;
     // A real price question must receive an amount even when the model tries
     // to move straight to the assessment. Use only this verified treatment's
     // active configured packages, never a guessed amount or stacked voucher.
@@ -2753,6 +2754,9 @@ async function processIncomingMessage(
       replyOverrideAudit.change("ensureVerifiedPriceReply",reply,priced.reply);
       reply = priced.reply;
       verifiedPricingNonPriceGuidance = priced.verifiedNonPriceGuidance || "";
+      if (approvedPricingDecision && isSafeUnquotedReply(reply))
+        verifiedUnquotedPricingReply=reply;
+
       if (priced.restored && approvedPricingDecision?.source ===
           "customer_returning_treatment_price") {
         const beforeFeeClarification=reply;
@@ -3696,27 +3700,41 @@ async function processIncomingMessage(
       reply=appendRequestedBusinessFacts({customerText:text,reply,language:mediaLanguage,branches:clinicConfig.branches,hours:clinicConfig.hours});
       replyOverrideAudit.change("finalRequestedBusinessFacts",beforeFacts,reply);
     }
-    // Revalidate ordinary approved package facts at the last text boundary,
-    // using the same verifier as the optional media path. No intent recovery
-    // or alternate offer selection happens here. Special text-only answers
-    // and the exact RM68 campaign keep their existing dedicated safeguards.
-    if (pricingAuthorityRequired && approvedPricingDecision?.prices?.length &&
+    // Check final commercial text before any provider submission. Do not
+    // reselect intent or override independently authorized special replies.
+    if (approvedPricingDecision?.prices?.length && pricingAuthorityRequired &&
         !flagged && !bookingReady && !urgentSafety && !keywordReason && !marketingStopQuestion &&
         !isActiveSafetyConcern(text) && !hasClinicalMediaRisk(text) && !isExplicitStaffRequest(text) &&
         !staffPriceConflict && !rejectedModelPricing && !unresolvedAssessmentPrice &&
         !reviewContinuationTextOnly && !rm68CampaignContinuationTextOnly && !fixedAdFirstReply &&
-        !repeatVisitPriceReply && !pelvicPackageComparison && !twoTreatmentQuote && !comboOfferDecision &&
-        !approvedPackagePricesCurrent(approvedPricingDecision,clinicConfig.promotions)) {
+        !repeatVisitPriceReply && !pelvicPackageComparison && !twoTreatmentQuote && !comboOfferDecision) {
       const before=reply;
-      const safeText=mediaLanguage==="ms" ? "Harga promosi terkini perlu disahkan oleh pihak pusat dahulu ya 😊" :
-        mediaLanguage==="en" ? "Our centre needs to confirm the current promotional price first 😊" :
-        "目前的优惠价格需要由门店重新确认哦 😊";
-      reply=appendRequestedBusinessFacts({customerText:text,
-        reply:[safeText,verifiedPricingNonPriceGuidance].filter(Boolean).join("\n\n"),
-        language:mediaLanguage,branches:clinicConfig.branches,hours:clinicConfig.hours});
-      reviewContinuationTextOnly=true;
-      priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
-      replyOverrideAudit.change("finalApprovedPackageChanged",before,reply);
+      const quoteContext={promotions:clinicConfig.promotions,services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases};
+      const current=approvedPackagePricesCurrent(approvedPricingDecision,clinicConfig.promotions);
+      const status=current?finalApprovedQuoteStatus(reply,approvedPricingDecision,quoteContext):"stale";
+      if (!current || status==="unverified") {
+        const safeText=mediaLanguage==="ms" ? "Harga promosi terkini perlu disahkan oleh pihak pusat dahulu ya 😊" :
+          mediaLanguage==="en" ? "Our centre needs to confirm the current promotional price first 😊" :
+          "目前的优惠价格需要由门店重新确认哦 😊";
+        // Repair only the verified commercial answer. Never restore the
+        // original unverified model draft after downstream safety checks.
+        const repaired=current?ensureVerifiedPriceReply({
+          customerText:text,reply:approvedPricingDecision.treatment,treatment:approvedPricingDecision.treatment,
+          pricingDecision:approvedPricingDecision,priceRequested:true,priceOnlyResponse:true,
+          services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
+          promotions:clinicConfig.promotions,resultMedia:clinicConfig.resultMedia,
+          conversationHistory:commercialHistory,language:mediaLanguage,aiFirstReplyAuthority:true,
+        }).reply:null;
+        const repairedValid=repaired && finalApprovedQuoteStatus(repaired,approvedPricingDecision,quoteContext)==="quoted";
+        reply=appendRequestedBusinessFacts({customerText:text,
+          reply:[repairedValid?repaired:safeText,verifiedPricingNonPriceGuidance].filter(Boolean).join("\n\n"),
+          language:mediaLanguage,branches:clinicConfig.branches,hours:clinicConfig.hours});
+        if(!repairedValid){
+          reviewContinuationTextOnly=true;
+          priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
+        }
+        replyOverrideAudit.change(current?"finalApprovedQuoteCorrection":"finalApprovedPackageChanged",before,reply);
+      }
     }
     // Check the text after all transformations. An earlier draft may contain
     // rejected commercial or clinical claims, so never restore it wholesale.
@@ -3757,6 +3775,22 @@ async function processIncomingMessage(
     }
     replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,
       original:originalModelReply,final:reply,outcome:flagged?"needs_human":bookingReady?"booking_ready":"normal"});
+    // Freeze the same final text/media authority before submission. The
+    // selector rechecks live configured package facts once after acceptance.
+    const comboMediaPricingDecision = comboOfferDecision ? resolveNeutroComboMediaPricingDecision({
+      comboOfferDecision,promotions:clinicConfig.promotions,customerText:text,
+      session:recentVerifiedPricingSession(commercialHistory,text),reply,
+    }) : null;
+    const finalPricingPlan = finalizePricingMediaAuthority({
+      authorityRequired:pricingAuthorityRequired,approvedDecision:approvedPricingDecision,
+      comboOfferDecision,comboMediaDecision:comboMediaPricingDecision,twoTreatmentQuote,
+      repeatVisitPriceReply,reply,promotions:clinicConfig.promotions,
+      services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
+      naturalReplyAuthority:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
+      verifiedUnquotedReply:verifiedUnquotedPricingReply,
+      textOnlyReason:reviewContinuationTextOnly||rm68CampaignContinuationTextOnly?"review_continuation_text_only":
+        flagged||bookingReady||urgentSafety||keywordReason||marketingStopQuestion?"safety_or_booking":null,
+    });
     responseAttempted = true;
     const sendOutcome = await sendTrackedText(
       contact,
@@ -3973,24 +4007,6 @@ async function processIncomingMessage(
       }
     }
     {
-      // The combo reply is verified text, but optional media needs its own
-      // matching active price/package authorization. Keep the existing
-      // selector and secondary durable queue as the only sending paths.
-      const comboMediaPricingDecision = resolveNeutroComboMediaPricingDecision({
-        comboOfferDecision,
-        promotions: clinicConfig.promotions,
-        customerText: text,
-        session: comboOfferDecision ? recentVerifiedPricingSession(commercialHistory, text) : null,
-        reply,
-      });
-      // The final accepted reply and its already-approved commercial facts
-      // determine one media plan. The selector never recovers another offer.
-      const finalPricingPlan = finalizePricingMediaAuthority({
-        authorityRequired:pricingAuthorityRequired,approvedDecision:approvedPricingDecision,
-        comboOfferDecision,comboMediaDecision:comboMediaPricingDecision,twoTreatmentQuote,
-        repeatVisitPriceReply,reply,promotions:clinicConfig.promotions,
-        naturalReplyAuthority:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
-      });
       let pricingMediaSkipReason=finalPricingPlan.reason||"not_evaluated";
       const promoBundle = finalPricingPlan.reason ? null : await resolvePricePromotionForReply({
         priceQuery,
@@ -4057,7 +4073,7 @@ async function processIncomingMessage(
           twoTreatmentQuote || comboOfferDecision?.mode === "direct" ||
           shadowPriceException || scopedPackagePrice || numberedPricingSelection) {
         const quotedApprovedPrices = finalPricingPlan.quoteStatus==="quoted" ||
-          finalApprovedQuoteStatus(reply,approvedPricingDecision)==="quoted";
+          finalApprovedQuoteStatus(reply,approvedPricingDecision,{promotions:clinicConfig.promotions,services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases})==="quoted";
         // Fire-and-catch the optional audit: Neon latency must never hold
         // up a WhatsApp/media send or delay an otherwise valid reply.
         void pricingDecisionAuditRepo.recordDecision({
