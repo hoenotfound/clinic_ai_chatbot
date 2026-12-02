@@ -507,3 +507,15 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
  assert.deepEqual(await run({text:"Package A 包含什么？",reply:valid+"\nRM999"}),[valid]);
  assert.deepEqual(await run({text:"哦",reply:"骨盆调理 RM999",owned:false}),[]);
 });
+
+test("unfinished prompts without punctuation and negative or questioning emoji do not silently close",()=>{
+ const {canHonorNoReply}=require("../src/utils/neutroAiReplyAuthority");
+ const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"};
+ const check=(text,prior)=>canHonorNoReply({config,parsed:{structured:true,outcome:"no_reply",details:{}},customerText:text,
+  history:[{role:"assistant",content:prior,pricingDeliveredBotMessage:true},{role:"user",content:text}]});
+ for(const value of ["❓","💰","👎","😡","😢"])assert.equal(check(value,"Have a lovely day!"),false,value);
+ for(const prior of ["请问您想了解哪个疗程","Which treatment would you like to know more about","Harga untuk rawatan yang mana"]){
+  assert.equal(check("Thank you",prior),false,prior);
+ }
+ for(const value of ["谢谢","😄","👍","OK"])assert.equal(check(value,"Have a lovely day!"),true,value);
+});

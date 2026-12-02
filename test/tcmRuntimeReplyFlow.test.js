@@ -90,6 +90,7 @@ function harness({ failDelivery = false } = {}) {
       safeToSend: () => state.allowSend,
       inboundMessageCanSend: () => true,
       settleBeforeSend: async () => state.allowSend,
+      pendingEchoNeedsRetry: () => false,
     },
     getOperationalLabels: () => ({ customerLabel: "Customer", customerSingular: "customer" }),
     clinicConfig: {

@@ -140,7 +140,11 @@ async function flagTerminalFailure(
     const deferred=/^Automatic reply deferred before outbound reservation: AI_REPLY_(?:PENDING_STAFF_ECHO|ELIGIBILITY_UNAVAILABLE)$/u.test(String(job.last_error||""));
     if(deferred && Number.isSafeInteger(Number(job.message_id)) && Number(job.message_id)>0 &&
       typeof contacts.setAiReviewAttention==="function"){
-      const result=await contacts.setAiReviewAttention(job.contact_id,job.message_id,summary,"information",{unansweredOnly:true});
+      const text=String(job.incoming_payload?.text||"");
+      const {hasClinicalMediaRisk}=require("../utils/aiReviewPolicy");
+      const {isActiveSafetyConcern,isUrgentSafetyMessage}=require("../utils/attentionTriggers");
+      const category=hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isUrgentSafetyMessage(text)?"clinical":"information";
+      await contacts.setAiReviewAttention(job.contact_id,job.message_id,summary,category,{unansweredOnly:true});
       // If staff already owns or answered it, the guarded update can be a
       // no-op. The existing Inbox state remains authoritative.
     }else await contacts.setAttention(job.contact_id,true,summary);

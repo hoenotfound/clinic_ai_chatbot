@@ -932,3 +932,16 @@ test("recovered rejected outbound with active WhatsApp retry completes without d
   assert.equal(handled, true);
   assert.deepEqual(calls, [["completed", job.id]]);
 });
+
+test("exhausted pre-reservation deferrals keep a specific review, not a broad permanent hold",async()=>{
+ for(const [text,category] of [["How much?", "information"],["我怀孕了可以做吗","clinical"]]){
+  const calls=[];
+  const job={id:912,contact_id:42,message_id:111,attempts:5,incoming_payload:{text},
+   last_error:"Automatic reply deferred before outbound reservation: AI_REPLY_ELIGIBILITY_UNAVAILABLE"};
+  assert.equal(await flagTerminalFailure(job,{
+   setAiReviewAttention:async(...args)=>calls.push(args),setAttention:async()=>assert.fail("must not create broad hold")
+  },{markTerminal:async(id)=>calls.push(id)}),true);
+  assert.equal(calls[0][0],42);assert.equal(calls[0][1],111);assert.equal(calls[0][3],category);
+  assert.deepEqual(calls[0][4],{unansweredOnly:true});assert.equal(calls[1],912);
+ }
+});
