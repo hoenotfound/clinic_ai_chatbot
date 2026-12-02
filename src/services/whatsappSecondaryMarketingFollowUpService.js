@@ -79,10 +79,7 @@ const FIRST_REPLY_SQL=marketingReplyAnchorSql();
 // The same SQL is inherited by the separately disabled Day4/Day6 path.
 const MARKETING_CUSTOMER_INTENT_SQL=String.raw`
  AND COALESCE(inbound.last_customer_text,'') !~* '(health[[:space:]]+professional[[:space:]]+program|business[[:space:]]+(collaboration|partnership)|医疗专业人员|醫療專業人員|商务合作|商業合作|邀请.{0,50}zoom|邀請.{0,50}zoom)'
- AND NOT (
-  COALESCE(inbound.last_customer_text,'') ~* '(penang|槟城|檳城|johor|jb).{0,35}(branch|分行|分店)'
-  AND COALESCE(inbound.last_customer_text,'') !~* '(petaling jaya|[[:<:]]pj[[:>:]]|kuala lumpur|[[:<:]]kl[[:>:]])'
- )
+ -- Asking whether there is a branch nearer home is not a withdrawal.
 `;
 // Legacy ads-only proof includes historical and cross-number safety checks.
 // Calculate that unchanged predicate once per recent contact instead of
