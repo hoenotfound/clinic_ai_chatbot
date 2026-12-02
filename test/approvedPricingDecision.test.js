@@ -21,7 +21,7 @@ const promotions = [{
   name: "骨盆套餐", linkedService: "骨盆调理", sendOnPriceQuery: true,
   packages: [
     { name: "Package A", imageUrl: "https://example.test/pelvic-a.jpg",
-      caption: "本月限时优惠 现在只需 RM388",
+      caption: "本月限时优惠 RM100 优惠券 原价 RM488 优惠后 RM388",
       pricing: {currency:"MYR",offer:388,normal:488} },
     { name: "Package B", imageUrl: "https://example.test/pelvic-b.jpg",
       caption: "本月限时优惠 现在只需 RM288",
