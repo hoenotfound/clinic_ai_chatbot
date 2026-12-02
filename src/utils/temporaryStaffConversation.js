@@ -1,4 +1,5 @@
 "use strict";
+const {verifiedStaffReplySql}=require("./verifiedStaffReplySql");
 // Reused by live reply handling and every sender's follow-up send checks.
 // Brief staff-led appointment coordination is not the same as a broadcast
 // greeting, promotion, media upload or historical staff chat.
@@ -85,6 +86,7 @@ function temporaryStaffConversationSql(contact="c",inbound="inbound",{appointmen
     AND staff.is_automated_follow_up IS DISTINCT FROM TRUE
     AND COALESCE((to_jsonb(staff)->>'is_forwarded')::boolean,FALSE)=FALSE
     AND staff.delivery_status IS DISTINCT FROM 'failed'
+    AND ${verifiedStaffReplySql("staff")}
     AND (staff.created_at,staff.id)<(${inbound}.created_at,${inbound}.id)
     AND staff.created_at>=${inbound}.created_at-INTERVAL '2 hours'
     AND (staff.media_mime_type IS NULL OR staff.media_mime_type NOT LIKE 'image/%')
