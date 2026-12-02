@@ -1066,7 +1066,7 @@ test("Dec 2 pelvic contextual fee enquiry after result-count and weekend discuss
  const question="了解下你们收费如何";
  const entries=[
   ["user","骨盆调理"],
-  ["assistant","我们的骨盆调理是主要针对骨盆、腰臀紧绷、体态平衡或产后体态的徒手调理项目～每次大约 30–40分钟 😊"],
+  ["assistant","我们的骨盆调理是主要针对骨盆、腰臀紧绷、体态平衡或产后体态的徒手调理项目～每次大约 30–40分钟 😊\n\n中医师会先帮你做一个1对1的体态评估+体验，了解整体体态后再看适合怎样安排。请问你主要是平时久坐腰酸、小腹突出，还是产后想调理体态呢？"],
   ["assistant","这个是我们顾客护理后的 Before & After 😊","https://example.test/result1"],
   ["assistant","再给你看一个顾客护理后的 Before & After 😊","https://example.test/result2"],
   ["user","请问这是多少次的效果？"],
@@ -1077,9 +1077,9 @@ test("Dec 2 pelvic contextual fee enquiry after result-count and weekend discuss
   ["assistant","没问题呀，完全理解 😊 那我们等你方便的时候再安排～如果你之后想过来做1对1体态评估+体验，随时跟我们说，我再帮你确认周末的时间哦 ❤️"],
   ["user",question]
  ];
- const aliases=[...serviceAliases,{alias:"骨盆",officialService:"骨盆调理"}];
+ const aliases=[...serviceAliases,{alias:"骨盆",officialService:"骨盆调理"},{alias:"徒手调理",officialService:"徒手体态调理"},{alias:"产后",officialService:"产后调理"},{alias:"体态评估",officialService:"1对1体态评估"}];
  const history=entries.map(([role,content,image],i)=>({...turn(role,content,(entries.length-1-i)*1000),...(role==="assistant"?{pricingDeliveredBotMessage:true,verifiedOutboundImageUrl:image||null}:{})}));
- const opts={now,services,serviceAliases:aliases,promotions,customerText:question,conversationHistory:history};
+ const opts={now,services:[...services,{name:"徒手体态调理"},{name:"产后调理"},{name:"1对1体态评估"}],serviceAliases:aliases,promotions,customerText:question,conversationHistory:history,complimentaryAssessmentExperienceEnabled:true};
  assert.equal(isolatedVerifiedAmountQuestion(question),true);
  const d=resolveEngagedSingleServicePrice(opts);
  assert.equal(d?.treatment,"骨盆调理");
@@ -1096,4 +1096,15 @@ test("Dec 2 pelvic contextual fee enquiry after result-count and weekend discuss
   assert.equal(resolveEngagedSingleServicePrice({...opts,conversationHistory:modified}),null,JSON.stringify(patch));
  }
  assert.equal(resolveEngagedSingleServicePrice({...opts,promotions:[]}),null);
+});
+
+test("Generic fee enquiry retains a distinct complimentary offer unless the visit reminder is demonstrably deferred",()=>{
+ const {unresolvedIntroAssessmentPriceReference}=require("../src/utils/complimentaryAssessmentExperience");
+ const {isolatedVerifiedAmountQuestion,resolveEngagedSingleServicePrice}=require("../src/utils/aiPricingIntentDecision");
+ const q="了解下你们收费如何";
+ const base=[turn("user","骨盆调理",3000),{...turn("assistant","我们的1对1体态评估+体验是免费的，正式护理另收费。",1000),pricingDeliveredBotMessage:true},turn("user",q,0)];
+ const opts={now,services,serviceAliases,promotions,customerText:q,conversationHistory:base,enabled:true,complimentaryAssessmentExperienceEnabled:true};
+ assert.equal(isolatedVerifiedAmountQuestion(q),true);
+ assert.equal(unresolvedIntroAssessmentPriceReference(opts),true);
+ assert.equal(resolveEngagedSingleServicePrice(opts),null);
 });
