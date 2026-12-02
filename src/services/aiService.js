@@ -706,6 +706,7 @@ function normalizeReplyOptions(optionsOrFirstMessage = false) {
     ...(Array.isArray(optionsOrFirstMessage?.priorClinicalContext) ? {priorClinicalContext:optionsOrFirstMessage.priorClinicalContext.filter(v=>typeof v==="string").slice(-8).map(v=>v.slice(0,600))} : {}),
     replyLanguage: ["en", "ms", "zh"].includes(optionsOrFirstMessage?.replyLanguage)
       ? optionsOrFirstMessage.replyLanguage : null,
+    ...(["recovery_other","language_preference","greeting"].includes(optionsOrFirstMessage?.neutralReplyKind) ? {neutralReplyKind:optionsOrFirstMessage.neutralReplyKind} : {}),
     rm68CampaignDay: ["both","dec6","expired"].includes(optionsOrFirstMessage?.rm68CampaignDay) ? optionsOrFirstMessage.rm68CampaignDay : null,
     ...( ["en","ms","zh"].includes(optionsOrFirstMessage?.languageRequestCandidate) ? {languageRequestCandidate:optionsOrFirstMessage.languageRequestCandidate} : {}),
     strictReplyLanguage: optionsOrFirstMessage?.strictReplyLanguage === true,
