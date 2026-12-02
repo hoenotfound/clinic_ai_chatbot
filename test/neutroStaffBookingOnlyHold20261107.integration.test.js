@@ -19,6 +19,7 @@ test("staff's general question no longer pauses AI; verified appointment work st
   await db.query([
    "CREATE TABLE contacts(id INT PRIMARY KEY);",
    "CREATE TABLE leads(id INT PRIMARY KEY,contact_id INT);",
+   "CREATE TABLE outbound_message_evidence(message_id INT,origin TEXT);",
    "CREATE TABLE messages(id INT PRIMARY KEY,contact_id INT,role TEXT,content TEXT,sent_by_username TEXT,whatsapp_message_id TEXT,is_automated_follow_up BOOLEAN DEFAULT FALSE,is_forwarded BOOLEAN DEFAULT FALSE,media_mime_type TEXT,delivery_status TEXT,created_at TIMESTAMPTZ);",
    "CREATE TABLE lead_activities(id SERIAL PRIMARY KEY,lead_id INT,metadata JSONB);",
    "INSERT INTO contacts(id) VALUES(1),(2),(3),(4),(5);",
