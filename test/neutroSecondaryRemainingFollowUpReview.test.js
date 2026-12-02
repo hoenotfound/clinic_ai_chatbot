@@ -9,9 +9,9 @@ test("48h/66h marketing checks keep sender, consent and latest customer intent",
  for(const sql of [marketing.CANDIDATES_SQL,marketing.RECHECK_SQL]){
    assert.match(sql,/m\.content AS last_customer_text/);
    assert.match(sql,/inbound\.last_customer_text/);
-   assert.match(sql,/谢谢/);
+   assert.doesNotMatch(sql,/\^\(谢谢\|謝謝/);
    assert.match(sql,/health\[\[:space:\]\]\+professional/);
-   assert.match(sql,/penang/);
+   assert.doesNotMatch(sql,/penang\|槟城\|檳城\|johor\|jb/);
    assert.match(sql,/consent\.consent_scope='treatment_followups_and_related_offers'/);
    assert.match(sql,/whatsapp_sender_coexistence_history_messages/);
    assert.match(sql,/booking_lead/);

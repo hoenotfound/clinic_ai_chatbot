@@ -81,7 +81,11 @@ test("model sales decisions require current evidence; reopening requires a genui
  const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"};
  const decide=(text,state,extra={},verifiedReopen=false)=>salesFollowUpIntent({config,customerText:text,verifiedReopen,parsed:{
    structured:true,outcome:"normal",details:{salesFollowUpIntent:state,salesFollowUpEvidence:text},...extra}});
- assert.equal(decide("哦！太远了","declined"),"declined");
+ for(const value of ["哦！太远了","我stay ipoh","我在penang的","Sorry ur place is a bit far for me"]){
+   assert.equal(decide(value,"declined"),null,value);
+   assert.equal(decide(value,"deferred"),null,value);
+ }
+ assert.equal(decide("离我家远，所以不去了。谢谢你","declined"),"declined");
  assert.equal(decide("等确定了，我再联系你","deferred"),"deferred");
  assert.equal(decide("Ok","declined"),null);
  assert.equal(decide("How much?","reopened",{priceQuery:true}),null);

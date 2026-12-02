@@ -114,15 +114,14 @@ const config={
 };
 test("verified secondary deferrals persist and protect later reminders",()=>{
  for(const text of [
-  "ok谢谢，有需要再预约","我考虑考虑","我在JB的",
-  "哦，不好意思，谢谢你 我在JB的",
+  "ok谢谢，有需要再预约","我考虑考虑",
   "没事哦，我先解决痛的问题之后再来调整骨盆Ok吗？",
  ]){
   const decision=classifyVerifiedTreatmentTurn({text,clinicConfig:config});
   assert.equal(decision?.status,"deferred",text);
   assert.equal(isStoppedDecision(decision.status),true,text);
  }
- for(const text of ["我在JB的，你们有分行吗？","我考虑一下，但是价格多少？",
+ for(const text of ["我在JB的","哦，不好意思，谢谢你 我在JB的","我在JB的，你们有分行吗？","我考虑一下，但是价格多少？",
   "我在JB的 3D多少钱","我在JB的，价钱多少","我住在JB，可以安排线上评估吗",
   "我考虑考虑 价钱多少", "I am in JB can you explain",
   "Can I book tomorrow?", "第一次体验后又是什么价格？"]){

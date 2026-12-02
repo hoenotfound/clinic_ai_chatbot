@@ -18,6 +18,7 @@ const {inferConfiguredServiceFromText,normalizeServiceText}=require("../utils/se
 const {hasClinicalMediaRisk}=require("../utils/aiReviewPolicy");
 const {quietHoursStatus,normalizeQuietHours}=require("../utils/quietHours");
 const realtimeEvents=require("../utils/realtimeEvents");
+const {personalizePricingCaption}=require("../utils/neutroRemoteLeadContext");
 
 const PRIMARY="neutro";
 const SECONDARY="neutro_secondary";
@@ -185,9 +186,12 @@ function select(candidate,options){
     sendBothPelvicPackages:options.sendBothPelvicPackages,
   });
   const only=matched.service;
-  return result.offers?.every(offer=>
-    String(offer.serviceName||"").normalize("NFKC").toLowerCase()===only)
-    ?result:{offers:[],reason:"customer_treatment_changed"};
+  if(!result.offers?.every(offer=>
+    String(offer.serviceName||"").normalize("NFKC").toLowerCase()===only))
+    return {offers:[],reason:"customer_treatment_changed"};
+  const offers=result.offers.map(offer=>({...offer,
+    sendCaption:personalizePricingCaption(offer.caption,customerTexts,language)}));
+  return {...result,offer:offers[0]||null,offers};
 }
 function publish(row){
   if(row?.id)realtimeEvents.publish("conversation_changed",{
@@ -222,22 +226,27 @@ async function safeContact(candidate){
   return contact;
 }
 async function dispatch(candidate,offer,options,row,allOffers){
+  const sendCaption=row.content??offer.sendCaption??offer.caption;
   const originalRecipient=candidate.whatsapp_number;
+  let preflightCode="preflight";
+  const blocked=code=>{preflightCode=code;return false;};
   const preSendCheck=async()=>{
     const live=settings();
     if(!live || live.activatedAt!==options.activatedAt ||
-       !live.senderKeys.includes(candidate.whatsapp_sender_key) ||
-       !beforeEnd(candidate) || quietHoursStatus(new Date(),live.quietHours).active)
-      return false;
+       !live.senderKeys.includes(candidate.whatsapp_sender_key))
+      return blocked("pricing_configuration_changed");
+    if(!beforeEnd(candidate))return blocked("pricing_service_window_ended");
+    if(quietHoursStatus(new Date(),live.quietHours).active)
+      return blocked("pricing_quiet_hours");
     const fresh=await safeContact(candidate);
-    if(!fresh || fresh.whatsapp_number!==originalRecipient)return false;
+    if(!fresh || fresh.whatsapp_number!==originalRecipient)return blocked("pricing_sender_or_contact_changed");
     // Preserve the secondary AI media review/approval hold used by normal
     // promotional media. Text permission alone never authorizes images.
     if(candidate.whatsapp_sender_key===SECONDARY &&
        !(await contactsRepo.canSendAutomaticReviewMedia(candidate.contact_id)))
-      return false;
+      return blocked("pricing_media_review_hold");
     const still=await repo.stillEligible(candidate,row.id,options,offer);
-    if(!still)return false;
+    if(!still)return blocked("pricing_live_eligibility_changed");
     const selected=select(candidate,options);
     // Staff may have just sent the graphic from the WhatsApp Business App,
     // using a different R2 key. Recheck immediately before the Meta call.
@@ -245,53 +254,64 @@ async function dispatch(candidate,offer,options,row,allOffers){
     if(manual.action!=="clear"){
       if(manual.action==="review")await staffReview(candidate,manual.reason);
       else await repo.recordDecision(candidate,"skipped:"+manual.reason);
-      return false;
+      return blocked("pricing_staff_image_"+manual.action);
     }
-    return selected.offers.length===allOffers.length &&
+    const sameOffer=selected.offers.length===allOffers.length &&
       selected.offers.some(item=>
         item.packageName===offer.packageName &&
-        item.imageUrl===offer.imageUrl && item.caption===offer.caption);
+        item.imageUrl===offer.imageUrl && item.caption===offer.caption &&
+        item.sendCaption===offer.sendCaption && sendCaption===(item.sendCaption??item.caption));
+    return sameOffer || blocked("pricing_offer_changed");
   };
   const contact=await safeContact(candidate);
-  if(!contact || !await preSendCheck())return {success:false,cancelled:true};
+  if(!contact)return {success:false,cancelled:true,code:"pricing_sender_or_contact_changed"};
+  if(!await preSendCheck())return {success:false,cancelled:true,code:preflightCode};
 
   if(candidate.whatsapp_sender_key===PRIMARY){
     // The original primary sender/policy path already verifies sender identity,
     // marketing purpose, the service window and the image receipt.
-    return channelMessaging.sendImageByUrl(contact,offer.imageUrl,offer.caption,{
+    const result=await channelMessaging.sendImageByUrl(contact,offer.imageUrl,sendCaption,{
       purpose:"marketing",currentMessageId:row.id,preSendCheck
     });
+    return result?.cancelled===true && preflightCode!=="preflight" ? {...result,code:preflightCode}:result;
   }
   if(candidate.whatsapp_sender_key!==SECONDARY)return {success:false,cancelled:true};
 
   // Secondary MUST NOT call channelMessaging's legacy media path. It uses
   // its own sender-bound transport, billing reservations and verified WAMIDs.
-  return sendSecondaryStaffText({
-    contact,messageId:row.id,text:offer.caption,
+  const result=await sendSecondaryStaffText({
+    contact,messageId:row.id,text:sendCaption,
     origin:"ai_media",anchorMessageId:candidate.inbound_id,preSendCheck,
     dispatchTransport:async transport=>{
-      if(!await preSendCheck())
-        return {success:false,unknown:true,ambiguous:true,retryable:false};
+      // A failed /media upload or local validation is not a /messages
+      // request. Use the dispatcher's existing proven-unsent contract.
+      const notSent=code=>({success:false,preProviderCancelled:true,code});
+      const cancelled=()=>notSent("secondary_ai_media_cancelled_before_provider");
+      if(!await preSendCheck())return cancelled();
       if(clinicImage.storedClinicImageRef(offer.imageUrl)){
-        const image=await clinicImage.loadOwnedClinicImage(offer.imageUrl);
-        if(!image || !await preSendCheck())
-          return {success:false,unknown:true,ambiguous:true,retryable:false};
-        const uploaded=await transport.uploadMedia(
-          image.buffer,image.mimeType,image.filename);
+        let uploaded;
+        try{
+          const image=await clinicImage.loadOwnedClinicImage(offer.imageUrl);
+          if(!image)return notSent("secondary_ai_media_preparation_failed");
+          if(!await preSendCheck())return cancelled();
+          uploaded=await transport.uploadMedia(image.buffer,image.mimeType,image.filename);
+        }catch{
+          return notSent("secondary_ai_media_preparation_retryable");
+        }
         if(!uploaded?.success || !/^[0-9]+$/.test(String(uploaded.mediaId||"")))
-          return {success:false,unknown:true,ambiguous:true,retryable:false};
-        if(!await preSendCheck())
-          return {success:false,unknown:true,ambiguous:true,retryable:false};
-        return transport.sendMediaById("image",uploaded.mediaId,{caption:offer.caption});
+          return notSent("secondary_ai_media_preparation_retryable");
+        if(!await preSendCheck())return cancelled();
+        // Never catch an ambiguous customer-message send as a preparation error.
+        return transport.sendMediaById("image",uploaded.mediaId,{caption:sendCaption});
       }
-      // External image URLs are accepted only if still present in the
-      // clinic's current approved promotion settings.
+      // External image URLs must still be configured and approved.
       if(!approval.isCurrentApprovedClinicImage({
         imageUrl:offer.imageUrl,kind:"promotion",config:clinicConfig
-      }))return {success:false,unknown:true,ambiguous:true,retryable:false};
-      return transport.sendImageByUrl(offer.imageUrl,offer.caption);
+      }))return notSent("secondary_ai_media_preparation_failed");
+      return transport.sendImageByUrl(offer.imageUrl,sendCaption);
     }
   });
+  return result?.cancelled===true && preflightCode!=="preflight" ? {...result,code:preflightCode}:result;
 }
 async function sendOne(candidate,offer,options,allOffers){
   // Reuse only a provably unsent queued claim. For a fresh request, claim the
@@ -338,10 +358,15 @@ async function sendOne(candidate,offer,options,allOffers){
       await repo.recordDecision(candidate,"deferred:"+String(result.code||"preflight")).catch(()=>{});
       if(retry && Number(retry.attempts)>=3){
         await repo.recordDecision(candidate,"preflight_exhausted:"+offer.packageName).catch(()=>{});
+        // This was provably not sent. Surface the decision and cancelled message
+        // in Inbox/Follow-up Health without placing a contact-wide attention hold.
         return {sent:false,review:true};
       }
       return {sent:false,nextAt:retry?.retry_after||null};
     }
+    // Another worker or receipt may have changed the row. Never overwrite it.
+    await repo.recordDecision(candidate,"review:preflight_state_changed").catch(()=>{});
+    return {sent:false,review:true};
   }
   const rejected=result?.definitivelyRejected===true &&
     result?.unknown!==true && result?.ambiguous!==true;

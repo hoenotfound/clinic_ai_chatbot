@@ -481,6 +481,32 @@ test("ordinary delivery failure can be retried and returns to sent state", async
   expectNoUnexpectedApi(apiState);
 });
 
+test("queued and exhausted pricing reminders show legible unsent labels without Retry", async ({ page }) => {
+  const message = (id, status, error) => ({
+    id, role: "assistant", content: "Verified promotion RM388", sent_by_username: "Follow-up automation",
+    created_at: isoAgo(0.5), whatsapp_message_id: null,
+    delivery_status: status, delivery_error: error, media_url: null,
+    media_base64: null, media_mime_type: null,
+  });
+  const apiState = await installOperationalApi(page, {
+    initialMessages: [
+      inboundMessage(),
+      message(2, "queued", "Pricing image not sent: pre-provider block (pricing_media_review_hold)."),
+      message(3, "cancelled", "Pricing image not sent: pre-provider retries exhausted. Staff review required."),
+    ],
+  });
+  await page.goto("/inbox");
+  await openInboxConversation(page);
+  for (const label of ["Queued · not sent yet", "Not sent"]) {
+    const status = page.getByText(label, { exact: true });
+    await expect(status).toBeVisible();
+    const color = await status.evaluate(node => getComputedStyle(node).color);
+    expect(color).not.toBe("rgb(255, 255, 255)");
+  }
+  await expect(page.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
+  expectNoUnexpectedApi(apiState);
+});
+
 test("policy-blocked delivery failure explains the restriction and hides Retry", async ({ page }) => {
   const apiState = await installOperationalApi(page, {
     initialMessages: [

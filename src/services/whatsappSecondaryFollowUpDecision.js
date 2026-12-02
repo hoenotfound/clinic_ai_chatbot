@@ -6,8 +6,7 @@ const {resolveFollowUpTreatment,isBarePostpartumConcernAnswer}=require("./whatsa
 // A clear withdrawal pauses reminders even when the customer does not repeat
 // a treatment name. Do not interpret questions such as "I don't know how" or
 // "不是很清楚" as a refusal.
-// A clear distance objection pauses sales reminders without opting out of
-// customer-requested replies. Travel-distance questions are not objections.
+// Distance is context, not withdrawal; explicit deferral/decline is separate.
 const DISTANCE_OBJECTION=/^(?:(?:太|很|好)(?:远|遠)(?:了|啦|咯|啊)?|(?:(?:it(?:'s| is)|that(?:'s| is))\s+)?too\s+far(?:\s+(?:away|for\s+me))?|terlalu\s+jauh|jauh\s+(?:sangat|lah|la))[。.!！\s😊🙏]*$/iu;
 const DISTANCE_OBJECTION_SQL=String.raw`^(?:(太|很|好)(远|遠)(了|啦|咯|啊)?|((it.s|it is|that.s|that is)[[:space:]]+)?too[[:space:]]+far([[:space:]]+(away|for[[:space:]]+me))?|terlalu[[:space:]]+jauh|jauh[[:space:]]+(sangat|lah|la))[[:space:]。.!！😊🙏]*$`;
 const WITHDRAWN=[
@@ -18,8 +17,6 @@ const WITHDRAWN=[
 // Do not create new reminders after a polite decision to contact us later.
 // A question or an explicit new request is not a deferral.
 const POLITE_FUTURE_BOOKING=/(?:有需要(?:我)?(?:再|就)(?:预约|預約|联系|聯繫|找你|通知)|(?:之后|之後|下次|下回)(?:有需要)?再(?:来|來|安排|预约|預約)|(?:我|让|讓)?先(?:解决|解決).{0,30}(?:之后|之後|再来|再來)|(?:我)?(?:再)?考虑考虑|(?:我)?(?:再)?考慮考慮|(?:i(?:'ll| will)?|we(?:'ll| will)?)\s*(?:book|contact|reach out)\s*(?:when|if)\s*(?:needed|ready|later)|(?:let me decide later))/iu;
-const REMOTE_JOHOR_STATEMENT=/^(?:(?:哦|噢|啊|sorry|不好意思|oh)[，,\s]*)?(?:我(?:是|在|住在)?|i(?:'m| am)\s+(?:in|from)\s+)?(?:jb|johor(?:\s+bahru)?|新山|柔佛|penang|槟城|檳城)(?:的|哦|啊|呢|啦|咯|呀|了)?[。.!！\s😊🙏]*$/iu;
-const POLITE_REMOTE_CLOSING=/^(?:(?:哦|噢|啊|嗯|sorry|不好意思|oh|ok|谢谢(?:你)?|謝謝(?:你)?|thank\s+you|thanks|tq|terima\s+kasih)[，,、.!！。\s😊🙏]*){1,5}(?:我(?:是|在|住在)?|i(?:'m| am)\s+(?:in|from)\s+)?(?:jb|johor(?:\s+bahru)?|新山|柔佛|penang|槟城|檳城)(?:的|哦|啊|呢|啦|咯|呀|了)?[。.!！\s😊🙏]*$/iu;
 function customerPolitelyDeferred(value) {
   // Location alone is not opt-out: do not suppress a price, service or
   // scheduling question just because a customer happens to live in JB.
@@ -27,8 +24,7 @@ function customerPolitelyDeferred(value) {
   const deferCare=/先(?:解决|解決).{0,35}(?:之后|之後).{0,20}再(?:来|來)/u.test(value);
   if(deferCare && !currentQuestion && !/(?:今天|明天|today|tomorrow)/iu.test(value))return true;
   if(currentQuestion || /[?？]/u.test(value))return false;
-  return POLITE_FUTURE_BOOKING.test(value) ||
-    REMOTE_JOHOR_STATEMENT.test(value) || POLITE_REMOTE_CLOSING.test(value);
+  return POLITE_FUTURE_BOOKING.test(value);
 }
 const DEFERRED=/(?:^(?:我|让我|讓我|先|暂时|暫時)?(?:再)?(?:考虑|考慮)(?:一下|看看|下|先)?[吧哦啊。.!！\s😊]*$|^(?:我再|我会再|我會再|迟点|遲點|过后|過後|之后|之後)(?:联系|聯繫|找|告诉|告訴|回复|回覆|通知)你|(?:let me (?:think|consider)|i(?:'ll| will) (?:let you know|get back(?: to you)?|contact you)|saya (?:akan )?(?:hubungi|beritahu) (?:nanti|kemudian)))/iu;
 
@@ -57,7 +53,7 @@ function classifyVerifiedTreatmentTurn({text,clinicConfig}={}){
    if(replacement)return {status:"selected",treatment:replacement};
    return {status:"declined",treatment:null};
  }
- if(DISTANCE_OBJECTION.test(value) || DEFERRED.test(value) || customerPolitelyDeferred(value))
+ if(DEFERRED.test(value) || customerPolitelyDeferred(value))
    return {status:"deferred",treatment:null};
  // "产后" by itself describes a concern, not a verified switch to the
  // separately named postpartum treatment. Keep the earlier signed choice.

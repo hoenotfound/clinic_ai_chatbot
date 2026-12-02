@@ -173,6 +173,7 @@ function createClinicalReviewEvidenceReader(read,{reuseVeto=false}={}){
 // Model intent changes sales eligibility only. It cannot change consent,
  // ownership, appointments or delivery permission. Source evidence is the
  // exact current inbound, and reopened interest must be a real new enquiry.
+const {isDistanceOnlyTurn}=require("./neutroRemoteLeadContext");
 function salesFollowUpIntent({config,parsed,customerText,keywordReason,urgentSafety,marketingStopQuestion,verifiedReopen=false}={}){
   if(!usesNaturalReplyAuthority(config)||parsed?.structured!==true||parsed.flagged||
     parsed.reviewRequired||parsed.languageCorrectionFailed||
@@ -185,6 +186,7 @@ function salesFollowUpIntent({config,parsed,customerText,keywordReason,urgentSaf
   if(intent==="declined"||intent==="deferred"){
     if(parsed.serviceQuery||parsed.priceQuery||parsed.packageQuery||parsed.bookingReady||
       parsed.details?.appointmentScheduling||/[?？]/u.test(text))return null;
+    if(isDistanceOnlyTurn(text))return null;
     // Acknowledgements are not independent evidence of a decline.
     if(/^(?:ok(?:ay)?|yes|no|can|sure|thanks|thank you|好的?|嗯|可以|谢谢|謝謝|boleh|baik|ya|[\p{Extended_Pictographic}\uFE0F\u200D\s]+)[.!。！\s]*$/iu.test(text))return null;
     return intent;
