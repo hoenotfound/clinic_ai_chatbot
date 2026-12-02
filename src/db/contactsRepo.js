@@ -1,4 +1,5 @@
 const { pool } = require("./db");
+const {verifiedStaffReplySql}=require("../utils/verifiedStaffReplySql");
 const {deliveryOnlyAttentionSql}=require("../utils/whatsappSecondaryDeliveryOnly");
 const { secondaryLegacyStaffCutoff } = require("../services/whatsappSecondaryLegacyStaffPolicy");
 const { normalizeWhatsappNumber } = require("../utils/whatsappPhoneNormalization");
@@ -1134,6 +1135,7 @@ async function returnToAi(id, expectedUpdatedAt = null) {
         AND staff_reply.role = 'assistant'
         AND staff_reply.sent_by_username IS NOT NULL
         AND staff_reply.is_automated_follow_up = false
+        AND ${verifiedStaffReplySql("staff_reply")}
         AND NOT EXISTS (
           SELECT 1 FROM outbound_message_evidence fallback
           WHERE fallback.message_id = staff_reply.id
@@ -1344,7 +1346,7 @@ async function setAttention(
            SELECT 1 FROM messages staff
            WHERE staff.contact_id=c.id AND staff.role='assistant'
              AND staff.sent_by_username IS NOT NULL
-             AND COALESCE(staff.delivery_status,'pending')<>'failed'
+             AND ${verifiedStaffReplySql("staff")}
              AND (staff.created_at,staff.id)>(inbound.created_at,inbound.id)
          )
        )`:""}
@@ -1400,7 +1402,7 @@ async function setAiReviewAttention(id, inboundMessageId, summary, category = "c
            SELECT 1 FROM messages staff
            WHERE staff.contact_id=c.id AND staff.role='assistant'
              AND staff.sent_by_username IS NOT NULL
-             AND COALESCE(staff.delivery_status,'pending')<>'failed'
+             AND ${verifiedStaffReplySql("staff")}
              AND (staff.created_at,staff.id)>(inbound.created_at,inbound.id)
          )
        )`:""}
