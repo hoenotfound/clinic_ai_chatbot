@@ -15,6 +15,7 @@ const {
 } = require("./services/metaAdReplyContextService");
 const {
   getPendingAiHandoffContact,
+  getRecoverableAiHandoff,
   pauseAiForHumanHandoff,
 } = require("./services/aiHandoffService");
 const {
@@ -250,7 +251,7 @@ async function sendTrackedText(
   origin = "ai_reply",
   { canSend = null, processingJobId = null, latePreSendCheck = null,
     interactiveButtons = null, recoveryContinuationButtons = null, reviewReplyToInboundMessageId = null,
-    deferPendingCheck = null } = {}
+    deferPendingCheck = null, replyBatchPrefixJobIds = [] } = {}
 ) {
   const guarded = typeof canSend === "function";
 
@@ -335,6 +336,7 @@ async function sendTrackedText(
       content: text,
       origin,
       interactiveButtons, recoveryContinuationButtons,
+      ...(replyBatchPrefixJobIds.length ? {replyBatchPrefixJobIds} : {}),
     });
     if (reservation.alreadyStarted) {
       const err = new Error(
@@ -607,7 +609,7 @@ function canGenerateAutomatedReplyForIncoming(item) {
   return true;
 }
 
-async function processIncomingBatch(items, { onItemProcessed = () => {} } = {}) {
+async function processIncomingBatch(items, { onItemProcessed = () => {}, isRecovery = false } = {}) {
   const batch = dedupeIncomingBatch(items);
   if (!batch.length) return;
 
@@ -644,6 +646,7 @@ async function processIncomingBatch(items, { onItemProcessed = () => {} } = {}) 
       suppressAutoReply: !isReplyTarget,
       forceFirstMessage: isReplyTarget && (firstMessageWasSuppressed || recovered?.firstMessageWasSuppressed === true),
       inheritedKeywordReason: recovered?.urgentSafety === true ? URGENT_SAFETY_REASON : inheritedKeywordReason,
+      replyBatchPrefixJobIds: isRecovery ? [] : batch.slice(0,index).map(prior=>prior.processingJobId).filter(Boolean),
     });
 
     if (result?.wasFirstMessage || recovered?.firstMessageWasSuppressed === true) firstMessageWasSuppressed = true;
@@ -729,6 +732,7 @@ async function processIncomingMessage(
     suppressAutoReply = false,
     forceFirstMessage = false,
     inheritedKeywordReason = null,
+    replyBatchPrefixJobIds = [],
   } = {}
 ) {
   const preclaimed = item?.incoming && item?.contact && item?.savedInbound
@@ -847,6 +851,24 @@ async function processIncomingMessage(
       ? () => aiReplyCancellation.safeToSend(aiCancellationKey, aiCancellationToken) &&
         aiReplyCancellation.inboundMessageCanSend(savedInbound.id)
       : null;
+
+    // A durable pending acknowledgement is separate from ordinary AI work.
+    // Never reopen the synthetic handoff or bypass the secondary sender gate.
+    if (processingJobId && incoming.__pendingAiHandoff && !secondaryContact) {
+      const pending = await getRecoverableAiHandoff(contact.id,processingJobId,savedInbound.id);
+      if (!pending || !pending.pending_handoff_text || !automatedRepliesEnabled()) return {wasFirstMessage,keywordReason};
+      if (canSendAutomatedReply && !canSendAutomatedReply()) {
+        deferPendingCheck();
+        return {wasFirstMessage,keywordReason};
+      }
+      responseAttempted = true;
+      await sendTrackedText(pending,pending.pending_handoff_text,"ai_reply",{
+        processingJobId,canSend:canSendAutomatedReply,deferPendingCheck,
+        reviewReplyToInboundMessageId:savedInbound.id,
+        latePreSendCheck:async()=>Boolean(await getRecoverableAiHandoff(contact.id,processingJobId,savedInbound.id)),
+      });
+      return {wasFirstMessage,keywordReason};
+    }
 
     // A customer's own explicit RM68 enquiry may classify the lead even
     // when secondary conversation AI is disabled. No outbound action or
@@ -3327,7 +3349,9 @@ async function processIncomingMessage(
           : "AI handed off this conversation.";
       const pausedContact = await pauseAiForHumanHandoff(
         contact.id,
-        handoffReason
+        handoffReason,
+        processingJobId && !secondaryContact ? {jobId:processingJobId,inboundId:savedInbound.id,
+          text:fallbackHandoffReply(text,null,{urgent:urgentSafety||isActiveSafetyConcern(text),language:mediaLanguage})} : null
       );
       if (!pausedContact) return { wasFirstMessage, keywordReason };
 
@@ -3884,7 +3908,7 @@ async function processIncomingMessage(
       reply,
       "ai_reply",
       { canSend: canSendAutomatedReply, processingJobId,deferPendingCheck,
-        reviewReplyToInboundMessageId: savedInbound.id }
+        replyBatchPrefixJobIds, reviewReplyToInboundMessageId: savedInbound.id }
     );
     if (sendOutcome.sendResult.cancelled) {
       console.log(
@@ -4715,6 +4739,9 @@ async function processIncomingMessage(
         }
       } catch (attentionErr) {
         console.error("Failed to flag the conversation after processing failure:", attentionErr);
+        // The durable outbound fence is reconciled before any recovery replay.
+        // Without a recorded review or a send, do not complete the inbound job.
+        if (processingJobId) throw attentionErr;
       }
     }
     return { wasFirstMessage, keywordReason };
