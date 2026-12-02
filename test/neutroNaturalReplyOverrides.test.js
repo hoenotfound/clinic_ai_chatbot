@@ -140,7 +140,7 @@ test("real repeated-price boundary runs after special price selection and disabl
  const now=Date.now(),generic="请问您想了解哪个护理配套的收费呢？";
  const history=[{role:"user",content:"多少钱？",pricingCreatedAtMs:now-30000},{role:"assistant",content:"请问你想了解哪一项疗程的价格呢？我可以帮你确认 😊",pricingCreatedAtMs:now-20000,pricingDeliveredBotMessage:true},{role:"user",content:"骨盆调理",pricingCreatedAtMs:now-1000}];
  for(const sender of ["primary","secondary"]){
-  for(const [extra,expected] of [[{},true],[{approvedPricingDecision:{type:"price"}},false],[{repeatVisitPriceReply:{mode:"before_promo"}},false],[{isContextualResultOutcomeQuestion:()=>true},false],[{bookingReady:true},false]]){
+  for(const [extra,expected] of [[{},true],[{approvedPricingDecision:{type:"price"}},false],[{repeatVisitPriceReply:{mode:"before_promo"}},false],[{isContextualResultOutcomeQuestion:()=>true},false],[{hasIndependentResultRequest:()=>true},false],[{bookingReady:true},false]]){
    const ctx={...require("../src/utils/neutroAiReplyAuthority"),improveRepeatedPriceClarification,console:{warn(){}},
     replyOverrideAudit:{change(){}},clinicConfig:{...config,services:[{name:"骨盆调理"}],serviceAliases:[]},
     contact:{whatsapp_sender_key:sender},commercialHistory:history,text:"骨盆调理",reply:generic,mediaLanguage:"zh",
@@ -155,6 +155,78 @@ test("real repeated-price boundary runs after special price selection and disabl
    assert.equal(ctx.packageQuery,!expected);
    assert.equal(ctx.serviceQuery,!expected);
    assert.equal(ctx.reply===generic,!expected);
+  }
+ }
+});
+
+test("named price plus location is recognized without treating symptom position as an address",()=>{
+ const {isBusinessLocationQuestion}=require("../src/utils/verifiedPricingBusinessFacts");
+ for(const q of ["How much is pelvic correction and location?","Price for pulse wave and location?","Berapa harga rawatan pelvis dan lokasi?","骨盆调理多少钱，还有地址？"]){
+  assert.equal(isBusinessLocationQuestion(q),true,q);
+ }
+ for(const q of ["How much is the pain and location?","How much is pelvic correction? Where is my pain located?","Where is the swelling located?"]){
+  assert.equal(isBusinessLocationQuestion(q),false,q);
+ }
+});
+test("explicit result photos remain eligible for existing checks even alongside pricing",()=>{
+ const {isContextualResultOutcomeQuestion,hasIndependentResultRequest}=require("../src/utils/resultMediaTrigger");
+ for(const q of ["How much for pelvic correction? Can I see before and after photos?","骨盆调理多少钱？可以看效果图吗？","Berapa harga? Boleh tengok gambar hasil?"]){
+  assert.equal(hasIndependentResultRequest(q),true,q);
+  assert.equal(isContextualResultOutcomeQuestion(q),false,q);
+ }
+ for(const q of ["How much for pelvic correction?","How much? Don't send before and after photos.","多少钱？不要发效果图"]){
+  assert.equal(hasIndependentResultRequest(q),false,q);
+ }
+});
+test("the same price question grammar recognizes an earlier multilingual clarification",()=>{
+ const {resolveClarifiedPriceService}=require("../src/utils/priceClarificationContext");
+ const services=[{name:"骨盆调理"}];
+ for(const question of ["请问您想了解哪款护理配套的收费呢？","Which service's price would you like to know?","Kos untuk rawatan yang mana ya?"]){
+  const history=[{role:"user",content:"多少钱？"},{role:"assistant",content:question,pricingDeliveredBotMessage:true},{role:"user",content:"骨盆调理"}];
+  assert.equal(resolveClarifiedPriceService({customerText:"骨盆调理",conversationHistory:history,services}),"骨盆调理",question);
+ }
+});
+test("hours validation retains greetings, not a new affirmative claim or arbitrary symbols",()=>{
+ const {confirmedBusinessHoursAnswer,verifyBusinessHoursDraft}=require("../src/utils/verifiedPricingBusinessFacts");
+ const facts=confirmedBusinessHoursAnswer({customerText:"Opening hours?",hours:config.hours,language:"en"});
+ for(const draft of ["Yes! "+facts.reply,"Of course! "+facts.reply,"✅ "+facts.reply,"❌ "+facts.reply,facts.reply+" 👍"]){
+  assert.equal(verifyBusinessHoursDraft(draft,facts,{allowNeutralCourtesy:true}),false,draft);
+ }
+ assert.equal(verifyBusinessHoursDraft("Hello! "+facts.reply+" Thanks!",facts,{allowNeutralCourtesy:true}),true);
+});
+test("actual final language boundary retains only independently verified existing promotional permission",async()=>{
+ const fs=require("node:fs"),vm=require("node:vm");
+ const server=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=server.indexOf("    // Check the text after all transformations.");
+ const end=server.indexOf("    // Reopening sales is a positive action:",start);
+ assert.ok(start>0&&end>start);
+ const promotions=[{name:"Pulse Wave",linkedService:"脉冲波调理",sendOnPriceQuery:true,validFrom:"2000-01-01",validUntil:"2999-12-31",
+   imageUrl:"https://example.test/pulse.jpg",caption:"Offer price RM388",pricing:{currency:"MYR",offer:388}}];
+ const configured={...config,promotions,services:[{name:"脉冲波调理"}],serviceAliases:[{officialService:"脉冲波调理",alias:"pulse wave"}]};
+ const {verifiedPricesForService}=require("../src/utils/verifiedPriceReply");
+ const finalAuthority=require("../src/utils/finalPricingMediaAuthority");
+ const decision={type:"price",treatment:"脉冲波调理",source:"current_customer",prices:verifiedPricesForService("脉冲波调理",promotions)};
+ assert.ok(decision.prices?.length);
+ for(const sender of ["primary","secondary"]){
+  for(const [priorTextOnly,approved,expected] of [[false,decision,true],[true,decision,false],[false,null,false]]){
+   const reviews=[];
+   const ctx={...require("../src/utils/neutroAiReplyAuthority"),...require("../src/utils/replyLanguageGuard"),...finalAuthority,
+    clinicConfig:configured,customerText:"How much is pulse wave and location?",text:"How much is pulse wave and location?",mediaLanguage:"en",
+    reply:"脉冲波护理优惠价是三百八十八令吉，我们的地址需要确认。",
+    flagged:false,bookingReady:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:null,fixedAdFirstReply:null,
+    staffPriceConflict:false,rejectedModelPricing:false,unresolvedAssessmentPrice:false,repeatVisitPriceReply:null,pelvicPackageComparison:null,twoTreatmentQuote:null,comboOfferDecision:null,
+    rm68CampaignContinuationTextOnly:false,reviewRequired:false,reviewContinuationTextOnly:priorTextOnly,
+    pricingAuthorityRequired:true,approvedPricingDecision:approved,commercialHistory:[],
+    contact:{id:1,whatsapp_sender_key:sender},savedInbound:{id:2},contactsRepo:{setAiReviewAttention:async(...args)=>reviews.push(args)},
+    priceQuery:true,packageQuery:false,serviceQuery:true,serviceQuerySource:"model",replyOverrideAudit:{change(){}},console};
+   await vm.runInNewContext("(async()=>{\n"+server.slice(start,end)+"\n})()",ctx);
+   assert.ok(ctx.reply.includes(config.branches[0].address),ctx.reply);
+   assert.equal(ctx.priceQuery,expected);
+   assert.equal(ctx.reviewContinuationTextOnly,!expected);
+   assert.equal(ctx.serviceQuery,false);
+   assert.equal(reviews.length,approved?0:1);
+   if(expected)assert.equal(finalAuthority.finalizePricingMediaAuthority({authorityRequired:true,approvedDecision:approved,reply:ctx.reply,
+    promotions,services:configured.services,serviceAliases:configured.serviceAliases}).reason,null);
   }
  }
 });
