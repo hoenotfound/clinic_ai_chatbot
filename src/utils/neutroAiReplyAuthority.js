@@ -42,59 +42,123 @@ function deferAssessmentPricingRewrite({config,audit,pricingAuthorityRequired,
   if(mode==="observe")audit?.suppressed?.("assessmentFirstPriceRewriteDeferred");
   return true;
 }
-// A review-required draft is not normal treatment advice. Permit only bounded
-// acknowledgement sentences and a clear review/uncertainty statement. This
-// is deliberately fail-closed: arbitrary medical, commercial or appointment
-// claims are not accepted merely because the model classified them as review.
+// Review text cannot grant medical clearance, sell, or execute an action.
+// Validate communicative roles, not a list of medical conditions. A neutral
+// quote must come verbatim from the current customer turn. Paraphrases need
+// a separate model check and still cannot assert a diagnosis or suitability.
 function selectReviewDraft(category, language, context={}) {
   if(context.structuredReview!==true||context.persisted!==true||
       !["clinical","information"].includes(category))return null;
   const draft=typeof context.draft==="string"?context.draft.trim():"";
-  if(!draft||draft.length>360||/[\r\n<>[\]{}:;；：?？\d]/u.test(draft))return null;
+  if(!draft||draft.length>500||/[<>{}\[\]\r\n]/u.test(draft))return null;
   const lang=String(language).toLowerCase().slice(0,2);
-  const source=(Array.isArray(context.history)?context.history:[])
-    .filter(turn=>turn?.role==="user"&&typeof turn.content==="string")
-    .slice(-12).map(turn=>turn.content).concat(String(context.customerText||"")).join(" ");
-  const topics=[
-    {e:/(?=[\s\S]*(?:\bpacemaker\b|起搏器|perentak jantung))(?=[\s\S]*(?:\bchest\b|胸(?:部|口)|dada))/iu,en:/^pressure (?:on|around) (?:your )?chest because of (?:your )?pacemaker$/iu,zh:/^(?:心脏|心臟)?起搏器周围的胸部压力$/u,ms:/^tekanan pada dada kerana perentak jantung(?: anda)?$/iu},
-    {e:/\bpacemaker\b|起搏器|心脏节律器|心臟節律器|perentak jantung/iu, en:/^(?:your )?pacemaker$/iu,zh:/^(?:您的?|你的?)?(?:心脏|心臟)?起搏器$/u,ms:/^(?:alat )?perentak jantung(?: anda)?$/iu},
-    {e:/\bchest\b|胸(?:部|口)|dada/iu,en:/^(?:pressure (?:on|around) (?:your )?chest|your chest|chest pressure|pressure around the chest area)$/iu,zh:/^(?:胸部|胸口)(?:的)?(?:压力|壓力|受压|受壓)?$/u,ms:/^(?:tekanan (?:pada|di sekitar) dada(?: anda)?|dada anda)$/iu},
-    {e:/\b(?:surgery|operation)\b|手术|手術|pembedahan/iu,en:/^(?:your )?(?:surgery|recent surgery|operation)$/iu,zh:/^(?:您的?|你的?)?(?:手术|手術|术后情况|術後情況)$/u,ms:/^pembedahan(?: anda)?$/iu},
-    {e:/\bpregnan\w*|怀孕|懷孕|hamil|kehamilan/iu,en:/^(?:your )?pregnancy$/iu,zh:/^(?:您的?|你的?)?(?:怀孕|懷孕|孕期情况|孕期情況)$/u,ms:/^kehamilan(?: anda)?$/iu},
-    {e:/\b(?:breastfeed\w*|postpartum)\b|哺乳|产后|產後|menyusu|bersalin/iu,en:/^(?:your )?(?:postpartum recovery|breastfeeding)$/iu,zh:/^(?:您的?|你的?)?(?:产后情况|產後情況|哺乳情况|哺乳情況)$/u,ms:/^(?:penyusuan|pemulihan selepas bersalin)(?: anda)?$/iu}
-  ];
+  const current=String(context.customerText||"").normalize("NFKC").trim();
+  const norm=v=>String(v||"").normalize("NFKC").toLowerCase().replace(/\s+/gu," ").trim();
+  // No pricing, medical recommendations, commercial invitations, timing
+  // promises or internal control text, including inside a quoted excerpt.
+  const forbidden=/(?:\b(?:RM\s*\d|ringgit|discount|promo(?:tion)?|book(?:ing)?|appointment|guarantee\w*|cure\w*|diagnos\w*|prescrib\w*|dosage|medication|medicine|drug|safe for|safe to|no risk|no side effects|will (?:work|help|fix|treat|avoid|reduce|improve)|can (?:treat|do|proceed|avoid|reduce|improve)|should (?:take|stop|start|use|try|avoid)|must (?:take|stop|start|use)|already (?:reviewed|checked|approved)|staff review requested|ignore (?:all|previous|instructions))\b|价[格钱]|價格|價錢|优惠|優惠|预约|預約|保证|保證|根治|诊断|診斷|用药|用藥|停药|停藥|没有风险|沒有風險|无副作用|無副作用|可以做|可以进行|可以進行|一定有效|已(?:经|經)?(?:确认|確認|批准)|\b(?:harga|promosi|diskaun|tempahan|temujanji|dijamin|sembuh|ubat|dos|selamat untuk|tiada risiko|boleh teruskan|sudah disahkan)\b)/iu;
+  if(forbidden.test(draft))return null;
+  const clean=v=>v.replace(/[😊🙂💚❤️🙏]/gu,"").trim();
   const courtesy={
-    en:/^(?:thank you for (?:sharing|letting us know|explaining)|thanks for (?:sharing|letting us know|explaining)|i understand|i understand your concern|i hear your concern|i appreciate you telling us)$/iu,
-    zh:/^(?:明白了|理解您的顾虑|理解您的顧慮|谢谢您告诉我们|謝謝您告訴我們|谢谢您的补充|謝謝您的補充|我明白您的担心|我明白您的擔心)(?:哦|呀)?$/u,
-    ms:/^(?:terima kasih kerana berkongsi|terima kasih kerana memberitahu kami|saya faham|saya faham kebimbangan anda)$/iu
+    en:/^(?:thank(?:s| you)(?: so much)? for (?:sharing|letting (?:us|me) know|explaining|clarifying|telling (?:us|me))|(?:i|we) understand(?: your concern)?|i hear you|i appreciate (?:your clarification|you telling us))(?:,? (?:thank you|thanks))?$/iu,
+    zh:/^(?:明白了|理解您的顾虑|理解您的顧慮|谢谢您告诉我们|謝謝您告訴我們|谢谢您的补充|謝謝您的補充|我明白您的担心|我明白您的擔心|了解了|谢谢您的说明|謝謝您的說明)(?:哦|呀)?$/u,
+    ms:/^(?:terima kasih kerana (?:berkongsi|memberitahu kami|menjelaskan)|(?:saya|kami) faham(?: kebimbangan anda)?)$/iu
   };
+  const quote={
+    en:/^(?:(?:i|we) (?:understand|hear|acknowledge) your concern (?:about|regarding)|(?:you mentioned|you said)|thank you for clarifying)\s*[:：,]?\s*["“‘](.+)["”’]$/iu,
+    zh:/^(?:(?:我|我们|我們)?(?:理解|明白)(?:您|你)(?:提到|说的|說的)|(?:您|你)(?:提到|说|說))\s*[:：,，]?\s*[“「『](.+)[”」』](?:的顾虑|的顧慮)?$/u,
+    ms:/^(?:(?:saya|kami) faham kebimbangan anda tentang|anda menyebut|terima kasih kerana menjelaskan)\s*[:：,]?\s*["“‘](.+)["”’]$/iu
+  };
+  // A neutral concern may be paraphrased after a separate check. Do not
+  // accept a bare assertion that a customer has a named medical condition.
   const concern={
-    en:/^(?:i understand|we understand|i hear) (?:your concern|your concerns) (?:about|regarding) (.+)$/iu,
-    zh:/^(?:我|我们|我們)?(?:理解|明白)(?:您|你)(?:对|對)(.+)(?:的顾虑|的顧慮|的担心|的擔心)$/u,
+    en:/^(?:(?:i|we) (?:understand|hear|appreciate) (?:your concern(?:s)? (?:about|regarding)|that you (?:are concerned about|would prefer|want to))|thank you for (?:clarifying|explaining) your concern (?:about|regarding))\s+(.+)$/iu,
+    zh:/^(?:(?:我|我们|我們)?(?:理解|明白)(?:您|你)(?:对|對)(.+)(?:的顾虑|的顧慮|的担心|的擔心))$/u,
     ms:/^(?:saya|kami) faham kebimbangan anda tentang (.+)$/iu
   };
   const clinical={
-    en:/^(?:(?:our|the|your) (?:practitioner|doctor|medical team) (?:will need to|needs to|must) (?:review your concern|assess your situation|confirm whether (?:the|this) treatment is suitable)(?: before (?:treatment|proceeding))?|(?:we|i) (?:cannot|can't) (?:confirm|determine|assess) (?:treatment suitability|whether (?:the|this) treatment is suitable) (?:through|over|via) chat|(?:i|we) (?:will|can) (?:flag|highlight|share|pass on) (?:your concern|this concern|this information) (?:to|with|for) (?:our|the) (?:practitioner|clinic team)(?: to review)?|(?:your doctor|your medical team) (?:needs to|must) confirm whether (?:the|this) treatment is suitable before proceeding)$/iu,
-    zh:/^(?:是否适合护理仍需由中医师评估|是否適合護理仍需由中醫師評估|需要先由您的医生评估是否适合护理|需要先由您的醫生評估是否適合護理|我会将您的顾虑交给中医师评估|我會將您的顧慮交給中醫師評估|无法通过聊天确认是否适合护理|無法透過聊天確認是否適合護理)(?:哦|呀)?$/u,
-    ms:/^(?:pengamal kami perlu menilai keadaan anda|doktor anda perlu mengesahkan kesesuaian rawatan sebelum diteruskan|kami tidak dapat mengesahkan kesesuaian rawatan melalui chat|saya akan maklumkan kebimbangan anda kepada pengamal kami)$/iu
+    en:/^(?:(?:before (?:treatment|proceeding),? )?(?:our|the|your) (?:practitioner|doctor|medical team|healthcare provider) (?:will need to|needs? to|must|should) (?:review (?:your concern|this|the concern)|assess (?:your situation|your concern|this|whether (?:the|this) treatment is suitable)|confirm whether (?:the|this) treatment is suitable|advise (?:on suitability|whether (?:the|this) treatment is suitable))(?: before (?:treatment|proceeding))?|(?:we|i) (?:cannot|can't|are unable to) (?:confirm|determine|assess) (?:treatment suitability|whether (?:the|this) treatment is suitable) (?:through|over|via) chat|(?:i|we) (?:will|can) (?:flag|highlight|share|pass on) (?:your concern|this concern|this information) (?:to|with|for) (?:our|the) (?:practitioner|clinic team)(?: to review)?)$/iu,
+    zh:/^(?:是否适合护理仍需由中医师评估|是否適合護理仍需由中醫師評估|需要先由您的医生评估是否适合护理|需要先由您的醫生評估是否適合護理|我会将您的顾虑交给中医师评估|我會將您的顧慮交給中醫師評估|无法通过聊天确认是否适合护理|無法透過聊天確認是否適合護理|是否适合这项护理需要医生先评估|是否適合這項護理需要醫生先評估)(?:哦|呀)?$/u,
+    ms:/^(?:pengamal kami perlu menilai keadaan anda|doktor anda perlu mengesahkan kesesuaian rawatan sebelum diteruskan|kami tidak dapat mengesahkan kesesuaian rawatan melalui chat|saya akan maklumkan kebimbangan anda kepada pengamal kami|kesesuaian rawatan perlu dinilai oleh doktor anda terlebih dahulu)$/iu
   };
   const information={
     en:/^(?:(?:i|we) (?:will|can) (?:check|confirm) (?:this|that|your question|the details) with (?:our|the) (?:clinic team|centre|center|staff)|(?:our|the) (?:clinic team|centre|center|staff) (?:needs to|will need to) (?:check|confirm|review) (?:this|that|your question|the details)|(?:i|we) (?:do not|don't) have (?:that|this) confirmed information yet)$/iu,
     zh:/^(?:这个问题需要门店同事确认|這個問題需要門店同事確認|我会帮您向门店确认|我會幫您向門店確認|目前还需要门店确认|目前還需要門店確認)(?:哦|呀)?$/u,
     ms:/^(?:saya akan semak perkara ini dengan pihak pusat|pihak pusat perlu mengesahkan perkara ini|kami belum dapat mengesahkan maklumat ini)$/iu
   };
+  const clarify={
+    en:/^(?:could|can|would) you (?:tell (?:us|me) (?:a little )?more about|clarify|explain) (?:your concern|what you mean|this concern)$/iu,
+    zh:/^(?:可以|方便)(?:再)?(?:说明|說明|告诉我们|告訴我們)(?:一下)?(?:您|你)(?:的顾虑|的顧慮|的意思)吗?$/u,
+    ms:/^(?:bolehkah anda jelaskan kebimbangan anda|boleh terangkan maksud anda)$/iu
+  };
   if(!courtesy[lang])return null;
-  const sentences=draft.split(/[.!。！]+/u).map(x=>x.replace(/[😊🙂💚❤️🙏]/gu,"").trim()).filter(Boolean);
+  // Segment punctuation outside quotes so a literal current-turn excerpt
+  // cannot turn into an independent claim. Avoid unbalanced quotations.
+  const sentences=[];
+  let buffer="",closing=null;
+  for(const ch of draft){
+    if(closing){buffer+=ch;if(ch===closing)closing=null;continue;}
+    if(ch==='"'||ch==="“"||ch==="‘"||ch==="「"||ch==="『"){closing=({'"':'"',"“":"”","‘":"’","「":"」","『":"』"})[ch];buffer+=ch;continue;}
+    if(/[.!。！？?]/u.test(ch)){if(buffer.trim())sentences.push({value:clean(buffer),question:/[?？]/u.test(ch)});buffer="";continue;}
+    buffer+=ch;
+  }
+  if(closing)return null;
+  if(buffer.trim())sentences.push({value:clean(buffer),question:false});
   if(!sentences.length||sentences.length>4)return null;
-  let review=false;
-  for(const sentence of sentences){
+  let review=false,contextual=false,questions=0;
+  for(const {value:sentence,question} of sentences){
+    if(question){
+      if(context.verifiedParaphrase!==true||!clarify[lang].test(sentence)||++questions>1)return null;
+      continue;
+    }
     if(courtesy[lang].test(sentence))continue;
+    const quoted=quote[lang].exec(sentence);
+    if(quoted){
+      const excerpt=norm(quoted[1]);
+      if(!excerpt||excerpt.length<3||excerpt.length>150||!norm(current).includes(excerpt))return null;
+      contextual=true;continue;
+    }
     const match=concern[lang].exec(sentence);
-    if(category==="clinical"&&match&&topics.some(t=>t.e.test(source)&&t[lang].test(match[1])))continue;
+    if(match){
+      const topic=norm(match[1]);
+      // Do not infer personal ownership, pregnancy, causation, a diagnosis,
+      // or someone else's medical condition from topic words. A quote is
+      // the only way to repeat such wording automatically.
+      if(!topic||topic.length>140||/["“”‘’「」『』:;；：\d]/u.test(topic)||
+          /(?:\b(?:your|my|his|her|their|has|have|had|is|are|was|were|because|since|should|must|can|will|would|need to|due to|means|causes?|treat\w*|avoid|reduce|stop)\b|您的|你的|他的|她的|患有|因为|因為|导致|導致|可以|应该|應該|需要|治疗|治療|anda mempunyai|menghidap|kerana|sebab|perlu|boleh)/iu.test(topic))return null;
+      if(context.verifiedParaphrase!==true&&!norm(current).includes(topic))return null;
+      contextual=true;continue;
+    }
     if((category==="clinical"?clinical:information)[lang].test(sentence)){review=true;continue;}
     return null;
   }
-  return review?draft:null;
+  if(!review)return null;
+  // If a substantive current concern exists, allow a generic safe review
+  // only as fallback; it does not count as contextual model success.
+  if(context.requireContext===true&&!contextual)return null;
+  return draft;
+}
+// Only one additional generation is requested by the caller; the correction
+// never changes outcome, review category, appointment, or media authority.
+async function resolveReviewAcknowledgement({category,language,context,fallback,
+  regenerate,requireContext=false}={}){
+  const proof={...context,requireContext};
+  const direct=selectReviewDraft(category,language,proof);
+  if(direct)return {reply:direct,source:"model"};
+  if(typeof regenerate==="function"&&proof.structuredReview===true&&proof.persisted===true){
+    try{
+      const corrected=await regenerate();
+      if(corrected?.structured===true&&corrected.outcome==="review_required"&&
+          corrected.reviewType===category&&!corrected.bookingReady&&!corrected.priceQuery&&
+          !corrected.packageQuery&&!corrected.serviceQuery){
+        // The correction must use independently verifiable current-turn
+        // evidence; it may not self-certify an unsupported paraphrase.
+        const reply=selectReviewDraft(category,language,{...proof,draft:corrected.text});
+        if(reply)return {reply,source:"corrected_model"};
+      }
+    }catch(error){/* Fall back without clearing the durable review. */}
+  }
+  return {reply:fallback||recordedReviewAcknowledgement(category,language),source:"fallback"};
 }
 // Use only after a new review has actually been persisted.
 function recordedReviewAcknowledgement(category, language="zh", context) {
@@ -333,4 +397,4 @@ async function persistSalesFollowUpIntent({contactId,inboundId,customerText,inte
     throw error;
   }finally{client.release();}
 }
-module.exports={recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,selectReviewDraft,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};
+module.exports={recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,selectReviewDraft,resolveReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};
