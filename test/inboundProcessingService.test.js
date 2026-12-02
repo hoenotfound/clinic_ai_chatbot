@@ -945,3 +945,39 @@ test("exhausted pre-reservation deferrals keep a specific review, not a broad pe
   assert.deepEqual(calls[0][4],{unansweredOnly:true});assert.equal(calls[1],912);
  }
 });
+
+test("partial processing only retries unresolved items",async()=>{
+ const completed=[],failed=[];
+ const repo={markCompleted:async id=>completed.push(id),markFailed:async(id)=>{failed.push(id);return {id,attempts:1};}};
+ const items=[{processingJobId:1},{processingJobId:2},{processingJobId:3}];
+ await assert.rejects(processClaimedBatch(items,async(batch,progress)=>{
+  progress.onItemProcessed(batch[0]);throw Error("pending echo");
+ },repo),/pending echo/);
+ assert.deepEqual(completed,[1]);assert.deepEqual(failed,[2,3]);
+});
+test("newer outbound activity prevents outdated recovery while preserving the unanswered review",async()=>{
+ const job={id:101,contact_id:42,message_id:202,attempts:2,incoming_payload:{text:"How much?"}};
+ const calls=[];
+ const repository={
+  claimRecoverable:async()=>[job],getOutboundAttempt:async()=>null,
+  hasNewerOutboundAttempt:async(cid,mid)=>{calls.push(["check",cid,mid]);return true;},
+  getJobContext:async()=>({savedInbound:{content:"How much?"}}),
+  markCompleted:async id=>calls.push(["completed",id]),listExhausted:async()=>[],
+  markFailed:async()=>assert.fail("unexpected failure")
+ };
+ await runInboundProcessingRecovery({repository,
+  resumeJob:async()=>({processingJobId:101,contact:{id:42},incoming:{channel:"whatsapp",from:"60120009999"}}),
+  contacts:{setAiReviewAttention:async(...args)=>{calls.push(["review",...args]);return {mode:"ai"};}},
+  processBatch:async()=>assert.fail("must not send stale reply")
+ });
+ assert.deepEqual(calls[0],["check",42,202]);
+ assert.equal(calls[1][0],"review");assert.equal(calls[1][2],202);
+ assert.equal(calls[1][4],"information");assert.deepEqual(calls[2],["completed",101]);
+});
+test("exhausted recovery after a restart preserves clinical transcript even without last_error",async()=>{
+ const calls=[];
+ const job={id:913,contact_id:42,message_id:112,attempts:5,incoming_payload:{mediaType:"audio"},last_error:null};
+ const repository={getJobContext:async()=>({savedInbound:{content:"🎤 我怀孕了可以做吗"}}),markTerminal:async id=>calls.push(id)};
+ assert.equal(await flagTerminalFailure(job,{setAiReviewAttention:async(...args)=>{calls.push(args);return {mode:"ai"};},setAttention:async()=>assert.fail("broad hold")},repository),true);
+ assert.equal(calls[0][3],"clinical");assert.equal(calls[1],913);
+});
