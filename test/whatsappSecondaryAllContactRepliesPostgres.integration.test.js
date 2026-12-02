@@ -107,6 +107,65 @@ test("secondary all-contact AI replies accept only post-switch inbound on the co
       await db.query("UPDATE contacts SET whatsapp_opt_out_at=NULL WHERE id=$1",[historical.id]);
     }
 
+    // A prior delivery failure and an unrelated informational review may
+    // coexist with a fresh customer text; promotional permission is separate.
+    const failure=(await db.query(
+      "INSERT INTO messages(contact_id,role,content,delivery_status,delivery_error) VALUES($1,'assistant','Earlier failed reply','failed','Provider rejected') RETURNING id",
+      [historical.id])).rows[0].id;
+    const fresh=await inbound(historical,new Date().toISOString());
+    const info=(await db.query(
+      "INSERT INTO ai_review_items(contact_id,inbound_message_id,category,summary,status) VALUES($1,$2,'information','Earlier administrative question','pending') RETURNING id",
+      [historical.id,newMessage])).rows[0].id;
+    await db.query("UPDATE contacts SET needs_attention=TRUE,attention_reason='Delivery failed: Provider rejected',delivery_attention_message_id=$2 WHERE id=$1",[historical.id,failure]);
+    const freshArgs={database:db,env:directEnv,inboundMessageId:fresh,allowAutomaticFreshReply:true};
+    assert.equal(await isSecondaryAiReplyEligible(historical.id,freshArgs),true);
+    assert.equal(await isSecondaryAiReplyEligible(historical.id,{...freshArgs,outboundMessageId:draft}),true);
+    assert.equal(await isSecondaryAiReplyEligible(historical.id,{...freshArgs,allowAutomaticFreshReply:false}),false);
+    assert.equal(await isSecondaryAiReplyEligible(historical.id,{...freshArgs,inboundMessageId:newMessage}),false);
+    assert.equal(await isSecondaryAutomationEligible(historical.id,freshArgs),false,"no promotional authorization");
+    assert.equal(await isSecondaryAiReplyEligible(historical.id,{...freshArgs,env}),false,"legacy billing policy unchanged");
+    await db.query("UPDATE ai_review_items SET category='clinical' WHERE id=$1",[info]);
+    assert.equal(await isSecondaryAiReplyEligible(historical.id,freshArgs),false,"clinical review remains protected");
+    await db.query("UPDATE ai_review_items SET category='information' WHERE id=$1",[info]);
+    await db.query("UPDATE contacts SET mode='human' WHERE id=$1",[historical.id]);
+    assert.equal(await isSecondaryAiReplyEligible(historical.id,freshArgs),false);
+    await db.query("UPDATE contacts SET mode='ai',whatsapp_opt_out_at=NOW() WHERE id=$1",[historical.id]);
+    assert.equal(await isSecondaryAiReplyEligible(historical.id,freshArgs),false);
+    await db.query("UPDATE contacts SET whatsapp_opt_out_at=NULL WHERE id=$1",[historical.id]);
+    await db.query("UPDATE messages SET content='📎 [unreadable]' WHERE id=$1",[fresh]);
+    assert.equal(await isSecondaryAiReplyEligible(historical.id,freshArgs),false);
+    await db.query("UPDATE messages SET content='Hello' WHERE id=$1",[fresh]);
+    const latest=await inbound(historical,new Date().toISOString());
+    assert.equal(await isSecondaryAiReplyEligible(historical.id,freshArgs),false,"superseded inbound cannot use exception");
+    assert.equal(await isSecondaryAiReplyEligible(historical.id,{...freshArgs,inboundMessageId:latest}),true);
+    assert.equal((await db.query("SELECT needs_attention FROM contacts WHERE id=$1",[historical.id])).rows[0].needs_attention,true);
+    assert.equal((await db.query("SELECT delivery_status FROM messages WHERE id=$1",[failure])).rows[0].delivery_status,"failed");
+    await db.query("DELETE FROM ai_review_items WHERE id=$1",[info]);
+    await db.query("UPDATE contacts SET needs_attention=FALSE,attention_reason=NULL,delivery_attention_message_id=NULL WHERE id=$1",[historical.id]);
+
+    // Same-turn staff suppression requires accepted human-authored evidence.
+    const {hasStaffReplyAfter}=require("../src/db/messagesRepo");
+    const checkStaff=()=>hasStaffReplyAfter(historical.id,latest,db.query.bind(db));
+    assert.equal(await checkStaff(),false);
+    const outgoing=(await db.query("INSERT INTO messages(contact_id,role,content,sent_by_username,delivery_status,whatsapp_message_id) VALUES($1,'assistant','Follow-up','Follow-up automation','sent','wamid.staff-proof-test') RETURNING id",[historical.id])).rows[0].id;
+    assert.equal(await checkStaff(),false,"named automation is not staff");
+    await db.query("UPDATE messages SET sent_by_username='Consent request automation' WHERE id=$1",[outgoing]);
+    assert.equal(await checkStaff(),false);
+    await db.query("UPDATE messages SET sent_by_username='staff',is_automated_follow_up=TRUE WHERE id=$1",[outgoing]);
+    assert.equal(await checkStaff(),false,"automation flag beats username");
+    await db.query("UPDATE messages SET is_automated_follow_up=FALSE WHERE id=$1",[outgoing]);
+    for(const status of ["failed","queued","cancelled","unknown"]){
+      await db.query("UPDATE messages SET delivery_status=$2 WHERE id=$1",[outgoing,status]);
+      assert.equal(await checkStaff(),false,status+" is not a verified staff reply");
+    }
+    await db.query("UPDATE messages SET delivery_status='pending',whatsapp_message_id=NULL WHERE id=$1",[outgoing]);
+    assert.equal(await checkStaff(),false,"local draft is not provider acceptance");
+    await db.query("UPDATE messages SET whatsapp_message_id='wamid.staff-proof-test' WHERE id=$1",[outgoing]);
+    assert.equal(await checkStaff(),true,"accepted staff reply prevents duplicate AI");
+    await db.query("UPDATE messages SET sent_by_username='WhatsApp Business App',delivery_status=NULL WHERE id=$1",[outgoing]);
+    assert.equal(await checkStaff(),true,"accepted Business App echo remains staff");
+    await db.query("DELETE FROM messages WHERE id=$1",[outgoing]);
+
     // #8946: an informational Meta 131060 placeholder must not silence the
     // customer's next readable message. The review remains pending for staff.
     const unavailable=(await db.query(
