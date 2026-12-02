@@ -377,11 +377,11 @@ function secondaryResolvedTransientDeliveryAttentionSql(alias = "c", outboundMes
   )`;
 }
 
-// A fresh customer-authored text may continue past an older, independently
-// linked delivery alert in delivery-only mode. The alert stays visible and
-// the earlier failed/unknown message is never retried. Do not grant this
-// exception to a template, media job, scheduled reminder or historical replay.
-function freshDirectReplyDeliveryAttentionSql(alias, inboundMessageSql, env){
+// A fresh sender-verified customer turn can continue past an older linked
+// delivery alert. Preserve the existing no-review inbound-media permission,
+// but only readable text may additionally coexist with an information review.
+// No outbound media job, template, historical replay or old send is authorized.
+function freshDirectReplyDeliveryAttentionSql(alias, inboundMessageSql, env, allowAutomaticFreshReply=false){
   if(!deliveryOnlyEnabled(env) || !/^\$[1-9][0-9]*$/.test(inboundMessageSql||""))return "FALSE";
   return `(
     ${alias}.mode='ai' AND ${alias}.takeover_by IS NULL
@@ -404,7 +404,12 @@ function freshDirectReplyDeliveryAttentionSql(alias, inboundMessageSql, env){
         AND fresh.role='user' AND fresh.whatsapp_message_id LIKE 'wamid.%'
         AND fresh.source_created_at>NOW()-INTERVAL '24 hours'
         AND fresh.source_created_at<=NOW()
-        AND fresh.media_mime_type IS NULL AND fresh.media_url IS NULL
+        AND (
+          NOT EXISTS (SELECT 1 FROM ai_review_items any_pending
+            WHERE any_pending.contact_id=${alias}.id AND any_pending.status='pending')
+          OR (${allowAutomaticFreshReply ? "TRUE" : "FALSE"}
+            AND fresh.media_mime_type IS NULL AND fresh.media_url IS NULL)
+        )
         AND NULLIF(BTRIM(fresh.content),'') IS NOT NULL
         AND fresh.content NOT LIKE '📎 [%'
         AND fresh.is_forwarded IS DISTINCT FROM TRUE
@@ -438,7 +443,7 @@ function secondaryReplyAttentionAllowedSql(alias = "c", { allowReviewContinuatio
     -- Anchorless ownership indicators retain their existing display semantics.
     -- A real anchored reply must not bypass the fresh-inbound proof.
     OR ${inboundMessageSql == null ? deliveryOnlyAttentionSql(alias,env) : "FALSE"}
-    OR ${allowAutomaticFreshReply ? freshDirectReplyDeliveryAttentionSql(alias,inboundMessageSql,env) : "FALSE"}
+    OR ${freshDirectReplyDeliveryAttentionSql(alias,inboundMessageSql,env,allowAutomaticFreshReply)}
     OR ${deliveryOnlyEnabled(env)?"FALSE":secondaryResolvedTransientDeliveryAttentionSql(alias,outboundMessageSql)}
     OR ${deliveryOnlyEnabled(env)?"FALSE":reviewedDeliveryAttentionSql(alias,env,inboundMessageSql,{allowInboxAiReview:allowAutomaticFreshReply,allowAutomaticFreshReply,outboundMessageSql})}
     ${allowReviewContinuation ? `OR (
