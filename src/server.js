@@ -3430,6 +3430,7 @@ async function processIncomingMessage(
     let bookingDurationMinutes = 0;
     let appointmentCustomerHistory = [];
     let appointmentStaffHistory = [];
+    let previousVerifiedSchedulingPrompt = null;
     const verifiedExistingBooking = Boolean(
       verifiedBookingForHours?.acceptedStaffOffer ||
       (verifiedBookingForHours?.appointmentAt &&
@@ -3458,7 +3459,7 @@ async function processIncomingMessage(
           ? String(item.content||"") : null;
       };
       const inboundAt = new Date(savedInbound.created_at || Date.now()).getTime();
-      const previousVerifiedSchedulingPrompt=trustedSchedulingPrompt(priorAppointmentHistory.at(-1),inboundAt);
+      previousVerifiedSchedulingPrompt=trustedSchedulingPrompt(priorAppointmentHistory.at(-1),inboundAt);
       appointmentCustomerHistory = priorAppointmentHistory
         .filter(item => item?.role === "user")
         .slice(-20)
@@ -3508,7 +3509,7 @@ async function processIncomingMessage(
         const previousAssistant = (Array.isArray(history) ? history : [])
           .slice().reverse().find(item => item?.role === "assistant");
         if (canRecoverBookingReady({customerText:text,
-          previousAssistantText:previousVerifiedSchedulingPrompt || previousAssistant?.content,issue:checked.issue})) {
+          previousAssistantText:previousVerifiedSchedulingPrompt || (previousAssistant?.pricingDeliveredBotMessage===true && !previousAssistant.verifiedOutboundImageUrl ? previousAssistant.content : null),issue:checked.issue})) {
           bookingReady = true;
         }
       }
@@ -3791,6 +3792,7 @@ async function processIncomingMessage(
           durationMinutes: bookingDurationMinutes,
           recentCustomerMessages: appointmentCustomerHistory,
           recentStaffMessages: appointmentStaffHistory,
+          previousVerifiedSchedulingPrompt: !priceQuery && !packageQuery && !serviceQuery ? previousVerifiedSchedulingPrompt : null,
           allowReschedule: /(?:改期|改时间|改時間|换去|换到|換去|換到|重新预约|重新預約|调整时间|調整時間|reschedul|change\s+(?:my\s+)?(?:appointment|date|time|slot)|move\s+(?:my\s+)?appointment|ubah\s+(?:temujanji|masa)|tukar\s+(?:temujanji|masa))/iu.test(String(text || "")),
         });
       } catch (bookingOutcomeErr) {
