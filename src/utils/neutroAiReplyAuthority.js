@@ -56,6 +56,7 @@ function selectReviewDraft(category, language, context={}) {
     .filter(turn=>turn?.role==="user"&&typeof turn.content==="string")
     .slice(-12).map(turn=>turn.content).concat(String(context.customerText||"")).join(" ");
   const topics=[
+    {e:/(?=[\s\S]*(?:\bpacemaker\b|起搏器|perentak jantung))(?=[\s\S]*(?:\bchest\b|胸(?:部|口)|dada))/iu,en:/^pressure (?:on|around) (?:your )?chest because of (?:your )?pacemaker$/iu,zh:/^(?:心脏|心臟)?起搏器周围的胸部压力$/u,ms:/^tekanan pada dada kerana perentak jantung(?: anda)?$/iu},
     {e:/\bpacemaker\b|起搏器|心脏节律器|心臟節律器|perentak jantung/iu, en:/^(?:your )?pacemaker$/iu,zh:/^(?:您的?|你的?)?(?:心脏|心臟)?起搏器$/u,ms:/^(?:alat )?perentak jantung(?: anda)?$/iu},
     {e:/\bchest\b|胸(?:部|口)|dada/iu,en:/^(?:pressure (?:on|around) (?:your )?chest|your chest|chest pressure|pressure around the chest area)$/iu,zh:/^(?:胸部|胸口)(?:的)?(?:压力|壓力|受压|受壓)?$/u,ms:/^(?:tekanan (?:pada|di sekitar) dada(?: anda)?|dada anda)$/iu},
     {e:/\b(?:surgery|operation)\b|手术|手術|pembedahan/iu,en:/^(?:your )?(?:surgery|recent surgery|operation)$/iu,zh:/^(?:您的?|你的?)?(?:手术|手術|术后情况|術後情況)$/u,ms:/^pembedahan(?: anda)?$/iu},
@@ -63,7 +64,7 @@ function selectReviewDraft(category, language, context={}) {
     {e:/\b(?:breastfeed\w*|postpartum)\b|哺乳|产后|產後|menyusu|bersalin/iu,en:/^(?:your )?(?:postpartum recovery|breastfeeding)$/iu,zh:/^(?:您的?|你的?)?(?:产后情况|產後情況|哺乳情况|哺乳情況)$/u,ms:/^(?:penyusuan|pemulihan selepas bersalin)(?: anda)?$/iu}
   ];
   const courtesy={
-    en:/^(?:thank you for (?:sharing|letting us know|explaining)|thanks for (?:sharing|letting us know|explaining)|i understand|i understand your concern|i hear your concern|of course|i appreciate you telling us)$/iu,
+    en:/^(?:thank you for (?:sharing|letting us know|explaining)|thanks for (?:sharing|letting us know|explaining)|i understand|i understand your concern|i hear your concern|i appreciate you telling us)$/iu,
     zh:/^(?:明白了|理解您的顾虑|理解您的顧慮|谢谢您告诉我们|謝謝您告訴我們|谢谢您的补充|謝謝您的補充|我明白您的担心|我明白您的擔心)(?:哦|呀)?$/u,
     ms:/^(?:terima kasih kerana berkongsi|terima kasih kerana memberitahu kami|saya faham|saya faham kebimbangan anda)$/iu
   };
