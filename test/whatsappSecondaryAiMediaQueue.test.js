@@ -747,6 +747,7 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
  const {resolveAiReplyAuthorityMode}=require("../src/utils/neutroAiReplyAuthority");
  const {planPromotionMediaPacing}=require("../src/utils/resultMediaPacing");
  const {resolveNeutroComboMediaPricingDecision}=require("../src/utils/neutroComboOfferReply");
+ const {finalizePricingMediaAuthority,finalApprovedQuoteStatus}=require("../src/utils/finalPricingMediaAuthority");
  const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
  const start=source.indexOf("    // Honor the just-recorded marketing opt-out on this turn.");
  const end=source.indexOf("        for (const promoPackage of (queuedPromotions",start);
@@ -803,6 +804,7 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
    messagesRepo:messageRepo,resultMediaDecisionRepo:{recordDecision:async x=>audits.push(x)},
    pricingDecisionAuditRepo:{recordDecision:async x=>audits.push(x)},
    resolveNeutroComboMediaPricingDecision,containsApprovedPriceAmount,allowsApprovedPromotionWithoutTextQuote,
+   finalizePricingMediaAuthority,finalApprovedQuoteStatus,
    resolveAiReplyAuthorityMode,resolvePricePromotionForReply,selectPromoDuplicateCheck,planPromotionMediaPacing,
    secondaryAiMediaQueue:{enqueue:async input=>{queueCalls.push(input);return worker.enqueue(input,{database,env});}},
    whatsappResultMediaQueue:{enqueue:async()=>assert.fail("primary queue must not receive secondary promotion")},
