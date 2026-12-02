@@ -749,7 +749,7 @@ test("temporary private image preparation failure requeues only a proven rejecte
 
 test("actual post-reply promotion boundary queues approved localized artwork through real secondary enqueue, independent of neutral wording",async()=>{
  const fs=require("node:fs"),vm=require("node:vm");
- const {resolveModelLedPricingDecision}=require("../src/utils/aiPricingIntentDecision");
+ const {resolveModelLedPricingDecision,hasCustomerRequestedPriceReply,resolveDeliveredResultPrice}=require("../src/utils/aiPricingIntentDecision");
  const {resolveApprovedPricingAssessment}=require("../src/utils/approvedPricingDecision");
  const {resolvePricePromotionForReply,selectPromoDuplicateCheck}=require("../src/utils/pricePromotionTrigger");
  const {containsApprovedPriceAmount,allowsApprovedPromotionWithoutTextQuote,ensureVerifiedPriceReply,preserveVerifiedModelQuote,revalidateEngagedPriceDecision}=require("../src/utils/verifiedPriceReply");
@@ -785,7 +785,7 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
  assert.equal(approval.reason,"approved");
  async function run({reply="目前有两个护理配套哦 😊",language="zh",mode="enabled",decision=approval.decision,
    accepted=true,attention=false,queueOwner=true,duplicate=false,unconfirmed=false,optOut=false,
-   textOnly=false,expired=false,disabled=false,recovered=false,clinical=false,priceChanged=false,wrongAmount=false,changedBeforeText=false}={}){
+   textOnly=false,expired=false,disabled=false,recovered=false,clinical=false,priceChanged=false,wrongAmount=false,changedBeforeText=false,resultCase=false}={}){
   if(recovered)decision={...decision,source:"customer_engaged_single_offer",clinicalHistory:clinical};
   const writes=[],audits=[],queueCalls=[];
   const client={query:async(sql,args)=>{
@@ -811,7 +811,7 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
    sendOutcome:{sendResult:{success:accepted}},secondaryAiConversation:true,
    contactsRepo:{canSendAutomaticReviewMedia:async()=>!attention,setDeliveryAttention:async()=>{}},
    messagesRepo:messageRepo,resultMediaDecisionRepo:{recordDecision:async x=>audits.push(x)},
-   pricingDecisionAuditRepo:{recordDecision:async x=>audits.push(x)},
+   pricingDecisionAuditRepo:{recordDecision:async x=>audits.push(x)},hasCustomerRequestedPriceReply,
    resolveNeutroComboMediaPricingDecision,containsApprovedPriceAmount,allowsApprovedPromotionWithoutTextQuote,
    finalizePricingMediaAuthority,finalApprovedQuoteStatus,
    resolveAiReplyAuthorityMode,resolvePricePromotionForReply,selectPromoDuplicateCheck,planPromotionMediaPacing,
@@ -819,6 +819,29 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
    whatsappResultMediaQueue:{enqueue:async()=>assert.fail("primary queue must not receive secondary promotion")},
    whatsappZeroCostGuard:{enabled:()=>false},console:{info(){},warn(){},error(){}}
   };
+  if(resultCase){
+   // Replay the actual TT1331 pricing decision and the existing real secondary queue.
+   const names=["3D 小颜术","9D 逆龄抗衰","3D + 9D 组合"];
+   const facialServices=names.map(name=>({name,priceRange:"RM488"}));
+   const aliases=[{alias:"3D",officialService:names[0]},{alias:"9D",officialService:names[1]}];
+   const resultMedia=[{enabled:true,service:names[1],items:[{imageUrl:"/api/config/result-media/image/55"},{imageUrl:"/api/config/result-media/image/60"}]}];
+   const facialPromos=names.map(name=>({name:"First Trial",linkedService:name,sendOnPriceQuery:true,validFrom:"2000-01-01",validUntil:"2099-12-31",sharedOfferKey:"facial",imageUrl:"https://example.test/facial",caption:"3D + 9D RM488",pricing:{currency:"MYR",offer:488}}));
+   const history=[["user","Hi～想了解 Neutro Sense TCM 3D 小颜术，可以 WhatsApp 跟进我和发相关优惠～"],["user","Hi～想了解 Neutro Sense TCM 9D 护理，有后续配套和优惠可以 WhatsApp 发我 😊"],["assistant","3D 小颜术是徒手护理"],["assistant","3D 小颜术和 9D 逆龄抗衰，你想改善什么呢？"],["assistant","9D 逆龄抗衰 Before & After"],["assistant","9D 逆龄抗衰 Before & After"],["user","多少钱"]].map(([role,content],i)=>({role,content,pricingCreatedAtMs:now-(6-i)*1000,...(role==="assistant"?{pricingDeliveredBotMessage:true}:{}),...(i===4||i===5?{verifiedOutboundImageUrl:resultMedia[0].items[i-4].imageUrl}:{})}));
+   Object.assign(clinicConfig,{services:facialServices,serviceAliases:aliases,promotions:facialPromos,resultMedia});
+   Object.assign(context,{text:"多少钱",commercialHistory:history,aiPricingEnabled:true,flagged:true,reviewRequired:true,reviewType:"information",bookingReady:false,languageReviewRequired:false,clinicalAcknowledgement:null,verifiedFirstReadableAd:false,modelPricingStage:null,acceptedStaffOffer:null,serviceQuery:false,serviceQuerySource:null,priceQuery:false,packageQuery:true,details:{},isActiveSafetyConcern:()=>false,hasClinicalMediaRisk:()=>false,isExplicitStaffRequest:()=>false,resolveDeliveredResultPrice,resolveApprovedPricingAssessment,hasConflictingStaffPrice:()=>false,readRoutineReviewEvidence:async()=>({pendingClinicalReview:false}),replyOverrideAudit:{note(){},change(){}},staffPriceConflict:false,rejectedModelPricing:false,unresolvedAssessmentPrice:false,recoveryOther:false,approvedPackagePricesCurrent:require("../src/utils/finalPricingMediaAuthority").approvedPackagePricesCurrent,ensureVerifiedPriceReply,clearReplyLanguageMismatch:()=>false});
+   const recoveryStart=source.indexOf("    const deliveredResultInformationReview =");
+   const recoveryEnd=source.indexOf('    const pricingDecision = ["shadow", "enabled"]',recoveryStart);
+   const recovered=await vm.runInNewContext("(async()=>{"+source.slice(recoveryStart,recoveryEnd)+"\nreturn deliveredResultPriceCandidate;})()",context);
+   assert.equal(recovered?.treatment,names[1]);
+   const checked=resolveApprovedPricingAssessment({mode:"enabled",aiDecision:recovered,customerText:context.text,conversationHistory:history,services:facialServices,serviceAliases:aliases,promotions:facialPromos,resultMedia});
+   assert.equal(checked.reason,"approved");
+   Object.assign(context,{pricingDecision:recovered,approvedPricingDecision:checked.decision,pricingApproval:checked,verifiedPriceService:facialServices[1],reply:"请问你想了解哪项疗程的价格呢？",reviewContinuationTextOnly:true});
+   const resultStart=source.indexOf("    // Restore the verified result-image price if a later formatter replaced it.");
+   assert.ok(resultStart>0);
+   vm.runInNewContext(source.slice(resultStart,finalPriceEnd),context);
+   assert.match(context.reply,/3D \+ 9D/);assert.match(context.reply,/RM488/);
+   assert.equal(context.reviewContinuationTextOnly,false);
+  }
   if(recovered){
    Object.assign(context,{engagedPriceHistory:commercialHistory,staffPriceConflict:false,rejectedModelPricing:false,
     unresolvedAssessmentPrice:false,recoveryOther:false,serviceQuery:true,serviceQuerySource:"customer_message",
@@ -886,6 +909,13 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
   assert.equal(outdated.textOnly,true);
   assert.equal(outdated.writes.length,0);
  }
+ const result=await run({resultCase:true});
+ assert.equal(result.writes.length,1);
+ assert.equal(result.writes[0][6],"https://example.test/facial");
+ assert.equal(result.audits.filter(x=>x.mediaStatus).length,1);
+ const blocked=await run({resultCase:true,attention:true});
+ assert.equal(blocked.writes.length,0);
+ assert.equal(blocked.audits.filter(x=>x.mediaStatus).length,1);
  const quoted=await run({mode:"legacy",reply:"骨盆调理 Package A RM388，Package B RM268"});
  assert.equal(quoted.writes.length,2);
 });

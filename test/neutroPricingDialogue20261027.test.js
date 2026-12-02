@@ -342,7 +342,8 @@ test("two-treatment decisions are audited as approved text-only and never select
   assert.match(source,/twoTreatmentQuote\?\.source \|\| approvedPricingDecision\?\.source/u);
   assert.ok(source.includes('verifiedSubsequentTrialService: finalPricingPlan.verifiedSubsequentTrialService'));
   assert.ok(source.includes('const promoBundle = finalPricingPlan.reason ? null'));
-  assert.match(source,/replyStatus: !sendOutcome\.sendResult\.success \? "text_not_accepted"/u);
+  assert.match(source,/replyStatus: sendOutcome\.sendResult\.cancelled \? "cancelled_before_send"\s*:\s*!sendOutcome\.sendResult\.success \? "text_not_accepted"\s*:\s*twoTreatmentQuote \? "verified_two_treatment_prices_quoted"/u);
+  assert.match(source,/if \(sendOutcome\.sendResult\.cancelled\) \{\s*recordPricingStage\(null,"cancelled_before_send"\);/u);
 });
 
 

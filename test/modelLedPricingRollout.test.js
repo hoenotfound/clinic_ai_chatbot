@@ -1013,7 +1013,8 @@ test("Actual server information-review recovery keeps clinical and handoff prote
    scopedPackagePrice:null,twoTreatmentQuote:null,repeatVisitPriceReply:null,priceQuery:false,packageQuery:false,details:null,
    serviceQuery:false,serviceQuerySource:null,isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,hasClinicalMediaRisk:()=>false,
    readRoutineReviewEvidence:async()=>evidence,resolveEngagedSingleServicePrice,isolatedVerifiedAmountQuestion,
-   hasConflictingStaffPrice,resolveApprovedPricingAssessment,replyOverrideAudit:{note(){}}};
+   hasConflictingStaffPrice,resolveApprovedPricingAssessment,verifiedFirstReadableAd:false,acceptedStaffOffer:null,
+   resolveDeliveredResultPrice:require("../src/utils/aiPricingIntentDecision").resolveDeliveredResultPrice,replyOverrideAudit:{note(){}}};
   return vm.runInNewContext("(async()=>{"+fragment+"})()",ctx);
  }
  const recovered=await run();

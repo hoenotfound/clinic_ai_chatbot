@@ -204,7 +204,7 @@ test("Shadow informational review is gated by staff/safety and live clinical-rev
   assert.match(source,/verifiedShadowPriceService: pricingAuthorityRequired/u);
   assert.match(source,/approvedPricingDecision && shadowPriceException/u);
   assert.match(source,/priceOnlyResponse: pricingAuthorityRequired/u);
-  assert.match(source,/Boolean\(approvedPricingDecision && exceptionalPricingCandidate\)/u);
+  assert.match(source,/Boolean\(approvedPricingDecision && \(exceptionalPricingCandidate \|\| protectedDeliveredResultPrice\)\)/u);
 });
 
 
