@@ -87,7 +87,7 @@ const { categorizeAiReview, hasClinicalMediaRisk, isUrinaryLeakageConcern,
   require("./utils/aiReviewPolicy");
 const { isComplimentaryAssessmentFeeQuestion, complimentaryAssessmentFeeReply, ambiguousAssessmentOrTreatmentFeeReply, unresolvedIntroAssessmentPriceReference, introAssessmentPriceClarification } = require("./utils/complimentaryAssessmentExperience");
 const { isUnanswerableCustomerReply } = require("./utils/aiSilentReviewPolicy");
-const {recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,canHonorNoReply,salesFollowUpIntent,persistSalesFollowUpIntent,createReplyOverrideAudit,createClinicalReviewEvidenceReader}=require("./utils/neutroAiReplyAuthority");
+const {recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,resolveReviewAcknowledgement,canHonorNoReply,salesFollowUpIntent,persistSalesFollowUpIntent,createReplyOverrideAudit,createClinicalReviewEvidenceReader}=require("./utils/neutroAiReplyAuthority");
 const { resolveNeutroFacialDeviceReview } = require("./utils/neutroFacialDeviceReview");
 const { isSimpleGreeting, safeGreetingReply } = require("./utils/simpleGreetingReviewRecovery");
 const { planNeutroReviewContinuation, nonUrgentUrinaryAcknowledgement } =
@@ -1500,6 +1500,7 @@ async function processIncomingMessage(
     let originalModelReply = null;
     let acceptedSalesDecision = null;
     let languageCheckedModelReply = null;
+    let reviewCorrectionInput = null;
     let languageReviewRequired = false;
     let modelLocationOnly = false;
     let flagged = false;
@@ -1716,6 +1717,9 @@ async function processIncomingMessage(
           }
         );
         languageCheckedModelReply = languageCheckedReply.languageCorrectionFailed ? null : languageCheckedReply.text;
+        if(naturalReplyAuthority && !languageCheckedReply.languageCorrectionFailed){
+          reviewCorrectionInput={history:modelReplyHistory,options:{...replyOptions,replyLanguage:mediaLanguage,languageRequestCandidate:null,generateFirstIntro:false,isFirstMessage:false}};
+        }
         acceptedSalesDecision=languageCheckedReply;
         // Use the existing model call to understand natural appointment
         // agreement. Only verified staff source messages can authorize a
@@ -3338,20 +3342,44 @@ async function processIncomingMessage(
         String(text || "Unanswered customer question").slice(0, 350),
         category
       );
-      if(naturalReplyAuthority && !clinicalAcknowledgement &&
-         recordedReview?.ai_review_id && !keywordReason && !urgentSafety &&
-         !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text)){
-        clinicalAcknowledgement=recordedReviewAcknowledgement(category,mediaLanguage);
+      if(naturalReplyAuthority && recordedReview?.ai_review_id && !keywordReason && !urgentSafety &&
+         !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text) &&
+         !marketingStopQuestion && !isDefiniteAppointmentCancellation(text)){
+        const structuredReview=modelPricingIntent?.structured===true &&
+          modelPricingIntent.outcome==="review_required" &&
+          modelPricingIntent.reviewType===category && !languageReviewRequired;
+        const specialtySafety=category==="clinical" &&
+          (isBreastLumpConcern(text) || rm68ClinicalConcern || isUrinaryLeakageConcern(text));
+        // Specialty medical guidance and verified administrative facts cannot
+        // be lost merely because an acknowledgement sounds more natural.
+        const requiredSafetyText=clinicalAcknowledgement &&
+          (specialtySafety || category==="information") ? clinicalAcknowledgement : null;
+        const selected=await resolveReviewAcknowledgement({
+          category,language:mediaLanguage,requireContext:true,
+          context:{structuredReview,persisted:true,draft:languageCheckedModelReply,
+            customerText:text,history:commercialHistory,allowCorrection:Boolean(reviewCorrectionInput)},
+          fallback:clinicalAcknowledgement,requiredSafetyText,
+          regenerate:reviewCorrectionInput && (!canSendAutomatedReply || canSendAutomatedReply())
+            ? async()=>{
+              const correctedRaw=await ai.getReply(reviewCorrectionInput.history,{
+                ...reviewCorrectionInput.options,reviewReplyCorrection:category,
+                reviewDraftCandidate:structuredReview?languageCheckedModelReply:null,
+              });
+              return parseAiReplyResult(correctedRaw);
+            } : null,
+        });
+        clinicalAcknowledgement=selected.reply;
+        replyOverrideAudit.note("review_acknowledgement_"+selected.source);
       }
       replyOverrideAudit.note("staff_review_"+category);
-      replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,
-        original:originalModelReply,final:clinicalAcknowledgement||undefined,outcome:"review_required"});
       if (clinicalAcknowledgement) {
         if (clearReplyLanguageMismatch(clinicalAcknowledgement,mediaLanguage)) {
           clinicalAcknowledgement = urgentSafety
             ? fallbackHandoffReply(text, null, {urgent:true,language:mediaLanguage})
             : recordedReviewAcknowledgement(category,mediaLanguage);
         }
+        replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,
+          original:originalModelReply,final:clinicalAcknowledgement,outcome:"review_required"});
         // A narrow, non-diagnostic acknowledgement can be sent without
         // resolving the clinical review. Re-check staff ownership after the
         // review write, then use the same guarded provider send as normal.
@@ -3371,6 +3399,8 @@ async function processIncomingMessage(
             reviewReplyToInboundMessageId: savedInbound.id }
         );
       }
+      if(!clinicalAcknowledgement)replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,
+        original:originalModelReply,outcome:"review_required"});
       return { wasFirstMessage, keywordReason };
     } else if (flagged) {
       // Genuine takeover/safety events keep the existing strict staff pause.

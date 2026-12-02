@@ -173,6 +173,22 @@ test("Postgres: fresh non-ad messages qualify without replay; old ad sequences s
       "SELECT "+secondaryAutomationAttentionAllowedSql("c")+" AS allowed FROM contacts c WHERE id=$1",
       [unavailable.id]);
     assert.equal(permission.rows[0].allowed,true);
+    const {clinicalFollowUpAnchorAllowedSql}=require("../src/utils/aiReviewPolicy");
+    const followUpAllowed=async inboundId=>(await db.query(
+      "SELECT "+clinicalFollowUpAnchorAllowedSql("c","inbound")+
+      " AS allowed FROM contacts c CROSS JOIN (SELECT $2::integer AS id) inbound WHERE c.id=$1",
+      [unavailable.id,inboundId])).rows[0].allowed;
+    assert.equal(await followUpAllowed(placeholder),true,"informational review does not trigger the clinical hold");
+    await db.query("UPDATE ai_review_items SET category='clinical' WHERE contact_id=$1 AND inbound_message_id=$2",
+      [unavailable.id,placeholder]);
+    assert.equal(await followUpAllowed(firstAd),false,"pending clinical review blocks a later anchor");
+    await db.query("UPDATE ai_review_items SET status='resolved' WHERE contact_id=$1 AND inbound_message_id=$2",
+      [unavailable.id,placeholder]);
+    assert.equal(await followUpAllowed(placeholder),false,"resolution does not restart sales on the reviewed inbound");
+    assert.equal(await followUpAllowed(firstAd),true,"new inbound may establish a new follow-up anchor");
+    await db.query("UPDATE ai_review_items SET status='pending',category='information' WHERE contact_id=$1 AND inbound_message_id=$2",
+      [unavailable.id,placeholder]);
+
     await db.query(
       "UPDATE ai_review_items SET category='clinical' WHERE contact_id=$1 AND inbound_message_id=$2",
       [unavailable.id,placeholder]);

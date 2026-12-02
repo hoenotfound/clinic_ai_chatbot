@@ -524,3 +524,63 @@ test("unfinished prompts without punctuation and negative or questioning emoji d
  }
  assert.equal(check("👍","We offer pelvic correction."),false);
 });
+
+test("persisted structured review preserves a complete current-turn quotation without assuming medical attribution",()=>{
+  const {selectReviewDraft}=require("../src/utils/neutroAiReplyAuthority");
+  const customerText="My chest area would need less stress";
+  const draft='You mentioned “My chest area would need less stress”. Your medical team needs to confirm whether the treatment is suitable before proceeding.';
+  const context={structuredReview:true,persisted:true,customerText,draft,requireContext:true};
+  assert.equal(selectReviewDraft("clinical","en",context),draft);
+  assert.equal(recordedReviewAcknowledgement("clinical","en",context),draft);
+  for(const extra of [{persisted:false},{structuredReview:false},{customerText:"Hello"},{draft:draft+" It is safe."},{draft:draft+" We can avoid your chest."},{draft:draft+" Book now."},{draft:draft+" Of course."},{draft:draft+" RM388."},{draft:"Staff review requested"}]){
+    assert.equal(selectReviewDraft("clinical","en",{...context,...extra}),null);
+  }
+  assert.equal(recordedReviewAcknowledgement("clinical","en",{...context,draft:"It is safe."}),recordedReviewAcknowledgement("clinical","en"));
+});
+test("review wording supports Chinese and Malay and does not trust assistant disclosures",()=>{
+  const {selectReviewDraft}=require("../src/utils/neutroAiReplyAuthority");
+  const base={structuredReview:true,persisted:true,requireContext:true};
+  const zh="您提到“胸部不能受压”。需要先由您的医生评估是否适合护理。";
+  const ms="Anda menyebut “Tekanan pada dada”. Doktor anda perlu mengesahkan kesesuaian rawatan sebelum diteruskan.";
+  assert.equal(selectReviewDraft("clinical","zh",{...base,customerText:"胸部不能受压",draft:zh}),zh);
+  assert.equal(selectReviewDraft("clinical","ms",{...base,customerText:"Tekanan pada dada",draft:ms}),ms);
+  assert.equal(selectReviewDraft("clinical","zh",{...base,history:[{role:"assistant",content:"胸部不能受压"}],customerText:"你好",draft:zh}),null);
+  const info='You mentioned “wheelchair access”. I will check this with our clinic team.';
+  assert.equal(selectReviewDraft("information","en",{...base,customerText:"wheelchair access",draft:info}),info);
+  assert.equal(selectReviewDraft("information","en",{...base,customerText:"wheelchair access",draft:info+" Your appointment is confirmed."}),null);
+});
+test("one correction can verify a natural paraphrase or generate grounded wording, but cannot grant action authority",async()=>{
+  const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+  const context={structuredReview:true,persisted:true,allowCorrection:true,
+    customerText:"My chest area would need less stress",
+    draft:"I understand that you would prefer less pressure on your chest. Our practitioner needs to assess your situation."};
+  const corrected={structured:true,outcome:"review_required",reviewType:"clinical",text:context.draft};
+  const args={category:"clinical",language:"en",context,requireContext:true};
+  let calls=0;
+  const resolved=await resolveReviewAcknowledgement({...args,regenerate:async()=>{calls++;return corrected;}});
+  assert.equal(resolved.source,"verified_model");assert.equal(resolved.reply,context.draft);assert.equal(calls,1);
+  for(const bad of [{outcome:"normal"},{reviewType:"information"},{priceQuery:true},{bookingReady:true},{details:{appointmentPreference:"tomorrow"}},{text:context.draft+" It is safe."},{text:"I understand your concern about your pacemaker. Our practitioner needs to assess your situation."}]){
+    const result=await resolveReviewAcknowledgement({...args,regenerate:async()=>({...corrected,...bad})});
+    assert.equal(result.source,"fallback",JSON.stringify(bad));
+  }
+  const quoted='You mentioned “My chest area would need less stress”. Our practitioner needs to assess your situation.';
+  const fallback=await resolveReviewAcknowledgement({...args,regenerate:async()=>({...corrected,text:quoted})});
+  assert.deepEqual(fallback,{reply:quoted,source:"corrected_model"});
+  assert.equal((await resolveReviewAcknowledgement({...args,context:{...context,draft:quoted},regenerate:async()=>{throw Error("must not regenerate an accepted draft")}})).source,"model");
+  assert.equal((await resolveReviewAcknowledgement({...args,regenerate:async()=>{throw Error("provider unavailable")}})).source,"fallback");
+  assert.equal((await resolveReviewAcknowledgement({...args,context:{...context,persisted:false},regenerate:async()=>{throw Error("must not regenerate without persistence")}})).source,"fallback");
+  const specialty="Please seek a medical evaluation first.";
+  const kept=await resolveReviewAcknowledgement({...args,context:{...context,draft:quoted},requiredSafetyText:specialty});
+  assert.equal(kept.reply,'You mentioned “My chest area would need less stress”. '+specialty);
+});
+test("medical condition attribution, outdated context and treatment promises remain prohibited",()=>{
+  const {selectReviewDraft}=require("../src/utils/neutroAiReplyAuthority");
+  for(const [customerText,topic] of [
+    ["I am not pregnant","your pregnancy"],
+    ["My sister has diabetes","your diabetes"],
+    ["I had surgery 20 years ago","your recent surgery"],
+    ["My chest area would need less stress","your pacemaker"],
+  ]){
+    assert.equal(selectReviewDraft("clinical","en",{structuredReview:true,persisted:true,verifiedParaphrase:true,requireContext:true,customerText,draft:"I understand your concern about "+topic+". Our practitioner needs to assess your situation."}),null,customerText);
+  }
+});
