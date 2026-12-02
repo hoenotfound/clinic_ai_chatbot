@@ -184,6 +184,30 @@ test("standalone pricing uses migrated sender receipts, safe retry and captionle
   await db.query("UPDATE contacts SET needs_attention=TRUE WHERE id=$1",[contact]);
   assert.equal((await repo.listUnresolvedSecondaryBillingHolds(db)).length,0,
     "existing higher-priority staff attention is never overwritten");
+  // A proven pre-provider cancellation never attaches a contact-wide hold.
+  await db.query("UPDATE contacts SET needs_attention=FALSE WHERE id=$1",[contact]);
+  for(let attempt=1;attempt<=3;attempt++){
+    const deferred=await repo.deferUnsent(c,second,"pricing_live_eligibility_changed",db);
+    assert.equal(Number(deferred.retry.attempts),attempt);
+    assert.equal(deferred.row.delivery_status,attempt===3?"cancelled":"queued");
+    assert.equal(await repo.deferUnsent(c,second,"duplicate_worker",db),null,
+      "an already queued or cancelled row cannot increment the retry count");
+    if(attempt<3){
+      await db.query("UPDATE pricing_reminder_preflight_retries SET retry_after=NOW()-INTERVAL '1 second' WHERE anchor_id=$1 AND package_key='Package B'",[inbound]);
+      const resumed=await repo.resumeDeferred(c,{...b,sendCaption:"Package B RM288. Visit PJ when convenient."},db);
+      assert.equal(resumed.id,second.id);
+      assert.equal(resumed.content,"Package B RM288. Visit PJ when convenient.");
+    }
+  }
+  assert.equal(await repo.resumeDeferred(c,b,db),null,"terminal exhausted claims cannot be replayed");
+  const terminal=(await db.query("SELECT delivery_status,delivery_error,whatsapp_message_id FROM messages WHERE id=$1",[second.id])).rows[0];
+  assert.equal(terminal.delivery_status,"cancelled");
+  assert.match(terminal.delivery_error,/retries exhausted/);
+  assert.equal(terminal.whatsapp_message_id,null);
+  assert.equal((await db.query("SELECT needs_attention FROM contacts WHERE id=$1",[contact])).rows[0].needs_attention,false);
+  assert.equal(await repo.deferUnsent(c,first,"bad_retry",db),null,
+    "an accepted provider message can never become queued again");
+
  }finally{
   await db.query("SET search_path TO public").catch(()=>{});
   await db.query("DROP SCHEMA IF EXISTS "+schema+" CASCADE").catch(()=>{});
