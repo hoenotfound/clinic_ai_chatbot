@@ -6,7 +6,7 @@ const path=require("node:path");
 const {personalizeNeutralReply,eligibleNeutralDraft}=require("../src/utils/neutralConversationalReply");
 const {isOptionalNeutroWelcome,selectConfiguredIntroduction}=require("../src/utils/localizedIntroGuard");
 const {adaptNeutroAppointmentInvitation}=require("../src/utils/appointmentInviteContinuity");
-const config={businessType:"tcm_clinic",businessName:"Neutro Sense TCM Centre",aiPricingIntentMode:"enabled"};
+const config={businessType:"tcm_clinic",businessName:"Neutro Sense TCM Centre",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:"enabled"};
 const base={structured:true,outcome:"normal",details:{}};
 test("identity-only welcome is optional, factual intros and legacy clients remain protected",()=>{
  const intro="您好，欢迎来到 Neutro Sense TCM Centre 😊";
@@ -47,6 +47,7 @@ test("neutral wording cannot grant actions or introduce unsupported pricing and 
    {...good,text:"Your booking is confirmed."},{...good,text:"Our treatment is safe for you."},
    {...good,text:"Only RM388."},{...good,text:"We guarantee results."},
    {...good,text:"你好，请问有什么可以帮您？"},
+   ...["Our treatment works for everyone.","We fix uneven posture permanently.","You can stop taking your tablets.","I have transferred your request to our team.","We are open every day.","I don't speak English.","Please leave us alone.","We are a certified clinic.","Sure. Your request has been escalated.","Sure, you should take herbs."].map(text=>({...good,text})),
  ])assert.equal(eligibleNeutralDraft(candidate,"en","English please"),false,JSON.stringify(candidate));
  let calls=0;
  const args={config,kind:"language_preference",customerText:"English",language:"en",fallback:"fallback",parseReply:JSON.parse,
@@ -55,7 +56,12 @@ test("neutral wording cannot grant actions or introduce unsupported pricing and 
  assert.equal(calls,1);
  assert.equal((await personalizeNeutralReply({...args,priorClinicalContext:["pending clinical concern"]})).reply,"fallback");
  assert.equal((await personalizeNeutralReply({...args,config:{...config,aiPricingIntentMode:"off"}})).reply,"fallback");
+ assert.equal((await personalizeNeutralReply({...args,config:{...config,aiReplyAuthorityMode:"legacy"}})).reply,"fallback");
  assert.equal(calls,1);
+ assert.equal(eligibleNeutralDraft(good,"en","English please","language_preference"),false);
+ assert.equal(eligibleNeutralDraft({...good,text:"Sure, I can reply in English."},"en","English please","language_preference"),true);
+ assert.equal(eligibleNeutralDraft({...good,text:"Hi."},"en","Other","recovery_other"),false);
+ assert.equal(eligibleNeutralDraft({...good,text:"Hi, how can I help you?"},"en","Other","recovery_other"),true);
 });
 test("already correct AI appointment follow-up survives; incorrect known-day questions still repaired",()=>{
  const copy="Kami boleh aturkan penilaian.\nPukul berapa yang sesuai?";
@@ -72,4 +78,11 @@ test("server keeps neutral recovery action resets, follow-up guards and approved
  assert.match(src,/kind:"greeting"/);
  assert.match(src,/recoveryOther\?["]recoveryOtherFinal["][\s\S]*?reviewContinuationTextOnly=true;[\s\S]*?priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;/);
  assert.match(src,/fixedAdFirstReply\?\.campaignKey/);
+});
+
+test("neutral generation has its own bounded provider budget and rollback is separate from pricing",()=>{
+ const service=fs.readFileSync(path.join(__dirname,"../src/services/aiService.js"),"utf8");
+ assert.match(service,/options\.neutralReplyKind[\s\S]*?Math\.min\(normalPolicy\.globalBudgetMs,8000\)/);
+ const source=fs.readFileSync(path.join(__dirname,"../src/server.js"),"utf8");
+ assert.match(source,/resolveAiReplyAuthorityMode\(clinicConfig\)!=="legacy" \? await personalizeNeutralReply/);
 });
