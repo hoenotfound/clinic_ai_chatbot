@@ -87,6 +87,7 @@ function normalizeOptions(reasonOrOptions) {
     allowReschedule: options.allowReschedule === true,
     customerText: safeText(options.customerText, 1000) || "",
     receivedAt: options.receivedAt || new Date(),
+    previousVerifiedSchedulingPrompt: safeText(options.previousVerifiedSchedulingPrompt, 2000) || null,
     durationMinutes: Number(options.durationMinutes) || 0,
     recentCustomerMessages: Array.isArray(options.recentCustomerMessages)
       ? options.recentCustomerMessages.slice(0, 20) : [],
@@ -124,7 +125,7 @@ function createBookingReadyOutcomeService({
     const capturedMessageId = safeMessageId(messageId);
     const { reason, activityDescription, details, allowReschedule = false,
       customerText = "", receivedAt, durationMinutes = 0,
-      recentCustomerMessages = [], recentStaffMessages = [] } = normalizeOptions(reasonOrOptions);
+      recentCustomerMessages = [], recentStaffMessages = [], previousVerifiedSchedulingPrompt = null } = normalizeOptions(reasonOrOptions);
     // Second independent guard: no CRM attention, activity or Telegram alert
     // may be created for a closed/past/out-of-hours AI booking preference.
     // This also protects callers other than the normal inbound send path.
@@ -134,7 +135,7 @@ function createBookingReadyOutcomeService({
       const hoursCheck = evaluateAppointmentHours({
         hours: clinicConfig.hours, customerText,
         appointmentPreference: details.appointmentPreference || "",
-        recentCustomerMessages, recentStaffMessages,
+        recentCustomerMessages, recentStaffMessages, previousVerifiedSchedulingPrompt,
         receivedAt, now: evaluationTime, durationMinutes,
       });
       const verifiedPreference = verifiedAppointmentPreference(hoursCheck);
