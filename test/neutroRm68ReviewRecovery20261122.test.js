@@ -188,7 +188,7 @@ test("real server boundary never bypasses pending or unknown clinical reviews", 
 
 const finalLocationSection = serverSection(
   "    // A location-only enquiry must never depend on the model's invented",
-  "    responseAttempted = true;"
+  "    // Freeze the same final text/media authority before submission."
 );
 test("real final-send guard replaces Puchong on both sender paths", async () => {
   for (const sender of [1, 2]) {
