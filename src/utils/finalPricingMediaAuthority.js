@@ -38,7 +38,7 @@ function finalApprovedQuoteStatus(reply,decision){
      offers.some(c=>!expected.includes(c.amount)) ||
      !expected.every(n=>offers.some(c=>c.amount===n)))return "unverified";
   if(decision.prices.length>1){
-    const lines=String(reply||"").normalize("NFKC").split(/\r?\n|[;；，]|(?<!\d),(?!\d)/u);
+    const lines=String(reply||"").normalize("NFKC").split(/\r?\n|[;；，]|,(?!\d)/u);
     for(const p of decision.prices){
       if(p.name==="Main offer")return "unverified";
       const matches=lines.filter(line=>line.toLowerCase().includes(p.name.normalize("NFKC").toLowerCase()));
