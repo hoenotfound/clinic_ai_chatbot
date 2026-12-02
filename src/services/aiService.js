@@ -734,7 +734,14 @@ async function getReplyWithEnv(
   const hasGemini = getGeminiApiKeys(env).length > 0;
   const hasClaude = Boolean(env.ANTHROPIC_API_KEY);
   const preferredProvider = getProviderPreference(env);
-  const policy = getAiReplyPolicy(env);
+  const normalPolicy = getAiReplyPolicy(env);
+  // Neutral greetings/recovery need no long fallback chain. Use the same
+  // provider orchestration but cap the total wall-clock budget. A safe
+  // pre-existing fallback is immediately available to the caller.
+  const policy = options.neutralReplyKind
+    ? {...normalPolicy,globalBudgetMs:Math.min(normalPolicy.globalBudgetMs,8000),
+       fallbackProviderReserveMs:Math.min(normalPolicy.fallbackProviderReserveMs,1500)}
+    : normalPolicy;
   const startedAtMs = clock();
 
   if (!hasGemini && !hasClaude) {
