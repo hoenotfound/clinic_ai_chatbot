@@ -410,6 +410,7 @@ function freshDirectReplyDeliveryAttentionSql(alias, inboundMessageSql, env){
         AND fresh.is_forwarded IS DISTINCT FROM TRUE
         AND fresh.whatsapp_customer_mutation IS NULL
         AND (fresh.created_at,fresh.id)>(prior.created_at,prior.id)
+        AND fresh.source_created_at>=prior.created_at - INTERVAL '1 second'
         AND prior.delivery_status IN ('failed','unknown','cancelled')
         AND NOT EXISTS (SELECT 1 FROM messages newer
           WHERE newer.contact_id=fresh.contact_id AND newer.role='user'
@@ -434,7 +435,9 @@ function secondaryReplyAttentionAllowedSql(alias = "c", { allowReviewContinuatio
       )
     )
     OR ${verified131060InformationReviewSql(alias)}
-    OR ${deliveryOnlyAttentionSql(alias,env)}
+    -- Anchorless ownership indicators retain their existing display semantics.
+    -- A real anchored reply must not bypass the fresh-inbound proof.
+    OR ${inboundMessageSql == null ? deliveryOnlyAttentionSql(alias,env) : "FALSE"}
     OR ${allowAutomaticFreshReply ? freshDirectReplyDeliveryAttentionSql(alias,inboundMessageSql,env) : "FALSE"}
     OR ${deliveryOnlyEnabled(env)?"FALSE":secondaryResolvedTransientDeliveryAttentionSql(alias,outboundMessageSql)}
     OR ${deliveryOnlyEnabled(env)?"FALSE":reviewedDeliveryAttentionSql(alias,env,inboundMessageSql,{allowInboxAiReview:allowAutomaticFreshReply,allowAutomaticFreshReply,outboundMessageSql})}
