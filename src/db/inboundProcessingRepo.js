@@ -252,6 +252,7 @@ async function reserveOutboundAttempt({
   origin,
   interactiveButtons = null,
   recoveryContinuationButtons = null,
+  replyBatchPrefixJobIds = [],
 }, database = pool) {
   const safeJobId = Number(processingJobId);
   const safeContactId = Number(contactId);
@@ -363,6 +364,19 @@ async function reserveOutboundAttempt({
       [safeJobId, job.message_id, message.id, safeContactId, safeOrigin]
     );
 
+    // Record only actual, already-processed live burst members. Do not infer
+    // membership from a later reservation or from recovery grouping.
+    const prefix = [...new Set((Array.isArray(replyBatchPrefixJobIds) ? replyBatchPrefixJobIds : [])
+      .map(Number).filter(id => Number.isSafeInteger(id) && id > 0 && id !== safeJobId))];
+    if (prefix.length) {
+      await client.query(
+        `UPDATE inbound_processing_jobs target
+         SET incoming_payload=jsonb_set(target.incoming_payload,'{__replyBatchPrefixJobIds}',
+           COALESCE((SELECT jsonb_agg(prior.id::text) FROM inbound_processing_jobs prior
+             WHERE prior.id=ANY($2::bigint[]) AND prior.contact_id=target.contact_id
+               AND prior.message_id<target.message_id),'[]'::jsonb),true)
+         WHERE target.id=$1`,[safeJobId,prefix]);
+    }
     if (recoveryContinuationButtons !== null) {
       await client.query(`INSERT INTO whatsapp_131060_continuations
         (first_message_id,inbound_message_id,contact_id,buttons,expires_at)
@@ -494,8 +508,12 @@ async function hasNewerOutboundAttempt(contactId,inboundMessageId,database=pool)
 async function getNewerAcceptedReplyEvidence(contactId, inboundMessageId, database = pool) {
   const result = await database.query(
     `SELECT old.content AS question, newer.content AS newer_question, reply.content AS reply,
-            (reply.reply_to_provider_message_id = old.whatsapp_message_id) AS quoted
+            (reply.reply_to_provider_message_id = old.whatsapp_message_id) AS quoted,
+            pricing.approved AS pricing_approved, pricing.mode AS pricing_mode,
+            pricing.treatment AS pricing_treatment, pricing.reply_status AS pricing_reply_status
        FROM inbound_outbound_attempts a
+       LEFT JOIN pricing_decision_audit pricing ON pricing.inbound_message_id=a.inbound_message_id
+         AND pricing.contact_id=a.contact_id
        JOIN messages old ON old.id=$2 AND old.contact_id=a.contact_id AND old.role='user'
        JOIN messages newer ON newer.id=a.inbound_message_id AND newer.contact_id=a.contact_id AND newer.role='user'
        JOIN messages reply ON reply.id=a.assistant_message_id AND reply.contact_id=a.contact_id AND reply.role='assistant'
@@ -512,6 +530,20 @@ async function getNewerAcceptedReplyEvidence(contactId, inboundMessageId, databa
          ))
        ORDER BY a.inbound_message_id DESC LIMIT 1`, [contactId,inboundMessageId]);
   return result.rows[0] || null;
+}
+// Positive proof that the earlier job was actually processed in the live
+// burst before the later accepted reservation. This does not prove an answer.
+async function hasAcceptedReplyBatchCoverage(contactId, jobId, database = pool) {
+  const result = await database.query(
+    `SELECT EXISTS (
+       SELECT 1 FROM inbound_processing_jobs later
+       JOIN inbound_outbound_attempts a ON a.processing_job_id=later.id AND a.contact_id=later.contact_id
+       JOIN messages reply ON reply.id=a.assistant_message_id AND reply.contact_id=a.contact_id
+       WHERE later.contact_id=$1 AND later.incoming_payload->'__replyBatchPrefixJobIds' ? $2::text
+         AND a.origin='ai_reply' AND a.outcome='accepted' AND a.provider_message_id IS NOT NULL
+         AND reply.whatsapp_message_id=a.provider_message_id AND reply.delivery_status IS DISTINCT FROM 'failed'
+     ) AS covered`,[contactId,String(jobId)]);
+  return result.rows[0]?.covered === true;
 }
 async function getOutboundAttempt(processingJobId, database = pool) {
   const safeJobId = Number(processingJobId);
@@ -1247,7 +1279,7 @@ module.exports = {
   storeInboundClaim,
   reserveOutboundAttempt,
   cancelOutboundAttempt,
-  getOutboundAttempt,hasNewerOutboundAttempt,getNewerAcceptedReplyEvidence,
+  getOutboundAttempt,hasNewerOutboundAttempt,getNewerAcceptedReplyEvidence,hasAcceptedReplyBatchCoverage,
   finalizeOutboundAttempt,
   finalizeOutboundAttemptByAssistantMessageId,
   markOutboundAttemptAmbiguous,
