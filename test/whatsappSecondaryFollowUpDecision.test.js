@@ -142,9 +142,9 @@ test("SQL refuses stopped contacts at discovery and final provider check",()=>{
    require("../src/services/whatsappSecondaryFollowUpService").RECHECK_SQL,
    require("../src/services/whatsappSecondaryMarketingFollowUpService").CANDIDATES_SQL,
    require("../src/services/whatsappSecondaryMarketingFollowUpService").RECHECK_SQL]){
-   assert.match(sql,/too\[\[:space:\]\]\+far/);
-   assert.match(sql,/terlalu\[\[:space:\]\]\+jauh/);
-   assert.match(sql,/太\|很\|好/);
+   assert.doesNotMatch(sql,/too\[\[:space:\]\]\+far/);
+   assert.doesNotMatch(sql,/terlalu\[\[:space:\]\]\+jauh/);
+   assert.doesNotMatch(sql,/太\|很\|好/);
  }
 
  const migration=fs.readFileSync(path.join(__dirname,
