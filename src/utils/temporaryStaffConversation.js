@@ -75,6 +75,24 @@ function temporaryStaffConversationSql(contact="c",inbound="inbound",{appointmen
        AND COALESCE(previous_customer.content,'') ~* '((^|[^[:alpha:]])(book|booking|appointment|appointments|slot|schedule|reschedule|availability|available|visit|tomorrow|can[[:space:]]+i[[:space:]]+come|temujanji|janji[[:space:]]+temu|boleh[[:space:]]+datang)([^[:alpha:]]|$)|预约|預約|约时间|約時間|改期|改约|改約|明天|后天|後天|可以过来|可以過來|来店|來店|到店)'
    )
  )`;
+ // An AI answer to an independent information turn does not take the
+ // appointment away from staff. The same protection applies to sales
+ // follow-ups if this is an actual booking/reminder.
+ const priorIndependentQuestion = (newTreatmentTopic+" OR "+independentQuestion)
+   .replaceAll(inbound+".content","prior_question.content");
+ const preserveBookingAfterInformation = `AND NOT (
+   (${persistedReminder} OR ${activeBookingExchange})
+   AND EXISTS (
+     SELECT 1 FROM (
+       SELECT q.content FROM messages q
+       WHERE q.contact_id=ai.contact_id AND q.role='user'
+         AND (q.created_at,q.id)>(staff.created_at,staff.id)
+         AND (q.created_at,q.id)<(ai.created_at,ai.id)
+       ORDER BY q.created_at DESC,q.id DESC LIMIT 1
+     ) prior_question
+     WHERE (${priorIndependentQuestion})
+   )
+ )`;
  const conversationEvidence = appointmentOnly
    ? `((${persistedReminder} OR ${activeBookingExchange}) AND NOT (${newTreatmentTopic} OR ${independentQuestion}))`
    : `(
@@ -115,6 +133,7 @@ function temporaryStaffConversationSql(contact="c",inbound="inbound",{appointmen
         AND ai.is_automated_follow_up IS DISTINCT FROM TRUE
         AND (ai.created_at,ai.id)>(staff.created_at,staff.id)
         AND (ai.created_at,ai.id)<(${inbound}.created_at,${inbound}.id)
+        ${preserveBookingAfterInformation}
     )
  )`;
 }
