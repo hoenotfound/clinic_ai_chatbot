@@ -7,6 +7,7 @@ const { relatedPricingConflict, unpricedRelatedPrimary } = require("./relatedSer
 const { resolveContinuedTreatmentPriceService, resolveRecentFirstTreatmentPriceService } = require("./priceFollowUpContext");
 const { resolveScopedPackagePriceContinuation } = require("./scopedPackagePriceContinuation");
 const { verifiedPricesForService, requestedPricePackages } = require("./verifiedPriceReply");
+const {approvedPackagePricesCurrent}=require("./finalPricingMediaAuthority");
 const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 const { resolveClarifiedPriceService } = require("./priceClarificationContext");
 const { isComplimentaryAssessmentFeeQuestion } = require("./complimentaryAssessmentExperience");
@@ -221,15 +222,10 @@ async function resolvePricePromotionForReply({
     // The decision was verified before the text reply. Do not parse prices or
     // choose package options a second time for the image path.
     const approved = new Set(pricingDecision.prices.map(option => option.name));
-    if (["model_led_customer_context","customer_engaged_single_offer"].includes(pricingDecision.source)) {
-      // Settings may change while the accepted reply is in flight. Do not
-      // attach artwork with different configured amounts to the text quote.
-      const currentPrices=verifiedPricesForService(treatment,promotions,"",[],
-        {allowTextOnlyOffers:true,now});
-      if (!currentPrices?.length || pricingDecision.prices.some(item =>
-        !currentPrices.some(p=>p.name===item.name && p.price===item.price)))
-        return skip("approved_package_price_changed");
-    }
+    // Every approved source is revalidated, including numbered menus,
+    // ad-scoped, contextual and combined offers. No price-name-only fallback.
+    if (!approvedPackagePricesCurrent(pricingDecision,promotions,now))
+      return skip("approved_package_price_changed");
     const selected = genericBundle.packages.filter(option => approved.has(option.name));
     if (selected.length !== approved.size) return skip("approved_package_media_mismatch");
     // An explicit comparison of multiple named packages should receive text
