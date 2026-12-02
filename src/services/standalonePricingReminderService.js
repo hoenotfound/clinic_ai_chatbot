@@ -264,15 +264,16 @@ async function dispatch(candidate,offer,options,row,allOffers){
   if(candidate.whatsapp_sender_key===PRIMARY){
     // The original primary sender/policy path already verifies sender identity,
     // marketing purpose, the service window and the image receipt.
-    return channelMessaging.sendImageByUrl(contact,offer.imageUrl,offer.caption,{
+    const result=await channelMessaging.sendImageByUrl(contact,offer.imageUrl,offer.caption,{
       purpose:"marketing",currentMessageId:row.id,preSendCheck
     });
+    return result?.cancelled===true && preflightCode!=="preflight" ? {...result,code:preflightCode}:result;
   }
   if(candidate.whatsapp_sender_key!==SECONDARY)return {success:false,cancelled:true};
 
   // Secondary MUST NOT call channelMessaging's legacy media path. It uses
   // its own sender-bound transport, billing reservations and verified WAMIDs.
-  return sendSecondaryStaffText({
+  const result=await sendSecondaryStaffText({
     contact,messageId:row.id,text:offer.caption,
     origin:"ai_media",anchorMessageId:candidate.inbound_id,preSendCheck,
     dispatchTransport:async transport=>{
@@ -298,6 +299,7 @@ async function dispatch(candidate,offer,options,row,allOffers){
       return transport.sendImageByUrl(offer.imageUrl,offer.caption);
     }
   });
+  return result?.cancelled===true && preflightCode!=="preflight" ? {...result,code:preflightCode}:result;
 }
 async function sendOne(candidate,offer,options,allOffers){
   // Reuse only a provably unsent queued claim. For a fresh request, claim the
@@ -344,12 +346,15 @@ async function sendOne(candidate,offer,options,allOffers){
       await repo.recordDecision(candidate,"deferred:"+String(result.code||"preflight")).catch(()=>{});
       if(retry && Number(retry.attempts)>=3){
         await repo.recordDecision(candidate,"preflight_exhausted:"+offer.packageName).catch(()=>{});
-        await contactsRepo.setDeliveryAttention(candidate.contact_id,
-          "Scheduled pricing image was not sent; pre-provider retries exhausted ("+String(result.code||"preflight")+").",row.id).catch(()=>{});
+        // This was provably not sent. Surface the decision and cancelled message
+        // in Inbox/Follow-up Health without placing a contact-wide attention hold.
         return {sent:false,review:true};
       }
       return {sent:false,nextAt:retry?.retry_after||null};
     }
+    // Another worker or receipt may have changed the row. Never overwrite it.
+    await repo.recordDecision(candidate,"review:preflight_state_changed").catch(()=>{});
+    return {sent:false,review:true};
   }
   const rejected=result?.definitivelyRejected===true &&
     result?.unknown!==true && result?.ambiguous!==true;
