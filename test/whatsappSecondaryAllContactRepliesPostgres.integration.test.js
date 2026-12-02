@@ -147,6 +147,9 @@ test("secondary all-contact AI replies accept only post-switch inbound on the co
     await db.query("UPDATE messages SET source_created_at=NOW()-INTERVAL '1 hour' WHERE id=$1",[latest]);
     assert.equal(await isSecondaryAiReplyEligible(historical.id,{...freshArgs,inboundMessageId:latest}),false,"delayed old inbound cannot release delivery hold");
     await db.query("UPDATE messages SET source_created_at=NOW() WHERE id=$1",[latest]);
+    await db.query("UPDATE messages SET media_mime_type='image/jpeg',content='📷 [Customer sent a photo]' WHERE id=$1",[latest]);
+    assert.equal(await isSecondaryAiReplyEligible(historical.id,{...freshArgs,inboundMessageId:latest,allowAutomaticFreshReply:false}),true,"fresh inbound media without a pending review retains existing reply permission");
+    await db.query("UPDATE messages SET media_mime_type=NULL,content='Hello' WHERE id=$1",[latest]);
     await db.query("UPDATE contacts SET needs_attention=FALSE,attention_reason=NULL,delivery_attention_message_id=NULL WHERE id=$1",[historical.id]);
 
     // Same-turn staff suppression requires accepted human-authored evidence.
