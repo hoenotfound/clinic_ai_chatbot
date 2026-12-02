@@ -2923,7 +2923,9 @@ async function processIncomingMessage(
       );
       if (feeClarification) {
         const corrected = [feeClarification,verifiedPricingNonPriceGuidance].filter(Boolean).join("\n\n");
-        reply = replyOverrideAudit.change("ambiguousAssessmentOrTreatmentFeeReply",reply,corrected);
+        const verifiedFeeReply=selectVerifiedRoutineReply({config:clinicConfig,
+          answer:{kind:"verified_assessment_fee_clarification",reply:corrected},draft:reply,language:mediaLanguage});
+        reply = replyOverrideAudit.change("ambiguousAssessmentOrTreatmentFeeReply",reply,verifiedFeeReply);
       }
     }
 
@@ -3757,8 +3759,10 @@ async function processIncomingMessage(
         !marketingStopQuestion && !urgentSafety && !isActiveSafetyConcern(text) &&
         !isExplicitStaffRequest(text) && !staffPriceConflict && !rm68CampaignContinuationTextOnly &&
         !repeatVisitPriceReply && !pelvicPackageComparison && !comboOfferDecision) {
-      replyOverrideAudit.change("assessmentOrTreatmentFeeClarification",reply,introAssessmentPriceClarification(mediaLanguage));
-      reply = introAssessmentPriceClarification(mediaLanguage);
+      const verifiedFeeReply=selectVerifiedRoutineReply({config:clinicConfig,
+        answer:{kind:"verified_assessment_fee_clarification",reply:introAssessmentPriceClarification(mediaLanguage)},
+        draft:reply,language:mediaLanguage});
+      reply=replyOverrideAudit.change("assessmentOrTreatmentFeeClarification",reply,verifiedFeeReply);
       reviewContinuationTextOnly = true;
       priceQuery = false;
       packageQuery = false;
