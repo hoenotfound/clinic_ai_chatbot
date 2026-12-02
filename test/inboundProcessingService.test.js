@@ -1016,3 +1016,11 @@ test("accepted later answer suppresses recovery review only with positive covera
  });
  assert.deepEqual(calls,[101]);
 });
+
+test("exhausted recovery preserves inherited urgent safety even when current message is benign", async () => {
+  const calls=[];
+  const job={id:914,contact_id:42,message_id:113,attempts:5,incoming_payload:{text:"OK",__replyBatchRecovery:{urgentSafety:true}}};
+  const repository={getJobContext:async()=>({savedInbound:{content:"OK"}}),markTerminal:async id=>calls.push(id)};
+  assert.equal(await flagTerminalFailure(job,{setAiReviewAttention:async(...args)=>{calls.push(args);return {mode:"ai"};},setAttention:async()=>assert.fail("broad hold")},repository),true);
+  assert.equal(calls[0][3],"clinical");
+});

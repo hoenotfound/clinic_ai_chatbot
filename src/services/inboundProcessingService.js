@@ -178,7 +178,9 @@ async function recordUnansweredRecoveryReview(job,contacts,repository,summary){
   const text=[context?.savedInbound?.content,job.incoming_payload?.text].filter(Boolean).join("\n");
   const {hasClinicalMediaRisk}=require("../utils/aiReviewPolicy");
   const {isActiveSafetyConcern,isUrgentSafetyMessage}=require("../utils/attentionTriggers");
-  const category=hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isUrgentSafetyMessage(text)?"clinical":"information";
+  const inheritedUrgency = job.incoming_payload?.__replyBatchRecovery?.urgentSafety === true ||
+    context?.job?.incoming_payload?.__replyBatchRecovery?.urgentSafety === true;
+  const category=inheritedUrgency||hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isUrgentSafetyMessage(text)?"clinical":"information";
   // A genuine staff-owned conversation needs a guarded staff attention
   // record, not an AI review. The existing staff answer guard is retained.
   const review=await contacts.setAiReviewAttention(job.contact_id,mid,summary,category,{unansweredOnly:true});
@@ -589,7 +591,7 @@ async function runInboundProcessingRecovery({
                 await repository.hasNewerOutboundAttempt(job.contact_id,job.message_id)){
                 const evidence = typeof repository.getNewerAcceptedReplyEvidence === "function"
                   ? await repository.getNewerAcceptedReplyEvidence(job.contact_id, job.message_id) : null;
-                if (!isCoveredRecoveryQuestion(evidence)) {
+                if (item.replyBatchRecovery?.urgentSafety === true || !isCoveredRecoveryQuestion(evidence)) {
                   await recordUnansweredRecoveryReview(job,contacts,repository,
                     "An earlier customer message could not be answered before a newer reply. Staff should check whether any question remains unanswered.");
                 }
