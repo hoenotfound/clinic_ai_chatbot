@@ -176,7 +176,10 @@ function recoverVerifiedRoutineLanguageReply({config,customerText,language,flagg
   }
   const base=quote||(language==="ms"?"Harga semasa perlu disahkan oleh pihak pusat.":language==="en"?"The current price needs to be confirmed by the clinic.":"目前的收费需要由门店确认。");
   const combined=appendRequestedBusinessFacts({customerText,reply:base,branches:config.branches,hours:config.hours,language});
-  return !mismatch(combined,language)?{kind:"verified_mixed_price_location",reply:combined,needsReview:!quote}:null;
+  const verifiedQuote=Boolean(quote && finalApprovedQuoteStatus(combined,approvedPricingDecision,{promotions,services,serviceAliases,now})==="quoted");
+  // Verify the entire reconstructed reply too, not only the price paragraph.
+  const finalReply=quote&&!verifiedQuote?appendRequestedBusinessFacts({customerText,reply:language==="ms"?"Harga semasa perlu disahkan oleh pihak pusat.":language==="en"?"The current price needs to be confirmed by the clinic.":"目前的收费需要由门店确认。",branches:config.branches,hours:config.hours,language}):combined;
+  return !mismatch(finalReply,language)?{kind:"verified_mixed_price_location",reply:finalReply,needsReview:!verifiedQuote,verifiedQuote}:null;
 }
 function routineReviewTextOnlyState(evidence,reply){
   if(evidence?.pendingClinicalReview!==false||typeof reply!=="string"||!reply.trim())return null;

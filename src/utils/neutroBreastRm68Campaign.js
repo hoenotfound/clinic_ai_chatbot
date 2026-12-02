@@ -534,9 +534,11 @@ function campaignContinuationPolicy({history,customerText,reply,now=Date.now(),v
   const scheduling=isCampaignAvailabilityQuestion(customerText);
   // Ordinary-date care is not a booked event. An expired or rejected event
   // date cannot create booking-ready from a stale model classification.
+  const dateInformationOnly=Boolean(answer) && DATE_QUESTION.test(request) && !VISIT_ACTION.test(request) &&
+    !/(?:[56]\s*日(?:方便|可以)|\b(?:5th|6th|both days|those days)\b.*\b(?:works?|fine|yes|okay|ok)\b)/iu.test(request);
   const blocksBooking=(scope==="ordinary" && (scheduling||currentScope==="ordinary")) ||
     campaignDay(now)==="expired" ||
-    (Boolean(answer) && !scheduling);
+    (Boolean(answer) && !scheduling) || (preserveNaturalReply && dateInformationOnly);
   return {reply:corrected,blocksBooking,textOnly:Boolean(answer||corrected!==reply||
     (CAMPAIGN_QUERY.test(String(customerText||"")) && !verifiedNewService))};
 }

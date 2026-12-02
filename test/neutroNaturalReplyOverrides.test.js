@@ -146,7 +146,7 @@ test("real repeated-price boundary runs after special price selection and disabl
     contact:{whatsapp_sender_key:sender},commercialHistory:history,text:"骨盆调理",reply:generic,mediaLanguage:"zh",
     flagged:false,marketingStopQuestion:null,twoTreatmentQuote:null,repeatVisitPriceReply:null,pelvicPackageComparison:null,
     approvedPricingDecision:null,bookingReady:false,urgentSafety:false,keywordReason:null,fixedAdFirstReply:null,
-    staffPriceConflict:false,rejectedModelPricing:false,comboOfferDecision:null,isContextualResultOutcomeQuestion:()=>false,
+    staffPriceConflict:false,rejectedModelPricing:false,comboOfferDecision:null,isContextualResultOutcomeQuestion:()=>false,hasIndependentResultRequest:()=>false,
     isActiveSafetyConcern:()=>false,hasClinicalMediaRisk:()=>false,isExplicitStaffRequest:()=>false,
     priceQuery:true,packageQuery:true,serviceQuery:true,serviceQuerySource:"model",reviewContinuationTextOnly:false,...extra};
    vm.runInNewContext(server.slice(start,end),ctx);

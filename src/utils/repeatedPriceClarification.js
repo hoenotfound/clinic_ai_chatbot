@@ -12,7 +12,7 @@ const CLARIFICATION = [
 ];
 function isPriceClarification(value,verified=false){
  const text=String(value||"").normalize("NFKC").trim();
- return verified ? CLARIFICATION.some(pattern=>pattern.test(text)) : GENERIC.test(String(value||"").trim());
+ return verified ? /(?:价格|價格|价钱|價錢|收费|收費|费用|費用|多少钱|多少錢|\b(?:price|cost|fees?|charges?|pricing|harga|kos|caj)\b)/iu.test(text) && CLARIFICATION.some(pattern=>pattern.test(text)) : GENERIC.test(String(value||"").trim());
 }
 const STAFF = /^\[Verified STAFF message\]/u;
 const TWO = /\b3\s*d\b.*(?:和|与|及|、|and|&)\s*9\s*d\b|\b9\s*d\b.*(?:和|与|及|、|and|&)\s*3\s*d\b/iu;
