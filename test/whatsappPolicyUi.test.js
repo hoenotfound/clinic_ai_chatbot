@@ -433,8 +433,8 @@ test("secondary queued and cancelled images never display misleading Meta delive
    "../portal-frontend/src/pages/Inbox.jsx"),"utf8");
  assert.match(inbox,/deliveryQueued = !isPatient && message.delivery_status === "queued"/);
  assert.match(inbox,/deliveryCancelled = !isPatient && message.delivery_status === "cancelled"/);
- assert.match(inbox,/deliveryQueued \? "Image queued"/);
- assert.match(inbox,/deliveryCancelled \? "Image not sent"/);
+ assert.match(inbox,/deliveryQueued \? "Queued · not sent yet"/);
+ assert.match(inbox,/deliveryCancelled \? "Not sent"/);
  assert.match(inbox,/!isSecondaryWhatsApp && !deliveryQueued && !deliveryCancelled/);
  assert.match(inbox,/isSecondaryWhatsApp && !deliveryQueued && !deliveryCancelled/);
  assert.match(inbox,/cancelled: 6/);
