@@ -6,7 +6,7 @@ const { pool } = require("./db");
 const { CONVERSATION_LOCK_NAMESPACE } = require("./conversationLock");
 const { followUpAttentionAllowedSql } = require("../utils/aiReviewPolicy");
 const {pendingAcceptedAppointmentAllowedSql}=require("../utils/pendingAcceptedAppointmentFollowUp");
-const {pendingCancellationFollowupAllowedSql}=require("../utils/appointmentCancellationFollowUp");
+const {pendingCancellationFollowupAllowedSql}=require("../utils/appointmentCancellationSafety");
 const { temporaryStaffConversationSql } = require("../utils/temporaryStaffConversation");
 const { acceptedNormalOutboundSql } = require("../utils/normalOutboundProofSql");
 
