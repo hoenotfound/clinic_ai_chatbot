@@ -18,6 +18,7 @@ const {inferConfiguredServiceFromText,normalizeServiceText}=require("../utils/se
 const {hasClinicalMediaRisk}=require("../utils/aiReviewPolicy");
 const {quietHoursStatus,normalizeQuietHours}=require("../utils/quietHours");
 const realtimeEvents=require("../utils/realtimeEvents");
+const {personalizePricingCaption}=require("../utils/neutroRemoteLeadContext");
 
 const PRIMARY="neutro";
 const SECONDARY="neutro_secondary";
@@ -185,9 +186,12 @@ function select(candidate,options){
     sendBothPelvicPackages:options.sendBothPelvicPackages,
   });
   const only=matched.service;
-  return result.offers?.every(offer=>
-    String(offer.serviceName||"").normalize("NFKC").toLowerCase()===only)
-    ?result:{offers:[],reason:"customer_treatment_changed"};
+  if(!result.offers?.every(offer=>
+    String(offer.serviceName||"").normalize("NFKC").toLowerCase()===only))
+    return {offers:[],reason:"customer_treatment_changed"};
+  const offers=result.offers.map(offer=>({...offer,
+    sendCaption:personalizePricingCaption(offer.caption,customerTexts,language)}));
+  return {...result,offer:offers[0]||null,offers};
 }
 function publish(row){
   if(row?.id)realtimeEvents.publish("conversation_changed",{
@@ -255,7 +259,8 @@ async function dispatch(candidate,offer,options,row,allOffers){
     const sameOffer=selected.offers.length===allOffers.length &&
       selected.offers.some(item=>
         item.packageName===offer.packageName &&
-        item.imageUrl===offer.imageUrl && item.caption===offer.caption);
+        item.imageUrl===offer.imageUrl && item.caption===offer.caption &&
+        item.sendCaption===offer.sendCaption && sendCaption===(item.sendCaption??item.caption));
     return sameOffer || blocked("pricing_offer_changed");
   };
   const contact=await safeContact(candidate);
