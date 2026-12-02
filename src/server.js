@@ -294,6 +294,7 @@ async function sendTrackedText(
     const recoveredMenuAllowed=recoveryAnchor!=null &&
       await canSend131060Recovery({
         contactId:contact.id,inboundMessageId:recoveryAnchor,
+        throwOnUnavailable: Boolean(processingJobId),
       });
     const audienceEligible = recoveredMenuAllowed || await isSecondaryAiReplyEligible(contact.id,
       directReplyAnchor == null ? undefined : {
@@ -606,19 +607,21 @@ function canGenerateAutomatedReplyForIncoming(item) {
   return true;
 }
 
-async function processIncomingBatch(items,{onItemProcessed=()=>{}}={}) {
+async function processIncomingBatch(items, { onItemProcessed = () => {} } = {}) {
   const batch = dedupeIncomingBatch(items);
   if (!batch.length) return;
 
   let firstMessageWasSuppressed = false;
   let inheritedKeywordReason = null;
   let replyTargetIndex = -1;
+  const canReply = item => !item?.replyBatchRecovery?.replyTargetProcessed &&
+    canGenerateAutomatedReplyForIncoming(item);
   // Safety incidents and explicit staff requests take priority over other
   // messages in a burst; normal later questions remain staff-visible.
   for (let index = batch.length - 1; index >= 0; index -= 1) {
     const incoming = unwrapIncoming(batch[index]);
     const message = String(incoming?.text || "");
-    if (canGenerateAutomatedReplyForIncoming(batch[index]) &&
+    if (canReply(batch[index]) &&
         Boolean(checkKeywordTriggers(message))) {
       replyTargetIndex = index;
       break;
@@ -626,7 +629,7 @@ async function processIncomingBatch(items,{onItemProcessed=()=>{}}={}) {
   }
   if (replyTargetIndex < 0) {
     for (let index = batch.length - 1; index >= 0; index -= 1) {
-      if (canGenerateAutomatedReplyForIncoming(batch[index])) {
+      if (canReply(batch[index])) {
         replyTargetIndex = index;
         break;
       }
@@ -634,20 +637,26 @@ async function processIncomingBatch(items,{onItemProcessed=()=>{}}={}) {
   }
 
   for (let index = 0; index < batch.length; index += 1) {
+    const item = batch[index];
+    const recovered = item?.replyBatchRecovery;
     const isReplyTarget = index === replyTargetIndex;
-    const result = await processIncomingMessage(batch[index], {
+    const result = await processIncomingMessage(item, {
       suppressAutoReply: !isReplyTarget,
-      forceFirstMessage: isReplyTarget && firstMessageWasSuppressed,
-      inheritedKeywordReason,
+      forceFirstMessage: isReplyTarget && (firstMessageWasSuppressed || recovered?.firstMessageWasSuppressed === true),
+      inheritedKeywordReason: recovered?.urgentSafety === true ? URGENT_SAFETY_REASON : inheritedKeywordReason,
     });
 
-    onItemProcessed(batch[index]);
-    if (result?.wasFirstMessage) firstMessageWasSuppressed = true;
+    if (result?.wasFirstMessage || recovered?.firstMessageWasSuppressed === true) firstMessageWasSuppressed = true;
     // Never make a benign final enquiry inherit an earlier complaint or
     // ordinary staff-review keyword. Only urgent safety stays sticky.
-    if (result?.keywordReason === URGENT_SAFETY_REASON) {
+    if (result?.keywordReason === URGENT_SAFETY_REASON || recovered?.urgentSafety === true) {
       inheritedKeywordReason = URGENT_SAFETY_REASON;
     }
+    onItemProcessed(item, {
+      firstMessageWasSuppressed,
+      urgentSafety: inheritedKeywordReason === URGENT_SAFETY_REASON,
+      replyTargetProcessed: replyTargetIndex >= 0 && index >= replyTargetIndex,
+    });
   }
 }
 
@@ -819,6 +828,7 @@ async function processIncomingMessage(
       is131060Message(incoming) && Boolean(recoveryActivation(process.env)) &&
       await canSend131060Recovery({
         contactId:contact.id,inboundMessageId:savedInbound.id,
+        throwOnUnavailable: Boolean(processingJobId),
       });
     const secondaryAiConversation = secondaryAiReady &&
       (secondaryAudienceEligible || secondary131060RecoveryEligible);
@@ -924,7 +934,9 @@ async function processIncomingMessage(
           await new Promise(resolve => setTimeout(resolve, RECOVERY_DELAY_MS));
           const recoveryAllowed = await canSend131060Recovery({
             contactId: contact.id, inboundMessageId: savedInbound.id,
+            throwOnUnavailable: Boolean(processingJobId),
           });
+          if (recoveryAllowed && canSendAutomatedReply && !canSendAutomatedReply()) deferPendingCheck();
           if (recoveryAllowed && (!canSendAutomatedReply ||
               canSendAutomatedReply() === true)) {
             const [firstButtons,secondButtons]=recoveryTreatmentGroups(clinicConfig);
@@ -934,6 +946,7 @@ async function processIncomingMessage(
               {
                 canSend: canSendAutomatedReply,
                 processingJobId,
+                deferPendingCheck,
                 interactiveButtons: firstButtons,
                 recoveryContinuationButtons: secondButtons,
                 reviewReplyToInboundMessageId: savedInbound.id,
@@ -947,6 +960,7 @@ async function processIncomingMessage(
             );
           }
         } catch (recoveryErr) {
+          if (processingJobId && ["AI_REPLY_ELIGIBILITY_UNAVAILABLE", "AI_REPLY_PENDING_STAFF_ECHO"].includes(recoveryErr?.code)) throw recoveryErr;
           // Preserve the original Meta 131060 staff review. If Meta rejects
           // the reply, the existing tracked-send delivery alert is retained.
           console.error("[Meta 131060 recovery] Treatment menu failed:", recoveryErr);
