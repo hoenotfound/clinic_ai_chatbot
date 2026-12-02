@@ -3341,7 +3341,14 @@ async function processIncomingMessage(
       if(naturalReplyAuthority && !clinicalAcknowledgement &&
          recordedReview?.ai_review_id && !keywordReason && !urgentSafety &&
          !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text)){
-        clinicalAcknowledgement=recordedReviewAcknowledgement(category,mediaLanguage);
+        clinicalAcknowledgement=recordedReviewAcknowledgement(category,mediaLanguage,{
+          structuredReview:modelPricingIntent?.structured===true &&
+            modelPricingIntent.outcome==="review_required" &&
+            modelPricingIntent.reviewType===category && !languageReviewRequired,
+          persisted:true,draft:languageCheckedModelReply,customerText:text,history:commercialHistory
+        });
+        if(clinicalAcknowledgement===languageCheckedModelReply)
+          replyOverrideAudit.note("model_review_acknowledgement");
       }
       replyOverrideAudit.note("staff_review_"+category);
       replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,
