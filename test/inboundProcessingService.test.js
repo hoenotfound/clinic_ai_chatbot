@@ -779,6 +779,7 @@ test("outbound-attempt lookup failure defers the whole recovered contact before 
   const failed = [];
   const completed = [];
   const resumed = [];
+  const reviews = [];
 
   const repository = {
     async claimRecoverable() {
@@ -787,6 +788,12 @@ test("outbound-attempt lookup failure defers the whole recovered contact before 
         { ...oldJob, attempts: sweep + 1 },
         { ...finalJob, attempts: sweep + 1 },
       ];
+    },
+    async getNewerAcceptedReplyEvidence() { return null; },
+    async hasAcceptedReplyBatchCoverage() { return false; },
+    async getJobContext(jobId) {
+      assert.equal(jobId, oldJob.id);
+      return {savedInbound:{content:"How much is 3D?"}};
     },
     async getOutboundAttempt(jobId) {
       if (jobId === finalJob.id) {
@@ -825,6 +832,11 @@ test("outbound-attempt lookup failure defers the whole recovered contact before 
   const recoveryOptions = {
     repository,
     contacts: {
+      async setAiReviewAttention(cid,mid,reason,category,options) {
+        reviews.push([sweep,cid,mid,category,options]);
+        assert.match(reason,/earlier customer message/);
+        return {mode:"ai"};
+      },
       async setAttention() {
         throw new Error("lookup retry has not exhausted automatic attempts");
       },
@@ -850,6 +862,7 @@ test("outbound-attempt lookup failure defers the whole recovered contact before 
   );
   assert.deepEqual(completed, []);
   assert.deepEqual(resumed, []);
+  assert.deepEqual(reviews, []);
 
   await runInboundProcessingRecovery(recoveryOptions);
 
@@ -859,6 +872,8 @@ test("outbound-attempt lookup failure defers the whole recovered contact before 
     [2, oldJob.id],
   ]);
   assert.deepEqual(resumed, []);
+  assert.deepEqual(reviews, [[2,oldJob.contact_id,oldJob.message_id,"information",{unansweredOnly:true}]]);
+  assert.equal(failed.length,2);
 });
 
 
