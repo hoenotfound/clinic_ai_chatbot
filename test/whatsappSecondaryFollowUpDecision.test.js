@@ -43,14 +43,14 @@ test("withdrawal without treatment name blocks follow-ups, including later gener
   assert.equal(isStoppedDecision(decision.status),true);
  }
 });
-test("unambiguous distance objections stop secondary sales sequences in Chinese, English and Malay",()=>{
+test("distance and location alone do not stop secondary sales sequences",()=>{
  for(const phrase of ["太远了","太遠了","很远了","Too far","It's too far away",
-  "too far for me","terlalu jauh","jauh sangat"]){
+  "too far for me","terlalu jauh","jauh sangat","我stay ipoh","我住在新山","哦，我在槟城","谢谢"]){
    const decision=classifyVerifiedTreatmentTurn({text:phrase,clinicConfig:config});
-   assert.deepEqual(decision,{status:"deferred",treatment:null},phrase);
+   assert.equal(decision,null,phrase);
    assert.equal(latestMarketingIntentMatches({
-     customerMessages:[phrase],treatmentInterest:"骨盆调理",clinicConfig:config,
-   }),false,phrase);
+     customerMessages:[phrase,"我想了解骨盆调理"],treatmentInterest:"骨盆调理",clinicConfig:config,
+   }),true,phrase);
  }
  for(const phrase of ["会不会太远？","Is it too far?","太远了但我想预约",
   "在哪里？","Could you tell me the location?"]){
