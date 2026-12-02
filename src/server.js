@@ -26,7 +26,7 @@ const {
   processClaimedBatch,
 } = require("./services/inboundProcessingService");
 const { markBookingReadyForContact } = require("./services/bookingReadyOutcomeService");
-const { guardAppointmentReply, guardAiAppointmentReply, durationMinutesForPackage, canRecoverBookingReady } = require("./utils/appointmentHoursGuard");
+const { guardAppointmentReply, guardAiAppointmentReply, durationMinutesForPackage, canRecoverBookingReady, isVerifiedSchedulingPrompt } = require("./utils/appointmentHoursGuard");
 const { recordStaffAppointmentAcceptance } = require("./services/staffAppointmentAcceptanceService");
 const {resolveModelAppointmentEvidence,appointmentRecognitionEnabled}=require("./utils/aiLedAppointmentEvidence");
 const {recordModelConfirmationHold}=require("./services/staffBookingConfirmationService");
@@ -3450,6 +3450,15 @@ async function processIncomingMessage(
       // Reuse the bounded AI snapshot: no additional Neon read or model call.
       const priorAppointmentHistory = (Array.isArray(history) ? history : [])
         .filter(item => item?.contextMessageId !== Number(savedInbound.id));
+      const trustedSchedulingPrompt = (item, customerAt) => {
+        const at=item?.pricingCreatedAtMs;
+        return item?.role==="assistant" && item.pricingDeliveredBotMessage===true &&
+          !item.verifiedOutboundImageUrl && Number.isFinite(at) && Number.isFinite(customerAt) &&
+          at<=customerAt && customerAt-at<=36*3600000 && isVerifiedSchedulingPrompt(item.content)
+          ? String(item.content||"") : null;
+      };
+      const inboundAt = new Date(savedInbound.created_at || Date.now()).getTime();
+      const previousVerifiedSchedulingPrompt=trustedSchedulingPrompt(priorAppointmentHistory.at(-1),inboundAt);
       appointmentCustomerHistory = priorAppointmentHistory
         .filter(item => item?.role === "user")
         .slice(-20)
@@ -3459,6 +3468,7 @@ async function processIncomingMessage(
           // conversationStore attaches this metadata from PostgreSQL
           // non-enumerably; it never reaches the AI model.
           createdAt: item.pricingCreatedAtMs ?? null,
+          verifiedSchedulingPrompt: Boolean(trustedSchedulingPrompt(priorAppointmentHistory[priorAppointmentHistory.indexOf(item)-1],item.pricingCreatedAtMs)),
         }))
         .filter(item => item.content && item.createdAt);
       appointmentStaffHistory = priorAppointmentHistory
@@ -3477,6 +3487,7 @@ async function processIncomingMessage(
       const checked = checkAppointment({
         hours: clinicConfig.hours, reply, customerText: text,
         appointmentScheduling: details?.appointmentScheduling,
+        previousVerifiedSchedulingPrompt: !priceQuery && !packageQuery && !serviceQuery ? previousVerifiedSchedulingPrompt : null,
         appointmentProposal: details?.appointmentProposal,
         recentCustomerMessages: appointmentCustomerHistory,
           recentStaffMessages: appointmentStaffHistory,
@@ -3497,7 +3508,7 @@ async function processIncomingMessage(
         const previousAssistant = (Array.isArray(history) ? history : [])
           .slice().reverse().find(item => item?.role === "assistant");
         if (canRecoverBookingReady({customerText:text,
-          previousAssistantText:previousAssistant?.content,issue:checked.issue})) {
+          previousAssistantText:previousVerifiedSchedulingPrompt || previousAssistant?.content,issue:checked.issue})) {
           bookingReady = true;
         }
       }
@@ -3635,6 +3646,19 @@ async function processIncomingMessage(
           reviewContinuationTextOnly=true;
         }
         replyOverrideAudit.change("verifiedEngagedPriceContinuity",before,reply);
+      }
+      // Distinguish the configured complimentary introduction from the
+      // verified paid care amounts when the last message mentioned it.
+      const lastOffer = engagedPriceHistory.at(-2);
+      if(clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true &&
+          lastOffer?.role==="assistant" && lastOffer.pricingDeliveredBotMessage===true &&
+          /(?:体态评估|體態評估|posture assessment|penilaian postur)/iu.test(String(lastOffer.content||"")) &&
+          /(?:体验|體驗|experience|pengenalan)/iu.test(String(lastOffer.content||"")) &&
+          !/(?:免费|免費|\bfree\b|complimentary|percuma)/iu.test(reply) &&
+          approvedPricingDecision.prices.every(p=>containsApprovedPriceAmount(reply,{prices:[p]}))){
+        reply += mediaLanguage==="ms" ? "\n\nPenilaian postur 1-ke-1 + sesi pengenalan adalah percuma; harga di atas adalah untuk pakej rawatan berbayar." :
+          mediaLanguage==="en" ? "\n\nThe 1-on-1 posture assessment + introductory experience is complimentary; the prices above are for the paid treatment packages." :
+          "\n\n1对1体态评估 + 体验是免费的哦，以上是正式付费护理配套的价格。";
       }
       // Restore only the commercial action for the verified price answer.
       // The live ownership, pending-review, text acceptance, duplicate and
