@@ -120,7 +120,7 @@ test("runtime reserves the reply through existing guarded secondary billing and 
   assert.match(server,/await canSend131060Recovery\(/);
   assert.match(server,/build131060RecoveryReply\(incoming, clinicConfig, true\)/);
   assert.match(server,/"system_fallback"/);
-  assert.match(server,/processingJobId,\s*interactiveButtons: firstButtons,\s*recoveryContinuationButtons: secondButtons,\s*reviewReplyToInboundMessageId: savedInbound\.id,\s*latePreSendCheck:/);
+  assert.match(server,/processingJobId,\s*deferPendingCheck,\s*interactiveButtons: firstButtons,\s*recoveryContinuationButtons: secondButtons,\s*reviewReplyToInboundMessageId: savedInbound\.id,\s*latePreSendCheck:/);
   assert.match(server,/latePreSendCheck\(saved.id\)/);
   assert.match(server,/sendSecondaryStaffText\(/);
 });
@@ -393,4 +393,38 @@ test("topic reset separates old clinical evidence from pricing and preserves ori
  assert.match(prompt,/PREVIOUS TOPIC SAFETY CONTEXT/);
  assert.match(prompt,/剖腹产后两周/);
  assert.match(prompt,/never use them to infer current treatment, pricing/);
+});
+
+test("131060 eligibility failures defer only before reservation, never a denial or reserved send", async () => {
+  const args = {contactId:10,inboundMessageId:34,env,throwOnUnavailable:true};
+  const broken = {query:async()=>{throw Error("database unavailable");}};
+  const denied = {query:async()=>({rows:[{eligible:false}]})};
+  await assert.rejects(canSend131060Recovery({...args,database:broken}),{code:"AI_REPLY_ELIGIBILITY_UNAVAILABLE"});
+  assert.equal(await canSend131060Recovery({...args,database:denied}),false);
+  assert.equal(await canSend131060Recovery({...args,database:broken,ignoreOutboundMessageId:35}),false);
+  assert.equal(await canSend131060Recovery({...args,database:broken,firstRecoveryMessageId:35}),false);
+  assert.equal(await canSend131060Recovery({...args,database:broken,throwOnUnavailable:false}),false);
+});
+
+test("pending staff echo in 131060 menu path is propagated to durable pre-send retry", async () => {
+  const vm = require("node:vm");
+  const server = fs.readFileSync(path.join(__dirname,"../src/server.js"),"utf8");
+  const start = server.indexOf("      if (secondaryAiConversation && is131060Message(incoming)");
+  const end = server.indexOf("      return { wasFirstMessage, keywordReason };",start);
+  assert.ok(start>0 && end>start);
+  const err = Object.assign(new Error("pending echo"),{code:"AI_REPLY_PENDING_STAFF_ECHO"});
+  for (const blockAt of ["outer","tracked"]) {
+    let called = 0;
+    const ctx = {
+      secondaryAiConversation:true,is131060Message:()=>true,incoming:unavailable,recoveryActivation:()=>true,
+      process:{env},setTimeout:fn=>fn(),RECOVERY_DELAY_MS:0,canSend131060Recovery:async()=>true,
+      contact:{id:10},savedInbound:{id:34},canSendAutomatedReply:()=>blockAt==="tracked",
+      deferPendingCheck:()=>{called++;throw err;},processingJobId:1,
+      recoveryTreatmentGroups,clinicConfig:services,build131060RecoveryReply,
+      sendTrackedText:async(_contact,_text,_origin,opts)=>{assert.equal(typeof opts.deferPendingCheck,"function");opts.deferPendingCheck();},
+      console
+    };
+    await assert.rejects(vm.runInNewContext("(async()=>{"+server.slice(start,end)+"})()",ctx),{code:"AI_REPLY_PENDING_STAFF_ECHO"});
+    assert.equal(called,1);
+  }
 });
