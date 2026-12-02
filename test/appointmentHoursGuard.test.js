@@ -737,7 +737,7 @@ test("structured proposal checks cannot be bypassed by contradictory scheduling 
 test("Dec 2 compact appointment preference",()=>{
  const {guardAiAppointmentReply,canRecoverBookingReady}=require("../src/utils/appointmentHoursGuard");
  const now="2026-12-01T22:35:00Z";
- const common={hours,receivedAt:now,now,recentCustomerMessages:[{content:"星期六",createdAt:"2026-12-01T15:32:00Z"}],durationMinutes:135};
+ const common={hours,receivedAt:now,now,recentCustomerMessages:[{content:"星期六",createdAt:"2026-12-01T15:32:00Z"}],durationMinutes:135,previousVerifiedSchedulingPrompt:"请问当天几点方便预约呢？"};
  for(const [customerText,date] of [["1030","2026-12-05"],["10.30","2026-12-05"],["10:30","2026-12-05"],["或者星期日1030","2026-12-06"]]){
   const issue=evaluateAppointmentHours({...common,customerText});
   assert.equal(issue.status,"valid_preference");
@@ -777,11 +777,40 @@ test("Recover compact time only with verified scheduling prompt when model inten
 test("Relevant compact time history is preserved without borrowing from an old unrelated date",()=>{
  const now="2026-12-02T01:00:00Z";
  const common={hours,receivedAt:now,now,durationMinutes:135,customerText:"星期日"};
- const bare={content:"1030",createdAt:"2026-12-02T00:58:00Z"};
+ const bare={content:"1030",createdAt:"2026-12-02T00:58:00Z",verifiedSchedulingPrompt:true};
  assert.deepEqual(evaluateAppointmentHours({...common,recentCustomerMessages:[bare]}).times,[630]);
  const earlier={content:"星期六",createdAt:"2026-12-02T00:57:00Z"};
  assert.equal(evaluateAppointmentHours({...common,recentCustomerMessages:[bare,earlier]}).status,"valid_day");
  assert.equal(evaluateAppointmentHours({...common,recentCustomerMessages:[{...bare,content:"RM1030"}]}).status,"valid_day");
  const remembered=evaluateAppointmentHours({...common,customerText:"星期日",recentCustomerMessages:[{content:"星期日1030",createdAt:bare.createdAt}]});
  assert.deepEqual(remembered.times,[630]);
+});
+
+test("Bare compact digits cannot authorize CRM-ready preference without independent scheduling evidence",()=>{
+ const {guardAiAppointmentReply,verifiedAppointmentPreference}=require("../src/utils/appointmentHoursGuard");
+ const now="2026-12-02T01:00:00Z";
+ const common={hours,receivedAt:now,now,durationMinutes:135,
+  recentCustomerMessages:[{content:"星期六早上",createdAt:"2026-12-02T00:30:00Z"}]};
+ const untrusted=evaluateAppointmentHours({...common,customerText:"1030",appointmentPreference:"Saturday 10:30"});
+ assert.equal(untrusted.status,"not_appointment");
+ assert.equal(verifiedAppointmentPreference(untrusted),null);
+ const invalid=guardAiAppointmentReply({...common,customerText:"1260",previousVerifiedSchedulingPrompt:"请问当天几点方便预约呢？",reply:"好的，我帮你确认。",appointmentScheduling:false});
+ assert.equal(invalid.blocked,true);
+ assert.equal(invalid.issue.status,"invalid_time");
+ assert.match(invalid.reply,/几点/u);
+ const unrelated=evaluateAppointmentHours({...common,customerText:"星期六",recentCustomerMessages:[{content:"1030",createdAt:"2026-12-02T00:58:00Z"}]});
+ assert.equal(unrelated.status,"valid_day");
+});
+test("Explicit alternate day retains both independently verified exact customer preferences",()=>{
+ const {guardAiAppointmentReply,verifiedAppointmentPreference}=require("../src/utils/appointmentHoursGuard");
+ const now="2026-12-02T01:00:00Z";
+ const recentCustomerMessages=[{content:"1030",createdAt:"2026-12-02T00:58:00Z",verifiedSchedulingPrompt:true},{content:"星期六",createdAt:"2026-12-02T00:50:00Z"}];
+ const common={hours,receivedAt:now,now,recentCustomerMessages,durationMinutes:135};
+ const issue=evaluateAppointmentHours({...common,customerText:"或者星期日1030"});
+ assert.equal(verifiedAppointmentPreference(issue),"2026-12-05 10:30 or 2026-12-06 10:30");
+ const checked=guardAiAppointmentReply({...common,customerText:"或者星期日1030",reply:"好的，我帮你查看。",appointmentScheduling:true});
+ assert.match(checked.reply,/2026-12-05 10:30.*2026-12-06 10:30/u);
+ assert.equal(checked.repairedPreference,true);
+ assert.equal(verifiedAppointmentPreference(evaluateAppointmentHours({...common,customerText:"星期日1030"})),"2026-12-06 10:30");
+ assert.equal(verifiedAppointmentPreference(evaluateAppointmentHours({...common,customerText:"或者星期日1030",recentCustomerMessages:[{...recentCustomerMessages[0],verifiedSchedulingPrompt:false},recentCustomerMessages[1]]})),"2026-12-06 10:30");
 });
