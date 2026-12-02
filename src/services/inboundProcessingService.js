@@ -77,15 +77,55 @@ async function processClaimedBatch(
   // Isolated PR395 signed-provider rehearsal is strictly ingest-only. A
   // webhook may enqueue a claim, but must never run the AI/send processor.
   if (process.env.PR395_STAGING_MODE === "true") return;
+  const processed = new Set();
+  const progressByJob = new Map();
   try {
-    await batchProcessor(items);
+    await batchProcessor(items, { onItemProcessed: (item, context) => {
+      if (!item?.processingJobId) return;
+      processed.add(item.processingJobId);
+      if (context) progressByJob.set(item.processingJobId, context);
+    } });
     await Promise.all(
       items
         .filter((item) => item?.processingJobId)
         .map((item) => repository.markCompleted(item.processingJobId))
     );
   } catch (err) {
-    err.inboundProcessingFailures = await markBatchFailed(items, err, repository);
+    // Persist the processed prefix and retry context atomically.
+    if (processed.size && typeof repository.markPartialBatchFailed === "function") {
+      let prefix = {};
+      const states = items.filter(item => item?.processingJobId).map(item => {
+        const jobId = item.processingJobId;
+        const done = processed.has(jobId);
+        const previous = item.replyBatchRecovery || {};
+        if (done && progressByJob.has(jobId)) prefix = progressByJob.get(jobId);
+        return { id: jobId, completed: done, context: done ? null : {
+          firstMessageWasSuppressed: previous.firstMessageWasSuppressed === true || prefix.firstMessageWasSuppressed === true,
+          urgentSafety: previous.urgentSafety === true || prefix.urgentSafety === true,
+          replyTargetProcessed: previous.replyTargetProcessed === true || prefix.replyTargetProcessed === true,
+        } };
+      });
+      try {
+        err.inboundProcessingFailures = await repository.markPartialBatchFailed(states, err);
+        if (repository === inboundProcessingRepo && err.inboundProcessingFailures.length)
+          wakeInboundProcessingRecovery(RECOVERY_SWEEP_INTERVAL_MS);
+      } catch (persistErr) {
+        // Never complete the prefix separately if context persistence failed.
+        console.error("[Inbound recovery] atomic batch progress unavailable", persistErr?.code || "unknown");
+        err.inboundProcessingFailures = await markBatchFailed(items, err, repository);
+      }
+      throw err;
+    }
+    // Preserve successfully processed prefixes on partial batch failure. If
+    // completion persistence fails, leave that item recoverable rather than
+    // claim that it was completed. Normal successful batches use the same
+    // number of writes as before.
+    for(const item of items){
+      if(!processed.has(item?.processingJobId))continue;
+      try{await repository.markCompleted(item.processingJobId);}
+      catch(markError){processed.delete(item.processingJobId);console.warn("[Inbound recovery] completion unavailable",markError?.code||"unknown");}
+    }
+    err.inboundProcessingFailures = await markBatchFailed(items.filter(item=>!processed.has(item?.processingJobId)), err, repository);
     throw err;
   }
 }
@@ -125,6 +165,89 @@ function replyQueueKeyForRecoveredItems(items) {
   return `contact:${contactId}`;
 }
 
+// All exhausted ordinary inbound jobs have an original message anchor.
+// Use the persisted readable content as well as the original payload. This
+// also works after a crash on the last attempt erased a prior error string.
+async function recordUnansweredRecoveryReview(job,contacts,repository,summary){
+  const mid=Number(job.message_id);
+  if(!Number.isSafeInteger(mid)||mid<1||typeof contacts.setAiReviewAttention!=="function"){
+    await contacts.setAttention(job.contact_id,true,summary);return;
+  }
+  const context=typeof repository.getJobContext==="function"?await repository.getJobContext(job.id):null;
+  if(typeof repository.getJobContext==="function"&&!context)throw new Error("Missing persisted recovery message");
+  const text=[context?.savedInbound?.content,job.incoming_payload?.text].filter(Boolean).join("\n");
+  const {hasClinicalMediaRisk}=require("../utils/aiReviewPolicy");
+  const {isActiveSafetyConcern,isUrgentSafetyMessage}=require("../utils/attentionTriggers");
+  const inheritedUrgency = job.incoming_payload?.__replyBatchRecovery?.urgentSafety === true ||
+    context?.job?.incoming_payload?.__replyBatchRecovery?.urgentSafety === true;
+  const category=inheritedUrgency||hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isUrgentSafetyMessage(text)?"clinical":"information";
+  // A genuine staff-owned conversation needs a guarded staff attention
+  // record, not an AI review. The existing staff answer guard is retained.
+  const review=await contacts.setAiReviewAttention(job.contact_id,mid,summary,category,{unansweredOnly:true});
+  if(review?.mode==="human" && !review.needs_attention)
+    await contacts.setAttention(job.contact_id,true,summary,{unansweredInboundId:mid});
+}
+// Require a concrete answer to a repeated or explicitly quoted question.
+// Unknown, mixed, or clinical enquiries retain their staff review.
+function isCoveredRecoveryQuestion(evidence) {
+  if (!evidence) return false;
+  const question = String(evidence.question || "").trim();
+  const reply = String(evidence.reply || "").trim();
+  if (!question || !reply || (evidence.quoted !== true && question !== String(evidence.newer_question || "").trim())) return false;
+  const { hasClinicalMediaRisk } = require("../utils/aiReviewPolicy");
+  const { isActiveSafetyConcern, isUrgentSafetyMessage, isExplicitStaffRequest } = require("../utils/attentionTriggers");
+  if (hasClinicalMediaRisk(question) || isActiveSafetyConcern(question) || isUrgentSafetyMessage(question) || isExplicitStaffRequest(question)) return false;
+  const config = require("../config/clinicConfig");
+  const facts = require("../utils/verifiedPricingBusinessFacts");
+  const {detectMessageLanguage} = require("../utils/chatLanguage");
+  const language = detectMessageLanguage(reply) || detectMessageLanguage(question) || "zh";
+  if (facts.standaloneLocationQuestion(question)) {
+    const answer = facts.confirmedSingleBranchLocationAnswer({customerText:question,branches:config.branches,language,resolvedLanguage:language,omitInvitation:true});
+    return Boolean(answer && facts.verifyLocationDraft(reply,answer,{allowNeutralCourtesy:true}) === "verified_address_only");
+  }
+  if (facts.standaloneBusinessHoursQuestion(question)) {
+    const answer = facts.confirmedBusinessHoursAnswer({customerText:question,hours:config.hours,language});
+    return Boolean(answer && facts.verifyBusinessHoursDraft(reply,answer,{allowNeutralCourtesy:true}));
+  }
+  const singlePrice = /^(?:(?:how much (?:is|for)|price (?:of|for)|harga)\s+(?:3d|9d|pelvic correction|pelvic treatment|pulse wave)|(?:3d|9d|骨盆调理|骨盆調理|小颜术|小顏術|脉冲波|脈衝波)\s*(?:多少钱|多少錢|价格|價格|价钱|價錢|收费|收費|price|harga|how much))\s*[?？.!。]*$/iu;
+  if (!singlePrice.test(question)) return false;
+  const service = value => {
+    const labels = String(value || "").normalize("NFKC");
+    const matches = [/\b3\s*d\b|小[颜顏]/iu, /\b9\s*d\b|逆[龄齡]/iu, /pelvic|骨盆/iu, /pulse\s*wave|[脉脈][冲衝]波/iu].map((pattern,i)=>pattern.test(labels)?i:-1).filter(i=>i>=0);
+    return matches.length===1 ? matches[0] : null;
+  };
+  const wanted = service(question);
+  // An optional missing audit is not evidence. Only accepted, verified,
+  // single-treatment quotes can suppress an older explicit price question.
+  if (wanted===null || evidence.pricing_approved!==true || evidence.pricing_mode!=="enabled" ||
+      !["approved_price_quoted","approved_service_price_quoted"].includes(evidence.pricing_reply_status) ||
+      service(evidence.pricing_treatment)!==wanted) return false;
+  // Even with the approved audit, do not treat an unrelated monetary amount
+  // as the requested price. Restrict to a single service in the same clause.
+  return reply.split(/[\n。！？!?;；]+|(?<!\d)\.(?!\d)/u).some(clause=>
+    service(clause)===wanted && /\bRM\s*\d[\d,]*(?:\.\d{1,2})?\b/iu.test(clause) &&
+    !/(?:not|instead|but|rather than|unavailable|cannot|can't|不[是能]|而是|没有|沒有|bukan|tetapi)/iu.test(clause));
+}
+
+// The same answer/attention rule applies to both recovery paths. Only
+// a proven processed burst member with an unambiguously social message can
+// skip a review without verified answer evidence. Never infer burst membership
+// from message order or a later reservation alone.
+async function reviewSupersededJob(job, contacts, repository) {
+  const evidence = typeof repository.getNewerAcceptedReplyEvidence === "function"
+    ? await repository.getNewerAcceptedReplyEvidence(job.contact_id, job.message_id) : null;
+  const inheritedUrgency = job.incoming_payload?.__replyBatchRecovery?.urgentSafety === true;
+  if (!inheritedUrgency && isCoveredRecoveryQuestion(evidence)) return;
+  if (!inheritedUrgency && typeof repository.hasAcceptedReplyBatchCoverage === "function" &&
+      await repository.hasAcceptedReplyBatchCoverage(job.contact_id, job.id)) {
+    const context = await repository.getJobContext(job.id);
+    const text = String(context?.savedInbound?.content || "").trim();
+    if (context && /^(?:hi|hello|hey|thank you|thanks|terima kasih|你好|您好|谢谢|謝謝)[.!。！\s]*$/iu.test(text)) return;
+  }
+  await recordUnansweredRecoveryReview(job,contacts,repository,
+    "An earlier customer message could not be answered before a newer reply. Staff should check whether any question remains unanswered.");
+}
+
 async function flagTerminalFailure(
   job,
   contacts = contactsRepo,
@@ -132,11 +255,8 @@ async function flagTerminalFailure(
 ) {
   if (!job || Number(job.attempts) < MAX_PROCESSING_ATTEMPTS) return false;
   try {
-    await contacts.setAttention(
-      job.contact_id,
-      true,
-      "A customer message could not be processed after multiple automatic retries. Staff review is required."
-    );
+    const summary="A customer message could not be processed after multiple automatic retries. Staff review is required.";
+    await recordUnansweredRecoveryReview(job,contacts,repository,summary);
   } catch (err) {
     // Do not mark the job terminal until the staff-attention write succeeds.
     // That leaves it discoverable so a later sweep can try the handoff again.
@@ -424,12 +544,8 @@ async function runInboundProcessingRecovery({
         continue;
       }
 
-      // Reconcile from newest to oldest first. The durable outbound reservation
-      // itself proves processIncomingBatch already walked every earlier item in
-      // that ordered burst. Mark that coverage before secondary reconciliation
-      // bookkeeping, so a temporary failure while completing/handing off the
-      // final job can never cause an earlier suppressed message to be replayed
-      // through AI as a new turn.
+      // A newer reservation is a duplicate-send fence, not proof that older
+      // jobs belonged to its burst or that their enquiries were answered.
       for (let index = group.length - 1; index >= 0; index -= 1) {
         const job = group[index];
         try {
@@ -472,10 +588,13 @@ async function runInboundProcessingRecovery({
           messageId < coveredThroughMessageId
         ) {
           try {
-            await repository.markCompleted(job.id);
+            await enqueueReplyConversation(replyQueueKeyForRecoveredItems([{incoming:job.incoming_payload,contact:{id:job.contact_id}}]), async()=>{
+              await reviewSupersededJob(job,contacts,repository);
+              await repository.markCompleted(job.id);
+            });
           } catch (err) {
             console.error(
-              `Failed to complete burst-covered inbound job ${job.id}:`,
+              `Failed to complete superseded inbound job ${job.id}:`,
               err
             );
             const failed = await repository.markFailed(job.id, err).catch(() => null);
@@ -488,7 +607,7 @@ async function runInboundProcessingRecovery({
           const item = await resumeJob(job);
           // Opt-outs deliberately complete their durable job during prepare and
           // return null because there must be no automated outbound response.
-          if (item) items.push(item);
+          if (item) items.push({ ...item, replyBatchRecovery: job.incoming_payload?.__replyBatchRecovery || null });
         } catch (err) {
           console.error(`Failed to restore inbound processing job ${job.id}:`, err);
           const failed = await repository.markFailed(job.id, err).catch(() => null);
@@ -503,7 +622,20 @@ async function runInboundProcessingRecovery({
         // recovery can never race a fresh message from this customer.
         await enqueueReplyConversation(
           replyQueueKeyForRecoveredItems(items),
-          () => processClaimedBatch(items, processBatch, repository)
+          () => processClaimedBatch(items, async (batch,progress)=>{
+            const ready=[];
+            for(const item of batch){
+              const job=group.find(candidate=>Number(candidate.id)===Number(item.processingJobId));
+              // This read runs INSIDE the live reply lane, not before waiting
+              // behind a possibly newer accepted provider send.
+              if(job && typeof repository.hasNewerOutboundAttempt==="function" &&
+                await repository.hasNewerOutboundAttempt(job.contact_id,job.message_id)){
+                await reviewSupersededJob(job,contacts,repository);
+                progress.onItemProcessed(item);
+              }else ready.push(item);
+            }
+            if(ready.length)await processBatch(ready,{...progress,isRecovery:true});
+          }, repository)
         );
       } catch (err) {
         console.error(
@@ -605,6 +737,7 @@ module.exports = {
   flagTerminalFailure,
   groupJobsByContact,
   markBatchFailed,
+  isCoveredRecoveryQuestion,
   processClaimedBatch,
   recoverMetaResolutionJobs,
   reconcileRecoveredOutbound,

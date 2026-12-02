@@ -15,6 +15,7 @@ const {
 } = require("./services/metaAdReplyContextService");
 const {
   getPendingAiHandoffContact,
+  getRecoverableAiHandoff,
   pauseAiForHumanHandoff,
 } = require("./services/aiHandoffService");
 const {
@@ -249,11 +250,13 @@ async function sendTrackedText(
   text,
   origin = "ai_reply",
   { canSend = null, processingJobId = null, latePreSendCheck = null,
-    interactiveButtons = null, recoveryContinuationButtons = null, reviewReplyToInboundMessageId = null } = {}
+    interactiveButtons = null, recoveryContinuationButtons = null, reviewReplyToInboundMessageId = null,
+    deferPendingCheck = null, replyBatchPrefixJobIds = [] } = {}
 ) {
   const guarded = typeof canSend === "function";
 
   if (guarded && canSend() !== true) {
+    if(deferPendingCheck)deferPendingCheck();
     return {
       finalMessage: null,
       sendResult: { success: false, wamid: null, cancelled: true, error: null },
@@ -292,12 +295,14 @@ async function sendTrackedText(
     const recoveredMenuAllowed=recoveryAnchor!=null &&
       await canSend131060Recovery({
         contactId:contact.id,inboundMessageId:recoveryAnchor,
+        throwOnUnavailable: Boolean(processingJobId),
       });
     const audienceEligible = recoveredMenuAllowed || await isSecondaryAiReplyEligible(contact.id,
       directReplyAnchor == null ? undefined : {
         inboundMessageId: directReplyAnchor,
         allowReviewContinuation: reviewContinuationAnchor != null,
         allowAutomaticFreshReply: true,
+        throwOnUnavailable:Boolean(processingJobId),
       }) ||
       (origin === "ai_reply" &&
        await isSecondarySupervisedAiTextTestEligible(contact.id));
@@ -312,6 +317,12 @@ async function sendTrackedText(
     }
   }
 
+  // The eligibility read above can yield to a staff echo. Check again before
+  // reserving any outbound row; never defer after reservation.
+  if(guarded && canSend()!==true){
+    if(deferPendingCheck)deferPendingCheck();
+    return {finalMessage:null,sendResult:{success:false,wamid:null,cancelled:true,error:null}};
+  }
   // For durable inbound work, reserve the assistant row and the outbound-attempt
   // marker in one database transaction before calling Meta. A restart after
   // this point is therefore reconciled as accepted/rejected/ambiguous instead
@@ -325,6 +336,7 @@ async function sendTrackedText(
       content: text,
       origin,
       interactiveButtons, recoveryContinuationButtons,
+      ...(replyBatchPrefixJobIds.length ? {replyBatchPrefixJobIds} : {}),
     });
     if (reservation.alreadyStarted) {
       const err = new Error(
@@ -597,19 +609,21 @@ function canGenerateAutomatedReplyForIncoming(item) {
   return true;
 }
 
-async function processIncomingBatch(items) {
+async function processIncomingBatch(items, { onItemProcessed = () => {}, isRecovery = false } = {}) {
   const batch = dedupeIncomingBatch(items);
   if (!batch.length) return;
 
   let firstMessageWasSuppressed = false;
   let inheritedKeywordReason = null;
   let replyTargetIndex = -1;
+  const canReply = item => !item?.replyBatchRecovery?.replyTargetProcessed &&
+    canGenerateAutomatedReplyForIncoming(item);
   // Safety incidents and explicit staff requests take priority over other
   // messages in a burst; normal later questions remain staff-visible.
   for (let index = batch.length - 1; index >= 0; index -= 1) {
     const incoming = unwrapIncoming(batch[index]);
     const message = String(incoming?.text || "");
-    if (canGenerateAutomatedReplyForIncoming(batch[index]) &&
+    if (canReply(batch[index]) &&
         Boolean(checkKeywordTriggers(message))) {
       replyTargetIndex = index;
       break;
@@ -617,7 +631,7 @@ async function processIncomingBatch(items) {
   }
   if (replyTargetIndex < 0) {
     for (let index = batch.length - 1; index >= 0; index -= 1) {
-      if (canGenerateAutomatedReplyForIncoming(batch[index])) {
+      if (canReply(batch[index])) {
         replyTargetIndex = index;
         break;
       }
@@ -625,19 +639,27 @@ async function processIncomingBatch(items) {
   }
 
   for (let index = 0; index < batch.length; index += 1) {
+    const item = batch[index];
+    const recovered = item?.replyBatchRecovery;
     const isReplyTarget = index === replyTargetIndex;
-    const result = await processIncomingMessage(batch[index], {
+    const result = await processIncomingMessage(item, {
       suppressAutoReply: !isReplyTarget,
-      forceFirstMessage: isReplyTarget && firstMessageWasSuppressed,
-      inheritedKeywordReason,
+      forceFirstMessage: isReplyTarget && (firstMessageWasSuppressed || recovered?.firstMessageWasSuppressed === true),
+      inheritedKeywordReason: recovered?.urgentSafety === true ? URGENT_SAFETY_REASON : inheritedKeywordReason,
+      replyBatchPrefixJobIds: isRecovery ? [] : batch.slice(0,index).map(prior=>prior.processingJobId).filter(Boolean),
     });
 
-    if (result?.wasFirstMessage) firstMessageWasSuppressed = true;
+    if (result?.wasFirstMessage || recovered?.firstMessageWasSuppressed === true) firstMessageWasSuppressed = true;
     // Never make a benign final enquiry inherit an earlier complaint or
     // ordinary staff-review keyword. Only urgent safety stays sticky.
-    if (result?.keywordReason === URGENT_SAFETY_REASON) {
+    if (result?.keywordReason === URGENT_SAFETY_REASON || recovered?.urgentSafety === true) {
       inheritedKeywordReason = URGENT_SAFETY_REASON;
     }
+    onItemProcessed(item, {
+      firstMessageWasSuppressed,
+      urgentSafety: inheritedKeywordReason === URGENT_SAFETY_REASON,
+      replyTargetProcessed: replyTargetIndex >= 0 && index >= replyTargetIndex,
+    });
   }
 }
 
@@ -710,6 +732,7 @@ async function processIncomingMessage(
     suppressAutoReply = false,
     forceFirstMessage = false,
     inheritedKeywordReason = null,
+    replyBatchPrefixJobIds = [],
   } = {}
 ) {
   const preclaimed = item?.incoming && item?.contact && item?.savedInbound
@@ -726,12 +749,17 @@ async function processIncomingMessage(
   let aiCancellationKey = null;
   let aiCancellationToken = 0;
   let canSendAutomatedReply = null;
+  const deferPendingCheck=()=>{
+    if(processingJobId && aiReplyCancellation.pendingEchoNeedsRetry(aiCancellationKey,aiCancellationToken,savedInbound.id))
+      throw aiReplyCancellation.deferredReplyError("AI_REPLY_PENDING_STAFF_ECHO");
+  };
 
   const { customerLabel, customerSingular } = getOperationalLabels(clinicConfig);
   let contact = preclaimed?.contact || null;
   let savedInbound = preclaimed?.savedInbound || null;
   let processingJobId = preclaimed?.processingJobId || null;
   let responseAttempted = false;
+  let failureReviewText = String(incoming.text || "");
   // Track the sender's verified manual-only ownership across the outer
   // handler catch. A failed R2 upload must not become an AI-review alert.
   let secondaryInboxOnly = false;
@@ -781,6 +809,7 @@ async function processIncomingMessage(
     const secondaryAudienceEligible = secondaryAiReady
       ? (await isSecondaryAiReplyEligible(contact.id, {
           inboundMessageId: savedInbound.id,
+          throwOnUnavailable:Boolean(processingJobId),
           // Unrelated new text may continue while a clinical question awaits
           // staff. The same permission never applies to unsupported/media
           // messages, history replay, follow-ups or marketing automation.
@@ -803,6 +832,7 @@ async function processIncomingMessage(
       is131060Message(incoming) && Boolean(recoveryActivation(process.env)) &&
       await canSend131060Recovery({
         contactId:contact.id,inboundMessageId:savedInbound.id,
+        throwOnUnavailable: Boolean(processingJobId),
       });
     const secondaryAiConversation = secondaryAiReady &&
       (secondaryAudienceEligible || secondary131060RecoveryEligible);
@@ -821,6 +851,24 @@ async function processIncomingMessage(
       ? () => aiReplyCancellation.safeToSend(aiCancellationKey, aiCancellationToken) &&
         aiReplyCancellation.inboundMessageCanSend(savedInbound.id)
       : null;
+
+    // A durable pending acknowledgement is separate from ordinary AI work.
+    // Never reopen the synthetic handoff or bypass the secondary sender gate.
+    if (processingJobId && incoming.__pendingAiHandoff && !secondaryContact) {
+      const pending = await getRecoverableAiHandoff(contact.id,processingJobId,savedInbound.id);
+      if (!pending || !pending.pending_handoff_text || !automatedRepliesEnabled()) return {wasFirstMessage,keywordReason};
+      if (canSendAutomatedReply && !canSendAutomatedReply()) {
+        deferPendingCheck();
+        return {wasFirstMessage,keywordReason};
+      }
+      responseAttempted = true;
+      await sendTrackedText(pending,pending.pending_handoff_text,"ai_reply",{
+        processingJobId,canSend:canSendAutomatedReply,deferPendingCheck,
+        reviewReplyToInboundMessageId:savedInbound.id,
+        latePreSendCheck:async()=>Boolean(await getRecoverableAiHandoff(contact.id,processingJobId,savedInbound.id)),
+      });
+      return {wasFirstMessage,keywordReason};
+    }
 
     // A customer's own explicit RM68 enquiry may classify the lead even
     // when secondary conversation AI is disabled. No outbound action or
@@ -908,7 +956,9 @@ async function processIncomingMessage(
           await new Promise(resolve => setTimeout(resolve, RECOVERY_DELAY_MS));
           const recoveryAllowed = await canSend131060Recovery({
             contactId: contact.id, inboundMessageId: savedInbound.id,
+            throwOnUnavailable: Boolean(processingJobId),
           });
+          if (recoveryAllowed && canSendAutomatedReply && !canSendAutomatedReply()) deferPendingCheck();
           if (recoveryAllowed && (!canSendAutomatedReply ||
               canSendAutomatedReply() === true)) {
             const [firstButtons,secondButtons]=recoveryTreatmentGroups(clinicConfig);
@@ -918,6 +968,7 @@ async function processIncomingMessage(
               {
                 canSend: canSendAutomatedReply,
                 processingJobId,
+                deferPendingCheck,
                 interactiveButtons: firstButtons,
                 recoveryContinuationButtons: secondButtons,
                 reviewReplyToInboundMessageId: savedInbound.id,
@@ -931,6 +982,7 @@ async function processIncomingMessage(
             );
           }
         } catch (recoveryErr) {
+          if (processingJobId && ["AI_REPLY_ELIGIBILITY_UNAVAILABLE", "AI_REPLY_PENDING_STAFF_ECHO"].includes(recoveryErr?.code)) throw recoveryErr;
           // Preserve the original Meta 131060 staff review. If Meta rejects
           // the reply, the existing tracked-send delivery alert is retained.
           console.error("[Meta 131060 recovery] Treatment menu failed:", recoveryErr);
@@ -986,6 +1038,7 @@ async function processIncomingMessage(
       }
 
       text = `🎤 ${transcript}`;
+      failureReviewText=text;
       await conversationStore.updateInboundMessage(
         contact.id,
         savedInbound.id,
@@ -3194,6 +3247,10 @@ async function processIncomingMessage(
         aiCancellationToken
       ))
     ) {
+      if(processingJobId && !responseAttempted && aiReplyCancellation.pendingEchoNeedsRetry(aiCancellationKey,aiCancellationToken,savedInbound.id)){
+        console.info("[AI reply deferred] contact="+contact.id+" inbound="+savedInbound.id+" reason=pending_staff_echo");
+        throw aiReplyCancellation.deferredReplyError("AI_REPLY_PENDING_STAFF_ECHO");
+      }
       console.log(
         `Skipping AI reply for ${channel}:${from} — staff replied before the AI send.`
       );
@@ -3304,12 +3361,13 @@ async function processIncomingMessage(
           inboundMessageId: savedInbound.id,
         });
         if (!reviewOwner || (canSendAutomatedReply && !canSendAutomatedReply())) {
+          if(reviewOwner)deferPendingCheck();
           return { wasFirstMessage, keywordReason };
         }
         responseAttempted = true;
         await sendTrackedText(
           reviewOwner, clinicalAcknowledgement, "ai_reply",
-          { canSend: canSendAutomatedReply, processingJobId,
+          { canSend: canSendAutomatedReply, processingJobId,deferPendingCheck,
             reviewReplyToInboundMessageId: savedInbound.id }
         );
       }
@@ -3326,7 +3384,9 @@ async function processIncomingMessage(
           : "AI handed off this conversation.";
       const pausedContact = await pauseAiForHumanHandoff(
         contact.id,
-        handoffReason
+        handoffReason,
+        processingJobId && !secondaryContact ? {jobId:processingJobId,inboundId:savedInbound.id,
+          text:fallbackHandoffReply(text,null,{urgent:urgentSafety||isActiveSafetyConcern(text),language:mediaLanguage})} : null
       );
       if (!pausedContact) return { wasFirstMessage, keywordReason };
 
@@ -3373,6 +3433,9 @@ async function processIncomingMessage(
       (!aiReplyCancellation.safeToSend(aiCancellationKey, aiCancellationToken) ||
        !aiReplyCancellation.inboundMessageCanSend(savedInbound.id))
     ) {
+      if(processingJobId && !responseAttempted && aiReplyCancellation.pendingEchoNeedsRetry(aiCancellationKey,aiCancellationToken,savedInbound.id)){
+        throw aiReplyCancellation.deferredReplyError("AI_REPLY_PENDING_STAFF_ECHO");
+      }
       console.log(
         `Skipping AI reply for ${channel}:${from} — staff activity is pending or confirmed.`
       );
@@ -3904,8 +3967,8 @@ async function processIncomingMessage(
       contact,
       reply,
       "ai_reply",
-      { canSend: canSendAutomatedReply, processingJobId,
-        reviewReplyToInboundMessageId: savedInbound.id }
+      { canSend: canSendAutomatedReply, processingJobId,deferPendingCheck,
+        replyBatchPrefixJobIds, reviewReplyToInboundMessageId: savedInbound.id }
     );
     if (sendOutcome.sendResult.cancelled) {
       recordPricingStage(null,"cancelled_before_send");
@@ -4713,6 +4776,13 @@ async function processIncomingMessage(
   } catch (err) {
     console.error(`Error handling incoming ${channel} message ${id || "without id"}:`, err);
 
+    // These explicitly pre-reservation failures remain durable retry work.
+    // Do not retry ambiguous provider attempts, genuine staff cancellation,
+    // or ordinary manual-only contacts through this path.
+    // The eligibility helper can throw this specific error only when called
+    // before an outbound reservation. The pre-send echo deferral is earlier.
+    if(processingJobId && ["AI_REPLY_ELIGIBILITY_UNAVAILABLE","AI_REPLY_PENDING_STAFF_ECHO"].includes(err?.code))throw err;
+
     // A manual secondary message may fail at any Inbox-media/storage stage,
     // including voice, image, video or an unexpected persistence error.
     // It was durably stored and marked unread by the inbound claim. Never
@@ -4724,18 +4794,26 @@ async function processIncomingMessage(
       try {
         // Save an internal review, not a customer-facing error message.
         // A later customer message may still be handled by the AI normally.
-        if (ai.isRecoverableAiReplyFailure(err)) {
-          await contactsRepo.setTemporaryAiAttention(contact.id);
+        // A technical failure is not a clinical finding. Preserve real
+        // safety evidence from the current text, including transcribed audio.
+        const failureCategory = hasClinicalMediaRisk(failureReviewText) ||
+          isActiveSafetyConcern(failureReviewText) || isUrgentSafetyMessage(failureReviewText) ||
+          keywordReason===URGENT_SAFETY_REASON ? "clinical" : "information";
+        if (ai.isRecoverableAiReplyFailure(err) && failureCategory==="information") {
+          await contactsRepo.setTemporaryAiAttention(contact.id,{unansweredInboundId:savedInbound.id});
         } else {
           await contactsRepo.setAiReviewAttention(
             contact.id,
             savedInbound.id,
             "Automated message processing failed. Staff should inspect this customer turn.",
-            "clinical"
+            failureCategory,{unansweredOnly:true}
           );
         }
       } catch (attentionErr) {
         console.error("Failed to flag the conversation after processing failure:", attentionErr);
+        // The durable outbound fence is reconciled before any recovery replay.
+        // Without a recorded review or a send, do not complete the inbound job.
+        if (processingJobId) throw attentionErr;
       }
     }
     return { wasFirstMessage, keywordReason };

@@ -246,7 +246,7 @@ function readableHistoryForRecoverySelection(history, proof) {
 
 async function canSend131060Recovery({
   contactId, inboundMessageId, ignoreOutboundMessageId = null,
-  firstRecoveryMessageId = null, database = pool, env = process.env,
+  firstRecoveryMessageId = null, database = pool, env = process.env, throwOnUnavailable = false,
 } = {}) {
   const cutoff = recoveryActivation(env);
   const cid = Number(contactId);
@@ -333,6 +333,9 @@ async function canSend131060Recovery({
     return result.rows?.[0]?.eligible === true;
   } catch (err) {
     console.error("[Meta 131060 recovery] Eligibility check failed closed:", err?.message);
+    // Only callers before outbound reservation may request durable recovery.
+    if (throwOnUnavailable && ignore == null && first == null)
+      throw require("./aiReplyCancellationService").deferredReplyError("AI_REPLY_ELIGIBILITY_UNAVAILABLE");
     return false;
   }
 }

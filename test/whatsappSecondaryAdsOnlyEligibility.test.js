@@ -292,6 +292,9 @@ function realIncomingHandlerForManualMedia({
       setAiReviewAttention:async(...args)=>{results.reviews.push(args);},
       setTemporaryAiAttention:async(...args)=>{results.temporaryReviews.push(args);},
     },
+    ...require("../src/utils/attentionTriggers"),
+    ...require("../src/utils/aiReviewPolicy"),
+    URGENT_SAFETY_REASON:"Urgent medical safety",
     ai:{isRecoverableAiReplyFailure:()=>false},
   };
   const receive=vm.runInNewContext(source.slice(start,stop)+"\nprocessIncomingMessage;",context,{
@@ -347,4 +350,18 @@ test("enabled secondary audience still verifies eligibility, but ineligible cont
   await run();
   assert.equal(results.eligibilityQueries,1);
   assert.equal(results.reviews.length,0);
+});
+
+test("direct inbound eligibility may defer an unavailable read, never a genuine denial",async()=>{
+ const broken={query:async()=>{throw Error("database unavailable")}};
+ const denied={query:async()=>({rows:[{eligible:false}]})};
+ const activated={...env,WHATSAPP_SECONDARY_AI_REPLY_AUDIENCE:"all_contacts",
+  WHATSAPP_SECONDARY_PHONE_NUMBER_ID:"1318355951360575",WHATSAPP_SECONDARY_WABA_ID:"1852014482431209",
+  WHATSAPP_SECONDARY_AI_REPLY_ALL_ACTIVATED_AT:"2026-11-02T00:00:00Z"};
+ for(const config of [env,activated]){
+  const args={env:config,inboundMessageId:32,throwOnUnavailable:true};
+  await assert.rejects(isSecondaryAiReplyEligible(8,{...args,database:broken}),{code:"AI_REPLY_ELIGIBILITY_UNAVAILABLE"});
+  assert.equal(await isSecondaryAiReplyEligible(8,{...args,database:denied}),false);
+  assert.equal(await isSecondaryAiReplyEligible(8,{...args,database:broken,throwOnUnavailable:false}),false);
+ }
 });

@@ -1645,8 +1645,8 @@ async function resolveRecovered131060Review(contactId, unavailableMessageId) {
 const TEMPORARY_AI_ATTENTION_REASON =
   "AI temporarily unavailable. A staff reply may be needed.";
 
-async function setTemporaryAiAttention(id) {
-  return setAttention(id, true, TEMPORARY_AI_ATTENTION_REASON);
+async function setTemporaryAiAttention(id,options={}) {
+  return setAttention(id, true, TEMPORARY_AI_ATTENTION_REASON,options);
 }
 
 // Clear only the exact temporary provider-outage flag. This is intentionally

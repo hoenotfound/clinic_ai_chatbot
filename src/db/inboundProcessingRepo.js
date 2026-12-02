@@ -252,6 +252,7 @@ async function reserveOutboundAttempt({
   origin,
   interactiveButtons = null,
   recoveryContinuationButtons = null,
+  replyBatchPrefixJobIds = [],
 }, database = pool) {
   const safeJobId = Number(processingJobId);
   const safeContactId = Number(contactId);
@@ -363,6 +364,19 @@ async function reserveOutboundAttempt({
       [safeJobId, job.message_id, message.id, safeContactId, safeOrigin]
     );
 
+    // Record only actual, already-processed live burst members. Do not infer
+    // membership from a later reservation or from recovery grouping.
+    const prefix = [...new Set((Array.isArray(replyBatchPrefixJobIds) ? replyBatchPrefixJobIds : [])
+      .map(Number).filter(id => Number.isSafeInteger(id) && id > 0 && id !== safeJobId))];
+    if (prefix.length) {
+      await client.query(
+        `UPDATE inbound_processing_jobs target
+         SET incoming_payload=jsonb_set(target.incoming_payload,'{__replyBatchPrefixJobIds}',
+           COALESCE((SELECT jsonb_agg(prior.id::text) FROM inbound_processing_jobs prior
+             WHERE prior.id=ANY($2::bigint[]) AND prior.contact_id=target.contact_id
+               AND prior.message_id<target.message_id),'[]'::jsonb),true)
+         WHERE target.id=$1`,[safeJobId,prefix]);
+    }
     if (recoveryContinuationButtons !== null) {
       await client.query(`INSERT INTO whatsapp_131060_continuations
         (first_message_id,inbound_message_id,contact_id,buttons,expires_at)
@@ -478,6 +492,59 @@ async function cancelOutboundAttempt(processingJobId, database = pool) {
   }
 }
 
+// A newer outbound attempt may have been accepted while a deferred older
+// job waited in the live queue. Unknown/started attempts also fail closed;
+// a proven cancelled or rejected attempt is not evidence of a newer reply.
+async function hasNewerOutboundAttempt(contactId,inboundMessageId,database=pool){
+  const result=await database.query(
+    `SELECT EXISTS (
+       SELECT 1 FROM inbound_outbound_attempts a
+       WHERE a.contact_id=$1 AND a.inbound_message_id>$2
+       AND (a.outcome IN ('accepted','ambiguous','started') OR a.provider_message_id IS NOT NULL)
+     ) AS newer_attempt`,[contactId,inboundMessageId]);
+  return result.rows[0]?.newer_attempt===true;
+}
+// A later reservation alone cannot establish that the older question was answered.
+async function getNewerAcceptedReplyEvidence(contactId, inboundMessageId, database = pool) {
+  const result = await database.query(
+    `SELECT old.content AS question, newer.content AS newer_question, reply.content AS reply,
+            (reply.reply_to_provider_message_id = old.whatsapp_message_id) AS quoted,
+            pricing.approved AS pricing_approved, pricing.mode AS pricing_mode,
+            pricing.treatment AS pricing_treatment, pricing.reply_status AS pricing_reply_status
+       FROM inbound_outbound_attempts a
+       LEFT JOIN pricing_decision_audit pricing ON pricing.inbound_message_id=a.inbound_message_id
+         AND pricing.contact_id=a.contact_id
+       JOIN messages old ON old.id=$2 AND old.contact_id=a.contact_id AND old.role='user'
+       JOIN messages newer ON newer.id=a.inbound_message_id AND newer.contact_id=a.contact_id AND newer.role='user'
+       JOIN messages reply ON reply.id=a.assistant_message_id AND reply.contact_id=a.contact_id AND reply.role='assistant'
+       WHERE a.contact_id=$1 AND a.inbound_message_id>$2 AND a.origin='ai_reply'
+         AND a.outcome='accepted' AND a.provider_message_id IS NOT NULL
+         AND reply.whatsapp_message_id=a.provider_message_id AND reply.sent_by_username IS NULL
+         AND reply.delivery_status IS DISTINCT FROM 'failed'
+         AND COALESCE(reply.is_automated_follow_up,false)=false
+         AND (reply.reply_to_provider_message_id=old.whatsapp_message_id OR (
+           NULLIF(btrim(old.content),'') IS NOT NULL AND btrim(old.content)=btrim(newer.content)
+           AND NOT EXISTS (SELECT 1 FROM messages between_turns
+             WHERE between_turns.contact_id=a.contact_id AND between_turns.role='user'
+               AND between_turns.id>old.id AND between_turns.id<newer.id)
+         ))
+       ORDER BY a.inbound_message_id DESC LIMIT 1`, [contactId,inboundMessageId]);
+  return result.rows[0] || null;
+}
+// Positive proof that the earlier job was actually processed in the live
+// burst before the later accepted reservation. This does not prove an answer.
+async function hasAcceptedReplyBatchCoverage(contactId, jobId, database = pool) {
+  const result = await database.query(
+    `SELECT EXISTS (
+       SELECT 1 FROM inbound_processing_jobs later
+       JOIN inbound_outbound_attempts a ON a.processing_job_id=later.id AND a.contact_id=later.contact_id
+       JOIN messages reply ON reply.id=a.assistant_message_id AND reply.contact_id=a.contact_id
+       WHERE later.contact_id=$1 AND later.incoming_payload->'__replyBatchPrefixJobIds' ? $2::text
+         AND a.origin='ai_reply' AND a.outcome='accepted' AND a.provider_message_id IS NOT NULL
+         AND reply.whatsapp_message_id=a.provider_message_id AND reply.delivery_status IS DISTINCT FROM 'failed'
+     ) AS covered`,[contactId,String(jobId)]);
+  return result.rows[0]?.covered === true;
+}
 async function getOutboundAttempt(processingJobId, database = pool) {
   const safeJobId = Number(processingJobId);
   if (!Number.isSafeInteger(safeJobId) || safeJobId < 1) return null;
@@ -793,7 +860,6 @@ async function claimRecoverable({
          attempts = j.attempts + 1,
          claimed_at = NOW(),
          lease_owner = $4,
-         last_error = NULL,
          updated_at = NOW()
      FROM eligible
      WHERE j.id = eligible.id
@@ -870,6 +936,26 @@ async function markCompletedByMessageId(messageId, database = pool) {
     [messageId]
   );
   return result.rows[0] || null;
+}
+
+// Commit the processed prefix and the retry context in one statement.
+async function markPartialBatchFailed(states, error, database = pool) {
+  const reason = String(error?.message || error || "Inbound processing failed.").slice(0, 1000);
+  const result = await database.query(
+    `WITH progress AS (
+       SELECT * FROM jsonb_to_recordset($1::jsonb) AS p(id bigint, completed boolean, context jsonb)
+     )
+     UPDATE inbound_processing_jobs j SET
+       status = CASE WHEN p.completed THEN 'completed' ELSE 'failed' END,
+       completed_at = CASE WHEN p.completed THEN NOW() ELSE j.completed_at END,
+       terminal_at = NULL, lease_owner = NULL,
+       last_error = CASE WHEN p.completed THEN NULL ELSE $2 END,
+       incoming_payload = CASE WHEN p.completed OR p.context IS NULL THEN j.incoming_payload
+         ELSE jsonb_set(j.incoming_payload, '{__replyBatchRecovery}', p.context, true) END,
+       updated_at = NOW()
+     FROM progress p WHERE j.id = p.id AND j.status <> 'completed' AND j.terminal_at IS NULL
+     RETURNING j.*`, [JSON.stringify(states), reason]);
+  return result.rows.filter(row => row.status === "failed");
 }
 
 async function markFailed(jobId, error, database = pool) {
@@ -1180,6 +1266,7 @@ module.exports = {
   markCompleted,
   markCompletedByMessageId,
   markFailed,
+  markPartialBatchFailed,
   markMetaResolutionCompleted,
   markMetaResolutionFailed,
   markMetaResolutionTerminal,
@@ -1192,7 +1279,7 @@ module.exports = {
   storeInboundClaim,
   reserveOutboundAttempt,
   cancelOutboundAttempt,
-  getOutboundAttempt,
+  getOutboundAttempt,hasNewerOutboundAttempt,getNewerAcceptedReplyEvidence,hasAcceptedReplyBatchCoverage,
   finalizeOutboundAttempt,
   finalizeOutboundAttemptByAssistantMessageId,
   markOutboundAttemptAmbiguous,

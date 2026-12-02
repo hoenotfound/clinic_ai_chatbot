@@ -210,12 +210,14 @@ test("Dashy controls use the local theme palette", async ({ page }) => {
   const controls = page.getByRole("group", { name: "Dashy controls" });
   await expect(controls).toBeVisible();
   await expect(controls).toHaveCSS("background-color", "rgb(255, 255, 255)");
-  // A React render can replace inline styles on the Inbox shell while
-  // the theme test is running. Use a scoped stylesheet so the local palette
-  // survives a render, and verify the real computed control colors.
+  // Keep the stylesheet installed and toggle its selector on the stable root.
+  // React may replace shell inline styles, and mobile WebKit can retain cached
+  // inherited custom properties after a dynamically inserted sheet is removed.
   const originalTextColor = await controls.evaluate(el => getComputedStyle(el).color);
-  const theme = await page.addStyleTag({ content: `
-    .wa-inbox-shell {
+  const shell = page.locator(".wa-inbox-shell");
+  const originalSurface = await shell.evaluate(el => getComputedStyle(el).getPropertyValue("--color-surface").trim());
+  await page.addStyleTag({ content: `
+    html[data-dashy-test-palette="dark"] .wa-inbox-shell {
       --color-surface: #182521 !important;
       --color-text: #f1f5f3 !important;
       --color-text-muted: #c2d0c9 !important;
@@ -224,12 +226,19 @@ test("Dashy controls use the local theme palette", async ({ page }) => {
       --color-primary: #84c5b2 !important;
     }
   ` });
+  const setPalette = value => page.evaluate(palette => {
+    document.documentElement.setAttribute("data-dashy-test-palette", palette);
+  }, value);
   try {
+    await setPalette("dark");
     await expect(controls).toHaveCSS("background-color", "rgb(24, 37, 33)");
     await expect(controls).toHaveCSS("color", "rgb(241, 245, 243)");
   } finally {
-    await theme.evaluate(el => el.remove());
+    await setPalette("default");
   }
+  // Verify the real inherited variable and computed menu colors on restoration,
+  // not a replacement stylesheet that hard-codes the expected light colors.
+  await expect.poll(() => shell.evaluate(el => getComputedStyle(el).getPropertyValue("--color-surface").trim())).toBe(originalSurface);
   await expect(controls).toHaveCSS("background-color", "rgb(255, 255, 255)");
   await expect(controls).toHaveCSS("color", originalTextColor);
   // Menu dismissal and focus restoration are covered by the interaction test.

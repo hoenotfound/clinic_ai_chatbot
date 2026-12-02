@@ -371,6 +371,7 @@ test("screening uses actual review persistence and guarded acknowledgement, neve
       screeningAcknowledgement,contactsRepo:{setAiReviewAttention:async(...args)=>actions.push(["review",...args])},
       contact:{id:42},savedInbound:{id:123},categorizeAiReview:()=> "information",
       getAiOwnedContact:async()=>allowed?{id:42}:null,canSendAutomatedReply:()=>allowed,
+      deferPendingCheck:()=>assert.fail("unexpected deferral"),
       sendTrackedText:async(...args)=>actions.push(["text",...args]),channel:"whatsapp",from:"synthetic",
       responseAttempted:false,processingJobId:"test",wasFirstMessage:false,
     };
@@ -381,6 +382,7 @@ test("screening uses actual review persistence and guarded acknowledgement, neve
     if(allowed){
       assert.match(actions[1][2],/ultrasound/);
       assert.equal(actions[1][4].reviewReplyToInboundMessageId,123);
+      assert.equal(actions[1][4].deferPendingCheck,context.deferPendingCheck);
     }
   }
 });

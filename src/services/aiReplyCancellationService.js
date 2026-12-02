@@ -156,6 +156,18 @@ function safeToSend(key, token) {
   return !cancelledSince(key, token) && !hasPendingEcho(key);
 }
 
+// A pending echo is not a confirmed staff response. Before any outbound
+// reservation, let the durable inbound recovery retry only this unresolved
+// check. A confirmed cancellation or inbound invalidation is never replayed.
+function pendingEchoNeedsRetry(key,token,inboundId){
+  return Boolean(key && !cancelledSince(key,token) &&
+    inboundMessageCanSend(inboundId) && hasPendingEcho(key));
+}
+function deferredReplyError(code){
+  const err=new Error("Automatic reply deferred before outbound reservation: "+code);
+  err.code=code;
+  return err;
+}
 async function settleBeforeSend(
   key,
   token,
@@ -204,5 +216,5 @@ module.exports = {
   endPendingEcho,
   hasPendingEcho,
   safeToSend,
-  settleBeforeSend,
+  settleBeforeSend,pendingEchoNeedsRetry,deferredReplyError,
 };

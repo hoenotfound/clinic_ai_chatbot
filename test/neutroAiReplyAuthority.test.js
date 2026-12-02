@@ -486,7 +486,8 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
     resolveNeutroSubsequentPricing:require("../src/services/neutroSubsequentPricingService").createNeutroSubsequentPricingService({
       wasMediaRecentlySent:async()=>false,hasRecentAcceptedPackageSuggestion:async()=>false}),
     getAiOwnedContact:async contact=>owned?contact:null,
-    sendTrackedText:async(contact,value)=>{sends.push(value);return {sendResult:{success:true}};},
+    deferPendingCheck:()=>{},replyBatchPrefixJobIds:[],
+    sendTrackedText:async(contact,value,origin,options)=>{assert.equal(typeof options.deferPendingCheck,"function");sends.push(value);return {sendResult:{success:true}};},
     console:{warn(){},info(){},log(){},error(){}},
   };
   await vm.runInNewContext("(async()=>{\n"+source.slice(start,end)+"\n})()",ctx);
@@ -506,4 +507,20 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
  const valid=["Package A 包含：",...items].join("\n");
  assert.deepEqual(await run({text:"Package A 包含什么？",reply:valid+"\nRM999"}),[valid]);
  assert.deepEqual(await run({text:"哦",reply:"骨盆调理 RM999",owned:false}),[]);
+});
+
+test("unfinished prompts without punctuation and negative or questioning emoji do not silently close",()=>{
+ const {canHonorNoReply}=require("../src/utils/neutroAiReplyAuthority");
+ const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"};
+ const check=(text,prior)=>canHonorNoReply({config,parsed:{structured:true,outcome:"no_reply",details:{}},customerText:text,
+  history:[{role:"assistant",content:prior,pricingDeliveredBotMessage:true},{role:"user",content:text}]});
+ for(const value of ["❓","💰","👎","😡","😢"])assert.equal(check(value,"Have a lovely day!"),false,value);
+ for(const prior of ["请问您想了解哪个疗程","Which treatment would you like to know more about","Harga untuk rawatan yang mana"]){
+  assert.equal(check("Thank you",prior),false,prior);
+ }
+ for(const value of ["谢谢","😄","👍","OK"])assert.equal(check(value,"Have a lovely day!"),true,value);
+ for(const prior of ["Reply A or B", "Choose 1 or 2. Have a lovely day!", "回复A或B", "请选择A或B，祝你顺心", "Balas A atau B", "Pilih rawatan A atau B", "A / B"]){
+   for(const value of ["👍","谢谢","OK"]) assert.equal(check(value,prior),false,prior+" "+value);
+ }
+ assert.equal(check("👍","We offer pelvic correction."),false);
 });

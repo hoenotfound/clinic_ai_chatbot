@@ -28,3 +28,19 @@ test("same customer on two senders has isolated AI cancellation and Business App
 test("malformed sender keys cannot silently cancel a legacy customer", () => {
   assert.throws(() => cancellation.keyForWhatsAppNumber("60123001234", "bad sender"));
 });
+
+test("pending echo retry is restricted to the unresolved sender-specific turn",()=>{
+ const key=cancellation.keyForWhatsAppNumber("60123001235","neutro");
+ const other=cancellation.keyForWhatsAppNumber("60123001235","ariel");
+ const token=cancellation.snapshot(key),otherToken=cancellation.snapshot(other);
+ assert.equal(cancellation.pendingEchoNeedsRetry(key,token,913201),false);
+ cancellation.beginPendingEcho(key,"unresolved");
+ try{
+  assert.equal(cancellation.pendingEchoNeedsRetry(key,token,913201),true);
+  assert.equal(cancellation.pendingEchoNeedsRetry(other,otherToken,913201),false);
+  cancellation.cancelInboundMessage(913202);
+  assert.equal(cancellation.pendingEchoNeedsRetry(key,token,913202),false);
+  cancellation.cancel(key);
+  assert.equal(cancellation.pendingEchoNeedsRetry(key,token,913201),false);
+ }finally{cancellation.endPendingEcho(key,"unresolved");}
+});

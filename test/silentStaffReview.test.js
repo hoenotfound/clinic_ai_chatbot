@@ -127,7 +127,7 @@ test("media review uses the nonblocking informational category", () => {
 });
 
 test("burst selection prioritizes customer safety and keeps ordinary issues separate", () => {
-  const block = section("async function processIncomingBatch(items) {", "/**\n * Store only the durable");
+  const block = section("async function processIncomingBatch(items,", "/**\n * Store only the durable");
   assert.match(block, /checkKeywordTriggers\(message\)/);
   assert.match(block, /inheritedKeywordReason = URGENT_SAFETY_REASON/);
   assert.doesNotMatch(block, /inheritedKeywordReason = result\.keywordReason/);
@@ -145,4 +145,36 @@ test("clinical and staff handoffs remain distinct from silent one-off questions"
   assert.match(review, /if \(clinicalAcknowledgement\)/);
   assert.match(review, /await sendTrackedText\(/);
   assert.match(server, /isFirstMessage && !flagged && !generateFirstIntro/);
+});
+
+test("actual batch handler restores first-turn and urgent safety context on the remaining item", async () => {
+  const vm = require("node:vm");
+  const calls = [], progress = [];
+  const urgent = "urgent safety";
+  const code = section("function unwrapIncoming(item)", "/**\n * Store only the durable");
+  const process = vm.runInNewContext(code+"\nprocessIncomingBatch;", {
+    checkKeywordTriggers: () => null, URGENT_SAFETY_REASON: urgent,
+    processIncomingMessage: async (item, options) => {
+      calls.push({item,options}); return {wasFirstMessage:false,keywordReason:options.inheritedKeywordReason};
+    },
+  });
+  const recovery = {firstMessageWasSuppressed:true,urgentSafety:true,replyTargetProcessed:false};
+  await process([{incoming:{id:"one",text:"Can I try it"},processingJobId:2,replyBatchRecovery:recovery}],{onItemProcessed:(_item,state)=>progress.push(state)});
+  assert.equal(calls[0].options.forceFirstMessage,true);
+  assert.equal(calls[0].options.inheritedKeywordReason,urgent);
+  assert.equal(calls[0].options.suppressAutoReply,false);
+  assert.equal(progress[0].urgentSafety,true);
+  calls.length=0;
+  await process([{incoming:{id:"two",text:"thanks"},processingJobId:3,replyBatchRecovery:{...recovery,replyTargetProcessed:true}}]);
+  assert.equal(calls[0].options.suppressAutoReply,true);
+});
+
+test("actual processing failure handler does not complete a durable job when attention persistence fails",async()=>{
+ const vm=require("node:vm");
+ const start=server.indexOf("      } catch (attentionErr) {",server.indexOf("const failureCategory ="));
+ const end=server.indexOf("\n    }\n    return { wasFirstMessage, keywordReason };",start);
+ assert.ok(start>0&&end>start);
+ const code=server.slice(start,end).replace("      } catch (attentionErr) {","try { throw Error('attention unavailable'); } catch (attentionErr) {");
+ assert.throws(()=>vm.runInNewContext(code,{processingJobId:42,console:{error(){}}}),/attention unavailable/);
+ assert.doesNotThrow(()=>vm.runInNewContext(code,{processingJobId:null,console:{error(){}}}));
 });
