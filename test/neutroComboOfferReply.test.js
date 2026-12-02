@@ -237,3 +237,73 @@ test("equivalent currency formatting prevents repeating a previous combo suggest
     assert.equal(check(current,session,{verifiedIndividualQuote:true}),null,amount);
   }
 });
+
+
+// A shared promotion is deliberately configured rather than inferred from
+// equal prices or image reuse. All original independent-offer tests above
+// remain unchanged.
+const sharedCampaign = [
+  "3D 小颜术", "9D 逆龄抗衰", "3D + 9D 组合"
+].map((linkedService,i)=>({
+  name: i===2 ? "3D + 9D combo" : linkedService+" First Trial",
+  linkedService, sharedOfferKey:"facial-seasonal-shared-test",
+  sendOnPriceQuery:true, validFrom:"2000-01-01",validUntil:"2999-12-31",
+  pricing:{currency:"MYR",offer:488,normal:1688},
+  caption:"3D + 9D BUY 1 FREE 1; Special price RM488",
+  followUpMessage:"优惠价 RM488，包含两项护理",
+  imageUrl:"https://example.test/shared.jpg",
+}));
+const {verifiedSharedFacialOffer,ensureVerifiedPriceReply}=require("../src/utils/verifiedPriceReply");
+const {resolveTwoTreatmentPriceReply}=require("../src/utils/priceConversationRecovery");
+
+test("shared campaign resolves a total, only with explicit matching identity and all active offers",()=>{
+ assert.equal(verifiedSharedFacialOffer(sharedCampaign,now)?.price,"RM488");
+ const variants=[
+   sharedCampaign.map(({sharedOfferKey,...p})=>p),
+   sharedCampaign.slice(0,2),
+   sharedCampaign.map((p,i)=>i===0?{...p,imageUrl:"https://example.test/different.jpg"}:p),
+   sharedCampaign.map((p,i)=>i===0?{...p,pricing:{...p.pricing,offer:588}}:p),
+   sharedCampaign.map((p,i)=>i===0?{...p,validUntil:"2001-01-01"}:p),
+   sharedCampaign.map((p,i)=>i===0?{...p,mediaTranslations:{en:{caption:"Special price RM388"}}}:p),
+ ];
+ for(const v of variants) assert.equal(verifiedSharedFacialOffer(v,now),null);
+});
+
+test("each verified member's approved quote explicitly says the amount covers both in all three languages",()=>{
+ for(const treatment of sharedCampaign.map(p=>p.linkedService)){
+  for(const language of ["zh","en","ms"]){
+   const current=treatment+" 多少钱？";
+   const result=ensureVerifiedPriceReply({
+    customerText:current,reply:treatment+" RM488",treatment,language,
+    priceRequested:true,preserveNaturalReply:true,services,serviceAliases,
+    promotions:sharedCampaign,now,
+    pricingDecision:{source:"model_led_customer_context",treatment,prices:[{name:"Main offer",price:"RM488",afterVoucher:false}]},
+   });
+   assert.equal((result.reply.match(/RM488/g)||[]).length,1);
+   assert.match(result.reply,/3D \+ 9D/u);
+   assert.match(result.reply,/包含两项|both treatments together|kedua-dua rawatan bersama/u);
+  }
+ }
+});
+
+test("both-price and explicit combo questions produce one verified total and one shared graphic",()=>{
+ for(const current of ["3D和9D多少钱？","3D+9D组合多少钱？","How much are 3D and 9D?"]){
+  const session=[turn("user",current,60)];
+  const result=check(current,session,{promotions:sharedCampaign});
+  assert.equal(result?.mode,"direct",current);
+  assert.equal(result?.mediaAllowed,true,current);
+  assert.equal((result.reply.match(/RM488/g)||[]).length,1);
+  assert.equal(result.individualPrices,undefined);
+  const approved=resolveNeutroComboMediaPricingDecision({comboOfferDecision:result,promotions:sharedCampaign,customerText:current,session,reply:result.reply,now});
+  assert.equal(approved?.treatment,"3D + 9D 组合");
+  assert.equal(approved?.prices?.length,1);
+ }
+});
+
+test("shared identity also prevents the separate-price recovery path quoting the amount twice",()=>{
+ const current="3D 和 9D 分别多少钱？";
+ const result=resolveTwoTreatmentPriceReply({customerText:current,session:[turn("user",current,60)],services,serviceAliases,promotions:sharedCampaign,language:"zh",now});
+ assert.equal(result?.source,"verified_shared_facial_offer");
+ assert.equal(result?.prices?.length,1);
+ assert.equal((result.reply.match(/RM488/g)||[]).length,1);
+});

@@ -7,7 +7,7 @@ const { hasExplicitPriceRequest } = require("./customerEnquiryEvidence");
 const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 const { safeServiceFromCustomer } = require("./initialOfferReplyGuard");
 const { serviceCandidates, findServicesInText } = require("./conversationPromptContext");
-const { verifiedPricesForService, localizedPriceServiceName } = require("./verifiedPriceReply");
+const { verifiedPricesForService, localizedPriceServiceName, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply } = require("./verifiedPriceReply");
 const { getActivePromotions } = require("./activePromotion");
 const { pricingMessageText, isVerifiedStaffTurn, isRecentPricingThread,
   assistantIntroducesCompetingPaidService } = require("./priceFollowUpContext");
@@ -423,6 +423,17 @@ const FACIAL_SHORT_AMOUNT =
 const REPEAT_SESSION_PRICE =
   /(?:second\s+(?:session|time)|repeat\s+session|subsequent|next\s+session|二次|第二次|第2次|后续|後續|继续|繼續|续做|續做)/iu;
 
+// The independently established facial menu still proves the customer's
+// topic, but its shared campaign proves only ONE payable offer.
+function sharedFacialQuote(promotions, names, now, language) {
+  if (!names.includes("3D 小颜术") || !names.includes("9D 逆龄抗衰") ||
+      !hasSharedFacialOfferMarker(promotions, now)) return undefined;
+  const shared = verifiedSharedFacialOffer(promotions, now);
+  if (!shared) return null;
+  return {prices:[{treatment:shared.treatment,amount:shared.price,label:"current_offer"}],
+    reply:sharedFacialOfferReply(shared,language),source:"verified_shared_facial_offer"};
+}
+
 function resolveFacialCategoryPriceReply({
   customerText, session = [], services = [], serviceAliases = [],
   promotions = [], language = "en", now = Date.now(),
@@ -448,6 +459,8 @@ function resolveFacialCategoryPriceReply({
       !names.includes("9D 逆龄抗衰") ||
       findServicesInText(current, candidates).length) return null;
 
+  const shared = sharedFacialQuote(promotions, names, now, language);
+  if (shared !== undefined) return shared;
   const active = getActivePromotions(promotions, new Date(now));
   const prices = ["3D 小颜术", "9D 逆龄抗衰"].map(treatment => {
     const matches = active.filter(p => p.linkedService === treatment &&
@@ -517,6 +530,8 @@ function resolveVerifiedStaffFacialPriceReply({
       !names.includes("9D 逆龄抗衰") ||
       findServicesInText(current, candidates).length) return null;
 
+  const shared = sharedFacialQuote(promotions, names, now, language);
+  if (shared !== undefined) return shared;
   const active = getActivePromotions(promotions, new Date(now));
   const prices = ["3D 小颜术", "9D 逆龄抗衰"].map(treatment => {
     const campaigns = active.filter(p =>
@@ -615,6 +630,8 @@ function resolveTwoTreatmentPriceReply({
 
   // Each treatment must have exactly one independently verified active offer.
   // Do not assume the same amount is a combined package amount.
+  const shared = sharedFacialQuote(promotions, names, now, language);
+  if (shared !== undefined) return shared;
   const active = getActivePromotions(promotions, new Date(now));
   const prices = names.map(name => {
     const matching = active.filter(p =>
@@ -664,7 +681,7 @@ function canRecoverTwoPriceInformationReview({
   reviewType = null, pendingClinicalReview = null,
 } = {}) {
   return Boolean((quote?.prices?.length === 2 ||
-    (quote?.source === "verified_discussed_treatment_price_options" &&
+    (["verified_discussed_treatment_price_options","verified_shared_facial_offer"].includes(quote?.source) &&
       quote?.prices?.length === 1)) &&
     flagged === true && reviewRequired === true &&
     reviewType === "information" && pendingClinicalReview === false);

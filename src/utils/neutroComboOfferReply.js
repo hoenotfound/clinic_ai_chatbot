@@ -6,7 +6,7 @@
 const { hasExplicitPriceRequest } = require("./customerEnquiryEvidence");
 const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 const { getActivePromotions, getPricePromotionBundle } = require("./activePromotion");
-const { verifiedPricesForService } = require("./verifiedPriceReply");
+const { verifiedPricesForService, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply } = require("./verifiedPriceReply");
 const {hasMyrAmount}=require("./myrAmountClaims");
 const {comboDraftMatches}=require("./verifiedSpecialReply");
 const { isVerifiedStaffTurn } = require("./priceFollowUpContext");
@@ -54,7 +54,7 @@ function verifiedComboOffer(promotions, now, current, session) {
     .filter(item => item?.linkedService === COMBO_SERVICE && item?.sendOnPriceQuery === true);
   if (matches.length !== 1) return null;
   const prices = verifiedPricesForService(
-    COMBO_SERVICE, promotions, current, session, { allowTextOnlyOffers: true }
+    COMBO_SERVICE, promotions, current, session, { allowTextOnlyOffers: true, now }
   );
   if (prices?.length !== 1 || !/^RM[1-9]\d{0,5}$/u.test(String(prices[0]?.price || ""))) return null;
   if(prices[0].afterVoucher || prices[0].sessionsIncluded>1)return null;
@@ -101,6 +101,16 @@ function resolveNeutroComboOfferReply({
       : locale.startsWith("en") ? ", with a complimentary one-hour meridian massage"
         : "，另送 1 小时经络按摩"
     : "";
+
+  // With an explicitly configured shared campaign there are no separate
+  // promotional prices to compare. Reuse the ordinary verified combo-media
+  // path only for an actual customer-authored joint price enquiry.
+  if (hasSharedFacialOfferMarker(promotions, now)) {
+    const shared = verifiedSharedFacialOffer(promotions, now);
+    if (!shared || !jointlyNamed || SEPARATE_INTENT.test(current)) return null;
+    return {...offer, mode:"direct", mediaAllowed:true, sharedOfferKey:shared.key,
+      reply:sharedFacialOfferReply(shared,language)};
+  }
 
   // A customer saying "3D 和 9D 多少钱" asked for both, but did NOT
   // explicitly choose separate pricing or one combined treatment. Answer with
@@ -232,7 +242,7 @@ function resolveNeutroComboMediaPricingDecision({
   if (bundle?.packages?.length !== 1) return null;
   const prices = verifiedPricesForService(
     COMBO_SERVICE, promotions, customerText, session,
-    { allowTextOnlyOffers: true }
+    { allowTextOnlyOffers: true, now }
   );
   if (prices?.length !== 1 ||
       prices[0].name !== bundle.packages[0].name ||
