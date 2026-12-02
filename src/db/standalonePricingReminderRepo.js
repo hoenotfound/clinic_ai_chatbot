@@ -381,8 +381,8 @@ async function claim(candidate,offer,database=pool){
           AND (SELECT recent.id FROM messages recent
                WHERE recent.contact_id=c.id AND recent.role='user'
                ORDER BY recent.created_at DESC,recent.id DESC LIMIT 1)=inbound.id)
-    ON CONFLICT DO NOTHING RETURNING id,contact_id,delivery_status,pricing_reminder_package_key
-  `,[candidate.contact_id,candidate.inbound_id,offer.caption,offer.imageUrl,
+    ON CONFLICT DO NOTHING RETURNING id,contact_id,delivery_status,pricing_reminder_package_key,content
+  `,[candidate.contact_id,candidate.inbound_id,offer.sendCaption??offer.caption,offer.imageUrl,
       offer.packageName,offer.serviceName,candidate.whatsapp_sender_id]);
   return result.rows?.[0]||null;
 }
@@ -433,8 +433,8 @@ async function claimAdditional(candidate,offer,database=pool){
       AND NOT EXISTS(
         SELECT 1 FROM messages same WHERE same.pricing_reminder_anchor_id=$2
         AND same.pricing_reminder_package_key=$5)
-    ON CONFLICT DO NOTHING RETURNING id,contact_id,delivery_status,pricing_reminder_package_key
-  `,[candidate.contact_id,candidate.inbound_id,offer.caption,offer.imageUrl,
+    ON CONFLICT DO NOTHING RETURNING id,contact_id,delivery_status,pricing_reminder_package_key,content
+  `,[candidate.contact_id,candidate.inbound_id,offer.sendCaption??offer.caption,offer.imageUrl,
      offer.packageName,offer.serviceName,candidate.whatsapp_sender_id]);
   return result.rows?.[0]||null;
 }
@@ -494,11 +494,14 @@ async function deferUnsent(candidate,row,code,database=pool){
 // eligible for this path.
 async function resumeDeferred(candidate,offer,database=pool){
   const result=await database.query(
-    `UPDATE messages m SET delivery_status='unknown',
+    `UPDATE messages m SET content=$5,delivery_status='unknown',
        delivery_error='Pricing reminder resumed after verified pre-provider block.'
      WHERE m.contact_id=$1 AND m.pricing_reminder_anchor_id=$2
        AND m.pricing_reminder_package_key=$3 AND m.delivery_status='queued'
        AND m.whatsapp_message_id IS NULL AND m.whatsapp_accepted_at IS NULL
+       AND m.media_url=$6 AND m.automated_follow_up_target_service=$7
+       AND NOT EXISTS(SELECT 1 FROM outbound_message_evidence e
+         WHERE e.message_id=m.id AND (e.accepted OR e.provider_message_id IS NOT NULL))
        AND EXISTS(SELECT 1 FROM pricing_reminder_preflight_retries retry
          WHERE retry.anchor_id=m.pricing_reminder_anchor_id
            AND retry.package_key=m.pricing_reminder_package_key
@@ -508,9 +511,9 @@ async function resumeDeferred(candidate,offer,database=pool){
        AND EXISTS(SELECT 1 FROM contacts c
           WHERE c.id=m.contact_id AND c.mode='ai'
             AND c.takeover_by IS NULL AND c.whatsapp_sender_id=$4)
-     RETURNING m.id,m.contact_id,m.delivery_status,m.pricing_reminder_package_key`,
+     RETURNING m.id,m.contact_id,m.delivery_status,m.pricing_reminder_package_key,m.content`,
     [candidate.contact_id,candidate.inbound_id,offer.packageName,
-     candidate.whatsapp_sender_id]
+     candidate.whatsapp_sender_id,offer.sendCaption??offer.caption,offer.imageUrl,offer.serviceName]
   );
   return result.rows?.[0]||null;
 }
