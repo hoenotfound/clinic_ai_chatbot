@@ -275,6 +275,9 @@ test("AI-led mixed replies reuse verified full weekly schedule rather than appen
   assert.doesNotMatch(corrected,/9pm/u);
   assert.equal(corrected.split(facts.reply).length-1,1);
   assert.equal(appendRequestedBusinessFacts({...args,reply:corrected}),corrected);
+  const stale={...hours,general:"Tuesday–Friday 10am–9pm; Saturday–Sunday 10am–6pm",closed:"Monday closed"};
+  const staleDisplay="3D RM488\n\n"+stale.general+"；"+stale.closed;
+  assert.equal(appendRequestedBusinessFacts({...args,hours:stale,reply:staleDisplay}),"3D RM488\n\n"+facts.reply);
   assert.equal(appendRequestedBusinessFacts({...args,customerText:"3D多少钱？"}),reply);
  }
 });
