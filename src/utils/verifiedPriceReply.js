@@ -733,15 +733,18 @@ function ensureVerifiedPriceReply({
     // not an unrelated booking invitation salvaged from the AI draft.
     const promotionQuestion=allowOfferEnquiries===true&&priceRequested&&
       require("./currentOfferEnquiry").isGenericCurrentPromotionQuestion(customerText);
-    const standalonePrice = promotionQuestion || (priceRequested && isStandalonePriceQuestion(customerText) &&
+    const commercialClarification=allowOfferEnquiries===true&&priceRequested&&
+      (require("./currentOfferEnquiry").isGenericCurrentCommercialQuestion(customerText)||
+       require("./currentOfferEnquiry").isBroadCommercialQuestion(customerText));
+    const standalonePrice = commercialClarification || (priceRequested && isStandalonePriceQuestion(customerText) &&
       hasExplicitPriceRequest(customerText));
     // Preserve a bounded, already relevant clarification in AI-first mode.
     // Do not classify a booking invitation or a mixed sales pitch as optional.
-    const focusedClarification = standalonePrice && !promotionQuestion && /^(?:请问|請問|想问|想問|想了解|你想|您想|which|what|harga|rawatan|pakej)[^\n。！？!?]{0,100}[?？](?:\s*(?:我(?:可以)?帮你确认|我(?:可以)?幫你確認|I can help (?:you )?check|Saya boleh bantu semak))?[\s😊☺️。.!！]*$/iu.test(original) &&
+    const focusedClarification = standalonePrice && !commercialClarification && /^(?:请问|請問|想问|想問|想了解|你想|您想|which|what|harga|rawatan|pakej)[^\n。！？!?]{0,100}[?？](?:\s*(?:我(?:可以)?帮你确认|我(?:可以)?幫你確認|I can help (?:you )?check|Saya boleh bantu semak))?[\s😊☺️。.!！]*$/iu.test(original) &&
       /(?:哪(?:一)?(?:项|項|种|種|个|個)?|什么|什麼|which|what|mana|apa)/iu.test(original) &&
       /(?:护理|護理|疗程|療程|配套|套餐|treatment|package|rawatan|pakej)/iu.test(original) &&
       !/(?:预约|預約|周末|週末|平时|平時|过来|過來|几时|幾時|booking|appointment|weekdays?|weekends?|book|temujanji|hujung minggu|tempah)/iu.test(original);
-    if(promotionQuestion&&aiFirstReplyAuthority&&!needsFactualCorrection&&!unverifiedFree&&!mediaPromise&&!unsolicitedAmount&&
+    if(commercialClarification&&aiFirstReplyAuthority&&!needsFactualCorrection&&!unverifiedFree&&!mediaPromise&&!unsolicitedAmount&&
       require("./currentOfferEnquiry").isCurrentPromotionClarification(original)&&isSafeUnquotedReply(original))
       return {reply:original,restored:false};
     const safeText = safeNonPriceExplanation(customerText, standalonePrice ? "" : original, language,null,[],aiFirstReplyAuthority);
@@ -760,7 +763,7 @@ function ensureVerifiedPriceReply({
         acknowledgementAfterCommercialCleanup(customerText,language);
       return { reply: safeText || acknowledgement || fallback, restored: true, verifiedNonPriceGuidance };
     }
-    const question = promotionQuestion ? (locale.startsWith("ms")
+    const question = (promotionQuestion || (commercialClarification && require("./currentOfferEnquiry").isBroadCommercialQuestion(customerText))) ? (locale.startsWith("ms")
       ? "Promosi rawatan yang mana satu anda ingin tahu ya? 😊"
       : locale.startsWith("en") ? "Which treatment would you like to know the current promotion for? 😊"
       : "你想了解哪项护理目前的优惠呢？😊") : locale.startsWith("ms")
