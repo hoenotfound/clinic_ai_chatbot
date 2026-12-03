@@ -100,13 +100,22 @@ function firstReply(now = Date.now(), language = "zh") {
       : "您好 😊 目前的胸部护理优惠及预约安排需要由门店确认哦。";
   return campaign.firstReply[campaignDay(now)][locale];
 }
+// Revalidate the exact event component, not the surrounding verified
+// address/hours reply. Never restore an opening removed by a later guard.
+function refreshCampaignOpening({reply,previousEventCopy,now=Date.now(),language="zh"}={}){
+  const value=String(reply||""),previous=String(previousEventCopy||"");
+  const eventCopy=firstReply(now,language),expired=campaignDay(now)==="expired";
+  if(!previous||!value.includes(previous)||previous===eventCopy)
+    return {reply:value,eventCopy,expired,changed:false};
+  return {reply:value.replace(previous,()=>eventCopy),eventCopy,expired,changed:true};
+}
 function isCampaignOpening(text) {
   const raw = String(text || "");
   const {valid,campaign}=rm68CampaignSettings();
   // Retain legacy recognition for already delivered campaign conversations.
   // A model-authored greeting/help paragraph is not campaign evidence on
   // its own. Recognize only a complete approved dated block with validated
-  // non-factual framing, including a trailing help question.
+  // non-factual greeting or thanks, not an extra question.
   if(valid && ["both","dec6"].some(day=>Object.entries(campaign.firstReply[day]).some(([language,copy])=>
     require("./verifiedCopyPersonalization").verifiedCopyWithNaturalFraming(raw,copy,language))))return true;
   if(valid && ["both","dec6"].some(day=>
@@ -519,9 +528,10 @@ function campaignContinuationPolicy({history,customerText,reply,now=Date.now(),v
     // A new location question must not silently erase the exact earlier
     // availability request. Use the validated event copy only for the
     // genuinely unanswered burst, never for ordinary location questions.
-    return {reply:pendingPrefill?[adminAnswer,firstReply(now,locale)].filter(Boolean).join("\n\n"):adminAnswer,
+    const recoveredCampaignEventCopy=pendingPrefill?firstReply(now,locale):null;
+    return {reply:pendingPrefill?[adminAnswer,recoveredCampaignEventCopy].filter(Boolean).join("\n\n"):adminAnswer,
       textOnly:true,blocksBooking:true,administrativeKind:adminKind,
-      ...(pendingPrefill&&campaignDay(now)!=="expired"?{recoveredCampaignOpening:true}:{})};
+      ...(pendingPrefill&&campaignDay(now)!=="expired"?{recoveredCampaignOpening:true,recoveredCampaignEventCopy}:{})};
   }
   const answer=campaignContextReply({history,customerText,now,language,preserveNaturalReply});
   // An old ad is context, not permission to control every later reply.
@@ -636,6 +646,7 @@ function recoveryBreastCampaignOpening({history,customerText,config,now=Date.now
 }
 
 module.exports = {
+  refreshCampaignOpening,
   CAMPAIGN_KEY, PREFILL, FOLLOWUP_PREFILL, INTRO_MARKER, MYT_CAMPAIGN_END,
   isNeutro, isExactPrefill, isSimpleRm68Enquiry, campaignCreativeMatches, campaignDay,
   firstReply, configuredFirstReplyImage, isCampaignOpening, hasCampaignConversation,
