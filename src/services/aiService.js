@@ -707,7 +707,7 @@ function normalizeReplyOptions(optionsOrFirstMessage = false) {
     replyLanguage: ["en", "ms", "zh"].includes(optionsOrFirstMessage?.replyLanguage)
       ? optionsOrFirstMessage.replyLanguage : null,
     ...(["recovery_other","language_preference","greeting"].includes(optionsOrFirstMessage?.neutralReplyKind) ? {neutralReplyKind:optionsOrFirstMessage.neutralReplyKind} : {}),
-    ...(["ad_opening","campaign_opening","numbered_price","price_clarification"].includes(optionsOrFirstMessage?.verifiedCopyContext?.kind) && typeof optionsOrFirstMessage?.verifiedCopyContext?.reference==="string" && optionsOrFirstMessage.verifiedCopyContext.reference.length<=1800 ? {verifiedCopyContext:{kind:optionsOrFirstMessage.verifiedCopyContext.kind,reference:optionsOrFirstMessage.verifiedCopyContext.reference}} : {}),
+    ...(["ad_opening","numbered_price"].includes(optionsOrFirstMessage?.verifiedCopyContext?.kind) && typeof optionsOrFirstMessage?.verifiedCopyContext?.reference==="string" && optionsOrFirstMessage.verifiedCopyContext.reference.length<=1800 ? {verifiedCopyContext:{kind:optionsOrFirstMessage.verifiedCopyContext.kind,reference:optionsOrFirstMessage.verifiedCopyContext.reference}} : {}),
     rm68CampaignDay: ["both","dec6","expired"].includes(optionsOrFirstMessage?.rm68CampaignDay) ? optionsOrFirstMessage.rm68CampaignDay : null,
     ...( ["en","ms","zh"].includes(optionsOrFirstMessage?.languageRequestCandidate) ? {languageRequestCandidate:optionsOrFirstMessage.languageRequestCandidate} : {}),
     ...( ["clinical","information"].includes(optionsOrFirstMessage?.reviewReplyCorrection) ? {reviewReplyCorrection:optionsOrFirstMessage.reviewReplyCorrection} : {}),
