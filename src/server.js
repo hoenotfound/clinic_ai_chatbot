@@ -122,7 +122,7 @@ const {
 } = require("./utils/chatLanguage");
 const { preserveOriginalIntroFacts, selectConfiguredIntroduction } = require("./utils/localizedIntroGuard");
 const { personalizeNeutralReply } = require("./utils/neutralConversationalReply");
-const {routineReviewTurnKind,acceptRoutineReviewCorrection}=require("./utils/neutroRoutineReviewTurn");
+const {routineReviewTurnKind,routineReviewFactPlan,resolveRoutineReviewReply}=require("./utils/neutroRoutineReviewTurn");
 const {personalizeVerifiedCopy}=require("./utils/verifiedCopyPersonalization");
 const { guardFutureOfferIntroductionReply, guardAssessmentFirstPricingReply, ensureFirstAssessmentInvitation, safeServiceFromCustomer, hasCommercialReplyContent, safeIntroReply } = require("./utils/initialOfferReplyGuard");
 const { isStandalonePriceQuestion } = require("./utils/customerEnquiryEvidence");
@@ -1533,7 +1533,6 @@ async function processIncomingMessage(
     let clinicalAcknowledgement = null;
     let rm68ClinicalConcern = false;
     let reviewContinuationTextOnly = false;
-    let recoveredClinicalRoutineTurn = false;
     let bookingReady = false;
     let verifiedBookingForHours = null;
     let serviceQuery = false;
@@ -1796,29 +1795,7 @@ async function processIncomingMessage(
             !campaignHasVerifiedNewService({history:commercialHistory,customerText:text,services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,resolveService:safeServiceFromCustomer}) ? campaignDay() : null,
         };
         const rawAiReply = await ai.getReply(modelReplyHistory, replyOptions);
-        let parsedReply = parseAiReplyResult(rawAiReply);
-        // Reconsider only a fresh, routine enquiry wrongly classified as a
-        // clinical review. Keep the earlier durable clinical item untouched.
-        // The second draft still enters normal language and pricing checks.
-        if(naturalReplyAuthority && parsedReply.structured===true &&
-           parsedReply.outcome==="review_required" && parsedReply.reviewType==="clinical" &&
-           !keywordReason && !urgentSafety && !marketingStopQuestion && !isFirstMessage &&
-           !acceptedStaffOffer && (!canSendAutomatedReply || canSendAutomatedReply())){
-          const routineKind=routineReviewTurnKind({customerText:text,history:commercialHistory});
-          if(routineKind && (await readRoutineReviewEvidence())?.pendingClinicalReview===true){
-            try{
-              const corrected=parseAiReplyResult(await ai.getReply(modelReplyHistory,{
-                ...replyOptions,routineReviewCorrection:routineKind,
-                languageRequestCandidate:null,generateFirstIntro:false,isFirstMessage:false,
-              }));
-              if(acceptRoutineReviewCorrection(corrected,routineKind)){
-                parsedReply=corrected;
-                recoveredClinicalRoutineTurn=true;
-                replyOverrideAudit.note("current_routine_review_reconsidered_"+routineKind);
-              }
-            }catch(error){console.warn("[Routine review reconsideration] contact="+contact.id+" code="+String(error?.code||"unknown"));}
-          }
-        }
+        const parsedReply = parseAiReplyResult(rawAiReply);
         const modelLanguage = verifiedModelLanguageRequest(text,replyOptions.languageRequestCandidate,parsedReply.details);
         if (modelLanguage) {
           mediaLanguage=modelLanguage;
@@ -1925,11 +1902,6 @@ async function processIncomingMessage(
           packageQuery,
           details,
         } = languageCheckedReply);
-        if(recoveredClinicalRoutineTurn){
-          // Do not carry a booking or media action out of a routine recovery.
-          bookingReady=false;serviceQuery=false;serviceQuerySource=null;
-          if(details)details={...details,appointmentPreference:null,appointmentProposal:null,appointmentScheduling:false,appointmentIntent:null,appointmentStaffEvidence:null};
-        }
       }
 
       // The RM68 thread itself can establish breast-health context even when
@@ -3526,13 +3498,6 @@ async function processIncomingMessage(
       reply = "Staff review requested";
     }
 
-    // The clinical review remains open. A recovered routine answer is text
-    // only and cannot establish a booking or clear an existing clinical item.
-    if(recoveredClinicalRoutineTurn&&!flagged){
-      bookingReady=false;serviceQuery=false;serviceQuerySource=null;
-      if(details)details={...details,appointmentPreference:null,appointmentProposal:null,appointmentScheduling:false};
-    }
-
     // Intent metadata is informational, never permission to send sales media
     // during unresolved clinical review or human takeover. Apply only after
     // existing narrow administrative review recoveries have completed.
@@ -3556,6 +3521,48 @@ async function processIncomingMessage(
     if (!aiReplyContact) return { wasFirstMessage, keywordReason };
     contact = aiReplyContact;
 
+    // Resolve a new, independently identifiable routine enquiry at the text
+    // send boundary. This is not clinical clearance or permission for media,
+    // sales actions or bookings. Keep the older clinical review untouched.
+    if (naturalReplyAuthority && flagged && reviewRequired &&
+        !clinicalAcknowledgement && !keywordReason && !urgentSafety &&
+        !marketingStopQuestion && !isFirstMessage && !acceptedStaffOffer &&
+        !staffPriceConflict && !rm68ClinicalConcern &&
+        !needsUnverifiedPulseDepthReview(clinicConfig,text) &&
+        (!canSendAutomatedReply || canSendAutomatedReply())) {
+      const kind=routineReviewTurnKind({customerText:text,history:commercialHistory,
+        now:Date.parse(savedInbound.created_at)||Date.now()});
+      if(kind && (await readRoutineReviewEvidence())?.pendingClinicalReview===true){
+        const plan=routineReviewFactPlan({kind,config:clinicConfig,customerText:text,
+          history:commercialHistory,language:mediaLanguage,
+          now:Date.parse(savedInbound.created_at)||Date.now()});
+        const recovered=await resolveRoutineReviewReply({plan,parsed:acceptedSalesDecision,language:mediaLanguage,
+          regenerate:reviewCorrectionInput ? async(facts)=>parseAiReplyResult(await ai.getReply(
+            reviewCorrectionInput.history,{...reviewCorrectionInput.options,routineReviewCorrection:kind,
+              routineReviewFacts:facts.reply})) : null});
+        if(recovered){
+          // Recheck ownership after generation, before creating even an
+          // information review or reserving an outbound message.
+          const owner=await getAiOwnedContact(contact,{channel,from,reason:"Routine clinical-review continuation",inboundMessageId:savedInbound.id});
+          if(!owner || (canSendAutomatedReply&&!canSendAutomatedReply())){
+            if(owner)deferPendingCheck();
+            return {wasFirstMessage,keywordReason};
+          }
+          if(recovered.needsInformationReview){
+            await contactsRepo.setAiReviewAttention(owner.id,savedInbound.id,String(text||"").slice(0,350),"information");
+          }
+          replyOverrideAudit.note("routine_pending_clinical_"+kind+"_"+recovered.source);
+          replyOverrideAudit.flush({contactId:owner.id,inboundId:savedInbound.id,
+            original:originalModelReply,final:recovered.reply,outcome:recovered.needsInformationReview?"review_required":"normal"});
+          responseAttempted=true;
+          await sendTrackedText(owner,recovered.reply,"ai_reply",{
+            canSend:canSendAutomatedReply,processingJobId,deferPendingCheck,
+            replyBatchPrefixJobIds,reviewReplyToInboundMessageId:savedInbound.id,
+            onAudienceExcluded:current=>preserveBlockedRecovery(current,true)});
+          return {wasFirstMessage,keywordReason};
+        }
+      }
+    }
     if (flagged && reviewRequired) {
       // The structured model category may clarify administrative intent,
       // but independently detected clinical concerns still take precedence.
@@ -4254,9 +4261,6 @@ async function processIncomingMessage(
           }
         }
       }
-    }
-    if(recoveredClinicalRoutineTurn&&!flagged){
-      reviewContinuationTextOnly=true;bookingReady=false;serviceQuery=false;serviceQuerySource=null;
     }
     replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,
       original:originalModelReply,final:reply,outcome:flagged?"needs_human":bookingReady?"booking_ready":"normal"});
