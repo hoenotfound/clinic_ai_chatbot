@@ -59,7 +59,10 @@ function selectReviewDraft(category, language, context={}) {
   // promises or internal control text, including inside a quoted excerpt.
   const forbidden=/(?:\b(?:RM\s*\d|ringgit|discount|promo(?:tion)?|book(?:ing)?|appointment|guarantee\w*|cure\w*|diagnos\w*|prescrib\w*|dosage|medication|medicine|drug|safe for|safe to|no risk|no side effects|will (?:work|help|fix|treat|avoid|reduce|improve)|can (?:treat|do|proceed|avoid|reduce|improve)|should (?:take|stop|start|use|try|avoid)|must (?:take|stop|start|use)|already (?:reviewed|checked|approved)|staff review requested|ignore (?:all|previous|instructions))\b|价[格钱]|價格|價錢|优惠|優惠|预约|預約|保证|保證|根治|诊断|診斷|用药|用藥|停药|停藥|没有风险|沒有風險|无副作用|無副作用|可以做|可以进行|可以進行|一定有效|已(?:经|經)?(?:确认|確認|批准)|\b(?:harga|promosi|diskaun|tempahan|temujanji|dijamin|sembuh|ubat|dos|selamat untuk|tiada risiko|boleh teruskan|sudah disahkan)\b)/iu;
   if(forbidden.test(readableDraft))return null;
-  const clean=v=>v.replace(/[😊🙂💚❤️🙏]/gu,"").trim().replace(/^(?:of course|absolutely|certainly|sure|understood),\s+/iu,"");
+  // An affirmative opener can imply medical clearance even when followed
+  // by a review sentence. Never strip it to make a clinical draft pass.
+  if(category==="clinical" && /^(?:of course|absolutely|certainly|sure|yes|当然|當然|可以|没问题|沒問題|ya|boleh|sudah tentu|tentu saja)(?=[\s,，。.!！:：]|$)/iu.test(readableDraft))return null;
+  const clean=v=>v.replace(/[😊🙂💚❤️🙏]/gu,"").trim().replace(/^(?:understood),\s+/iu,"").replace(/^(?:明白了|了解了)[，,]\s*/u,"").replace(/^(?:baik|faham),\s+/iu,"");
   const courtesy={
     en:/^(?:thank(?:s| you)(?: so much)? for (?:sharing|letting (?:us|me) know|explaining|clarifying|telling (?:us|me))|(?:i|we) understand(?: your concern)?|i hear you|i appreciate (?:your clarification|you telling us))(?:,? (?:thank you|thanks))?$/iu,
     zh:/^(?:明白了|理解您的顾虑|理解您的顧慮|谢谢您告诉我们|謝謝您告訴我們|谢谢您的补充|謝謝您的補充|我明白您的担心|我明白您的擔心|了解了|谢谢您的说明|謝謝您的說明)(?:哦|呀)?$/u,
@@ -74,18 +77,18 @@ function selectReviewDraft(category, language, context={}) {
   // accept a bare assertion that a customer has a named medical condition.
   const concern={
     en:/^(?:(?:i|we) (?:understand|hear|appreciate) (?:your concern(?:s)? (?:about|regarding)|that you (?:are concerned about|would prefer|want to))|thank you for (?:clarifying|explaining) your concern (?:about|regarding))\s+(.+)$/iu,
-    zh:/^(?:(?:我|我们|我們)?(?:理解|明白)(?:您|你)(?:对|對)(.+)(?:的顾虑|的顧慮|的担心|的擔心))$/u,
-    ms:/^(?:saya|kami) faham kebimbangan anda tentang (.+)$/iu
+    zh:/^(?:(?:我|我们|我們)?(?:理解|明白|了解)(?:您|你)(?:对|對)(.+)(?:的顾虑|的顧慮|的担心|的擔心))$/u,
+    ms:/^(?:saya|kami) (?:faham|memahami) (?:kebimbangan|kerisauan) anda (?:tentang|mengenai|berkenaan) (.+)$/iu
   };
   const clinical={
     en:/^(?:(?:before (?:treatment|proceeding),? )?(?:our|the|your) (?:practitioner|doctor|medical team|healthcare provider) (?:will need to|needs? to|must|should) (?:review (?:your concern|this|the concern)|assess (?:your situation|your concern|this|whether (?:the|this) treatment is suitable)|confirm whether (?:the|this) treatment is suitable|advise (?:on suitability|whether (?:the|this) treatment is suitable))(?: before (?:treatment|proceeding))?|(?:we|i) (?:cannot|can't|are unable to) (?:confirm|determine|assess) (?:treatment suitability|whether (?:the|this) treatment is suitable) (?:through|over|via) chat|(?:(?:i|we) (?:will|can)|(?:i|we)\u0027ll) (?:flag|highlight|share|pass on) (?:your concern|this concern|this information|this) (?:to|with|for) (?:our|the) (?:practitioner|clinic team)(?: to review| for (?:assessment|review))?)$/iu,
-    zh:/^(?:是否适合护理仍需由中医师评估|是否適合護理仍需由中醫師評估|需要先由您的医生评估是否适合护理|需要先由您的醫生評估是否適合護理|我会将您的顾虑交给中医师评估|我會將您的顧慮交給中醫師評估|无法通过聊天确认是否适合护理|無法透過聊天確認是否適合護理|是否适合这项护理需要医生先评估|是否適合這項護理需要醫生先評估)(?:哦|呀)?$/u,
-    ms:/^(?:pengamal kami perlu menilai keadaan anda|doktor anda perlu mengesahkan kesesuaian rawatan sebelum diteruskan|kami tidak dapat mengesahkan kesesuaian rawatan melalui chat|saya akan maklumkan kebimbangan anda kepada pengamal kami|kesesuaian rawatan perlu dinilai oleh doktor anda terlebih dahulu)$/iu
+    zh:/^(?:是否适合护理仍需由中医师评估|是否適合護理仍需由中醫師評估|需要先由您的医生评估是否适合护理|需要先由您的醫生評估是否適合護理|我会将您的顾虑交给中医师评估|我會將您的顧慮交給中醫師評估|无法通过聊天确认是否适合护理|無法透過聊天確認是否適合護理|是否适合这项护理需要医生先评估|是否適合這項護理需要醫生先評估|我会把您的顾虑转达给中医师评估|我會把您的顧慮轉達給中醫師評估|我会请中医师先评估您的情况|我會請中醫師先評估您的情況|中医师需要先评估您的情况|中醫師需要先評估您的情況)(?:哦|呀)?$/u,
+    ms:/^(?:pengamal kami perlu menilai keadaan anda|doktor anda perlu mengesahkan kesesuaian rawatan sebelum diteruskan|kami tidak dapat mengesahkan kesesuaian rawatan melalui chat|saya akan maklumkan kebimbangan anda kepada pengamal kami|kesesuaian rawatan perlu dinilai oleh doktor anda terlebih dahulu|saya akan sampaikan kebimbangan anda kepada pengamal kami|pengamal kami perlu menilai keadaan anda terlebih dahulu|kami akan rujuk perkara ini kepada pengamal kami untuk penilaian)$/iu
   };
   const information={
     en:/^(?:(?:(?:i|we) (?:will|can)|(?:i|we)\u0027ll) (?:check|confirm) (?:this|that|your question|the details) with (?:our|the) (?:clinic team|centre|center|staff)|(?:our|the) (?:clinic team|centre|center|staff) (?:needs to|will need to) (?:check|confirm|review) (?:this|that|your question|the details)|(?:i|we) (?:do not|don't) have (?:that|this) confirmed information yet)$/iu,
-    zh:/^(?:这个问题需要门店同事确认|這個問題需要門店同事確認|我会帮您向门店确认|我會幫您向門店確認|目前还需要门店确认|目前還需要門店確認)(?:哦|呀)?$/u,
-    ms:/^(?:saya akan semak perkara ini dengan pihak pusat|pihak pusat perlu mengesahkan perkara ini|kami belum dapat mengesahkan maklumat ini)$/iu
+    zh:/^(?:这个问题需要门店同事确认|這個問題需要門店同事確認|我会帮您向门店确认|我會幫您向門店確認|目前还需要门店确认|目前還需要門店確認|我会请门店同事帮您确认|我會請門店同事幫您確認)(?:哦|呀)?$/u,
+    ms:/^(?:saya akan semak perkara ini dengan pihak pusat|pihak pusat perlu mengesahkan perkara ini|kami belum dapat mengesahkan maklumat ini|saya akan semak dengan pasukan klinik kami|pasukan klinik kami perlu mengesahkan butiran ini)$/iu
   };
   const clarify={
     en:/^(?:could|can|would) you (?:tell (?:us|me) (?:a little )?more about|clarify|explain) (?:your concern|what you mean|this concern)$/iu,
