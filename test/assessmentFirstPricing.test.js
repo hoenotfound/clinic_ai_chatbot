@@ -845,6 +845,11 @@ test("final primary follow-up retains latest service and day after unsolicited-p
    const current=enforceAssessmentFirstFollowUpCopy({message:"RM488",language:"zh",candidate:{channel,
      recent_inbound_messages:["几点营业？"],recent_service_messages:["我想了解3D 小颜术"],treatment_interest:"骨盆调理"}});
    assert.match(current.message,/脸部评估/u);
+   const mixedAd=enforceAssessmentFirstFollowUpCopy({message:"RM488",language:"zh",candidate:{channel,
+    recent_inbound_messages:["想了解更多"],trigger_message_content:"骨盆调理",treatment_interest:"骨盆调理",
+    adFollowUpPolicy:{ambiguous:true,treatment:null}}});
+   assert.equal(mixedAd.suppressMedia,true);
+   assert.doesNotMatch(mixedAd.message,/RM100|RM488|骨盆调理/u);
    for(const latest of ["我想比较3D 小颜术和骨盆调理","我不要骨盆调理"]){
     const neutral=enforceAssessmentFirstFollowUpCopy({message:"RM488",language:"zh",candidate:{channel,
      recent_inbound_messages:[latest],treatment_interest:"骨盆调理"}});
