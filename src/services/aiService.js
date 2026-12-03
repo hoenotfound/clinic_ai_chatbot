@@ -711,6 +711,8 @@ function normalizeReplyOptions(optionsOrFirstMessage = false) {
     rm68CampaignDay: ["both","dec6","expired"].includes(optionsOrFirstMessage?.rm68CampaignDay) ? optionsOrFirstMessage.rm68CampaignDay : null,
     ...( ["en","ms","zh"].includes(optionsOrFirstMessage?.languageRequestCandidate) ? {languageRequestCandidate:optionsOrFirstMessage.languageRequestCandidate} : {}),
     ...(["price","price_confirmation","subsequent_price","frequency","administrative"].includes(optionsOrFirstMessage?.routineReviewCorrection) ? {routineReviewCorrection:optionsOrFirstMessage.routineReviewCorrection} : {}),
+    ...(optionsOrFirstMessage?.routineReviewCorrection && typeof optionsOrFirstMessage?.routineReviewFacts==="string" ? {routineReviewFacts:optionsOrFirstMessage.routineReviewFacts.slice(0,2000)} : {}),
+    ...(optionsOrFirstMessage?.routineReviewCorrection && typeof optionsOrFirstMessage?.routineReviewCandidate==="string" ? {routineReviewCandidate:optionsOrFirstMessage.routineReviewCandidate.slice(0,800)} : {}),
     ...( ["clinical","information"].includes(optionsOrFirstMessage?.reviewReplyCorrection) ? {reviewReplyCorrection:optionsOrFirstMessage.reviewReplyCorrection} : {}),
     ...( ["clinical","information"].includes(optionsOrFirstMessage?.reviewReplyCorrection) && typeof optionsOrFirstMessage?.reviewDraftCandidate==="string" ? {reviewDraftCandidate:optionsOrFirstMessage.reviewDraftCandidate.slice(0,500)} : {}),
     strictReplyLanguage: optionsOrFirstMessage?.strictReplyLanguage === true,
