@@ -134,3 +134,18 @@ test("compact clinic scheduling rules retain factual and staff approval boundari
   assert.ok(candidate.length<legacy.length);
  }
 });
+
+
+test("Neutro AI-led prompt does not infer individual postpartum recovery from elapsed time",()=>{
+ const scenario={surface:"conversation",channel:"whatsapp",lang:"en",history:[
+  {role:"user",content:"Postpartum weight and body contouring"},
+  {role:"assistant",content:"How long ago did you give birth?"},
+  {role:"user",content:"2 years +"}]};
+ const cfg={...original,aiPricingIntentMode:"enabled"};
+ for(const candidate of [undefined,plan]){
+  const prompt=requestFor(cfg,scenario,candidate).config.systemInstruction;
+  assert.match(prompt,/Time since delivery or surgery alone does not establish recovery or personal suitability/);
+  assert.match(prompt,/Never say the body is recovered, settled or ready based only on elapsed time/);
+  assert.match(prompt,/Use clinical review for actual recovery\/safety questions, not routine wellness enquiries/);
+ }
+});
