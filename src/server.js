@@ -40,7 +40,7 @@ const { resolveClarifiedPriceService } = require("./utils/priceClarificationCont
 const { resolveNumberedPricingMenuSelection } = require("./utils/numberedPricingMenuSelection");
 const { resolveShadowPriceException, recentVerifiedPricingSession } = require("./utils/shadowPriceException");
 const { clarifyFreeAssessmentAndPaidTrial } = require("./utils/returningTrialPriceContext");
-const {isGenericCurrentPromotionQuestion,resolveReturningCurrentOfferDecision}=require("./utils/currentOfferEnquiry");
+const {isGenericCurrentCommercialQuestion,resolveReturningCurrentOfferDecision}=require("./utils/currentOfferEnquiry");
 const { resolveTwoTreatmentPriceReply, resolveFacialCategoryPriceReply,
   resolveVerifiedStaffFacialPriceReply, canRecoverTwoPriceInformationReview } = require("./utils/priceConversationRecovery");
 const { resolveNeutroPostpartumBudgetQuote } = require("./utils/neutroPostpartumBudgetQuote");
@@ -2175,8 +2175,9 @@ async function processIncomingMessage(
     // One bounded pricing evidence read. The 30-day promotion window is
     // separate from ordinary 7-day recovery; the AI prompt stays at 20 turns.
     const currentPromotionEnquiry=aiPricingEnabled && clinicConfig.aiPricingOfferEnquiriesEnabled===true &&
-      !flagged&&!bookingReady&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
-      !isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&isGenericCurrentPromotionQuestion(text);
+      (!flagged||(reviewRequired&&reviewType==="information"&&!languageReviewRequired&&!clinicalAcknowledgement))&&
+      !keywordReason&&!urgentSafety&&!marketingStopQuestion&&!hasClinicalMediaRisk(text)&&
+      !isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&isGenericCurrentCommercialQuestion(text);
     let returningPricingHistory = null;
     let returningCurrentOfferHistory = null;
     if (["shadow","enabled"].includes(aiPricingMode) &&
@@ -2605,14 +2606,33 @@ async function processIncomingMessage(
         replyOverrideAudit.note("verifiedDeliveredResultPriceRecovery");
       }else deliveredResultPriceCandidate=null;
     }
-    const returningCurrentOfferCandidate=currentPromotionEnquiry&&Array.isArray(returningCurrentOfferHistory)&&
+    let returningCurrentOfferCandidate=currentPromotionEnquiry&&Array.isArray(returningCurrentOfferHistory)&&
       !fixedAdFirstReply&&!verifiedFirstReadableAd&&!twoTreatmentQuote&&!numberedPricingSelection&&!scopedPackagePrice&&
-      modelPricingStage!=="subsequent_session"&&!acceptedStaffOffer
+      !acceptedStaffOffer
       ? resolveReturningCurrentOfferDecision({customerText:text,conversationHistory:returningCurrentOfferHistory,
         services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
         allowOfferEnquiries:true}) : null;
+    // A verified, isolated current commercial enquiry can correct model-only
+    // review/booking/stage flags, never an actual clinical or ownership veto.
+    if(returningCurrentOfferCandidate&&(flagged||bookingReady||modelPricingStage==="subsequent_session")){
+      const evidence=await readRoutineReviewEvidence();
+      const proof=resolveApprovedPricingAssessment({mode:"enabled",aiDecision:returningCurrentOfferCandidate,
+        customerText:text,conversationHistory:returningCurrentOfferHistory,services:clinicConfig.services,
+        serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,resultMedia:clinicConfig.resultMedia,
+        allowOfferEnquiries:true});
+      if(evidence?.pendingClinicalReview===false&&proof.decision&&!acceptedStaffOffer&&
+        (!flagged||(reviewRequired&&reviewType==="information"&&!languageReviewRequired&&!clinicalAcknowledgement))&&
+        !hasConflictingStaffPrice({treatment:proof.decision.treatment,conversationHistory:returningCurrentOfferHistory,
+          services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions})){
+        flagged=false;reviewRequired=false;reviewType=null;bookingReady=false;
+        serviceQuery=false;serviceQuerySource=null;priceQuery=true;packageQuery=false;
+        details={...details,treatment:proof.decision.treatment,appointmentPreference:null,appointmentProposal:null,appointmentScheduling:false};
+        modelPricingStage=null;
+        replyOverrideAudit.note("verifiedReturningCommercialIntentRecovery");
+      }else returningCurrentOfferCandidate=null;
+    }
     const pricingDecision = ["shadow", "enabled"].includes(aiPricingMode) && !flagged
-      ? (numberedPricingSelection ? numberedPricingDecision : scopedPackagePrice || deliveredResultPriceCandidate || resolveAiPricingDecision({
+      ? (numberedPricingSelection ? numberedPricingDecision : scopedPackagePrice || deliveredResultPriceCandidate || returningCurrentOfferCandidate || resolveAiPricingDecision({
           priceQuery, packageQuery, treatment: details?.treatment || null,
           customerText: text, conversationHistory: commercialHistory,
           services: clinicConfig.services, serviceAliases: clinicConfig.serviceAliases,
@@ -2623,7 +2643,7 @@ async function processIncomingMessage(
           metaAdContext,
           allowVerifiedAdPricing: aiPricingEnabled && allowVerifiedAdPricing,
           allowStaffResultPriceContext: allowVerifiedAdPricing,
-        }) || returningCurrentOfferCandidate || engagedPriceCandidate)
+        }) || engagedPriceCandidate)
       : null;
     if (aiPricingMode === "shadow") {
       console.info("[AI pricing shadow] contact=" + contact.id +
@@ -2696,7 +2716,7 @@ async function processIncomingMessage(
           conversationHistory: commercialHistory,services:clinicConfig.services,
           serviceAliases:clinicConfig.serviceAliases,resultMedia:clinicConfig.resultMedia,
           promotions:clinicConfig.promotions,flagged,bookingReady,keywordReason,
-          marketingStopQuestion,
+          marketingStopQuestion,allowOfferEnquiries:clinicConfig.aiPricingOfferEnquiriesEnabled===true,
         });
         const old=legacyPricingApproval.decision, next=semanticApproval.decision;
         const signature=d=>d ? JSON.stringify([d.type,d.treatment,
