@@ -102,7 +102,7 @@ function verifyBusinessHoursDraft(reply,facts,{allowNeutralCourtesy=false}={}){
   // The complete configured schedule must still match, including closed
   // days, every time, all day labels, and any additional text.
   const canonicalSchedule = text => text
-    .replace(/(?<![\p{L}\p{N}:])(?:0?[1-9]|1[0-2])(?::[0-5]\d)?\s*(?:am|pm)(?![\p{L}\p{N}:])/gu, token => {
+    .replace(/(?<![\p{L}\p{N}])(?:0?[1-9]|1[0-2])(?::[0-5]\d)?\s*(?:am|pm)(?![\p{L}\p{N}:])/gu, token => {
       const match=token.match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)$/u);
       const hour=Number(match[1])%12+(match[3]==="pm"?12:0);
       return String(hour).padStart(2,"0")+":"+(match[2]||"00");
