@@ -584,3 +584,18 @@ test("medical condition attribution, outdated context and treatment promises rem
     assert.equal(selectReviewDraft("clinical","en",{structuredReview:true,persisted:true,verifiedParaphrase:true,requireContext:true,customerText,draft:"I understand your concern about "+topic+". Our practitioner needs to assess your situation."}),null,customerText);
   }
 });
+
+test("natural contextual review courtesy and multiline wording survive an independent check",async()=>{
+ const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+ const customerText="My chest area would need less stress";
+ const draft="Of course, I understand your concern about pressure on your chest.\nI’ll highlight this to our practitioner for assessment.";
+ const context={structuredReview:true,persisted:true,allowCorrection:true,customerText,draft};
+ const result=await resolveReviewAcknowledgement({category:"clinical",language:"en",context,requireContext:true,
+   regenerate:async()=>({structured:true,outcome:"review_required",reviewType:"clinical",text:draft})});
+ assert.equal(result.source,"verified_model");assert.equal(result.reply,draft);
+ for(const unsafe of [draft+" It is safe.",draft+" We can avoid your chest.",draft+" Book now.",draft.replace("pressure on your chest","your pacemaker")]){
+  const r=await resolveReviewAcknowledgement({category:"clinical",language:"en",context:{...context,draft:unsafe},requireContext:true,
+    regenerate:async()=>({structured:true,outcome:"review_required",reviewType:"clinical",text:unsafe})});
+  assert.equal(r.source,"fallback",unsafe);
+ }
+});
