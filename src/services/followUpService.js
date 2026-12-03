@@ -1701,17 +1701,21 @@ async function sendCandidate(candidate) {
   }
   followUpMessage = safeFollowUp.message;
   const originalHasPrice = safeFollowUp.suppressMedia;
+  const beforeAppointmentContinuity=followUpMessage;
   if (stepIndex === 3) {
     // The assessment-first price correction can replace the entire message.
     // Apply continuity to the final text, without modifying RM68 campaign copy.
     if (!rm68FollowUp) followUpMessage = adaptNeutroAppointmentInvitation({
       message: followUpMessage,
       customerTexts: [...(candidate.recent_inbound_messages || [])].reverse(),
+      customerTimes:[...(candidate.recent_inbound_times||[])].reverse(),
+      receivedAt:candidate.latest_inbound_created_at,
       conversation:appointmentConversation,
       language, businessConfig: clinicConfig,
       preserveNaturalReply:!safeFollowUp.suppressMedia&&followUpMessageMode==="ai_personalized"&&resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
     });
   }
+  const appointmentRewritten=followUpMessage!==beforeAppointmentContinuity;
   const contact = contactForCandidate(candidate);
   const channel = contact.channel || "whatsapp";
   const isSocial = channel === "facebook" || channel === "instagram";
@@ -1869,12 +1873,17 @@ async function sendCandidate(candidate) {
     reviewClinicalCopy(copy) &&
     followUpAiService.hasUnsafeClinicalFollowUpClaim(copy))
     ? "unsafe_clinical_promise" : null;
-  if (!copyViolation && outboundVariants.some(copy =>
-      followUpAiService.isSchedulingNudge(copy))) {
+  if (!copyViolation && (appointmentRewritten || outboundVariants.some(copy =>
+      followUpAiService.isSchedulingNudge(copy)))) {
     try {
-      const safetyContext = await followUpRepo.getAiFollowUpContext({
-        contactId: candidate.contact_id,
-      });
+      // A rewritten slot-check is still a reminder even without a question.
+      // Reuse the loaded history; retain the existing bounded safety read
+      // only for fixed-copy paths that already needed scheduling validation.
+      const safetyContext = appointmentConversation.length
+        ? {messages:appointmentConversation}
+        : await followUpRepo.getAiFollowUpContext({
+            contactId: candidate.contact_id,
+          });
       for (const copy of outboundVariants) {
         copyViolation = followUpAiService.followUpCopyViolation(
           copy, safetyContext?.messages || [],
