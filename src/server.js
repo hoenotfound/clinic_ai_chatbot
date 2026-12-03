@@ -2429,11 +2429,12 @@ async function processIncomingMessage(
       !urgentSafety && !keywordReason && !marketingStopQuestion && !isActiveSafetyConcern(text) &&
       !hasClinicalMediaRisk(text) && !isExplicitStaffRequest(text) && !fixedAdFirstReply &&
       !verifiedFirstReadableAd && !twoTreatmentQuote && !numberedPricingSelection && !scopedPackagePrice &&
-      !acceptedStaffOffer
-      ? resolveDeliveredResultPrice({customerText:text,conversationHistory:commercialHistory,
-          services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
-          resultMedia:clinicConfig.resultMedia,complimentaryAssessmentExperienceEnabled:
-            clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true}) : null;
+      !acceptedStaffOffer;
+    let deliveredResultPriceCandidate=deliveredResultEligible?recoverDeliveredResultPrice(commercialHistory):null;
+    if(deliveredResultEligible && !deliveredResultPriceCandidate && commercialHistory.length>=18 && Array.isArray(returningPricingHistory)){
+      deliveredResultPriceHistory=returningPricingHistory;
+      deliveredResultPriceCandidate=recoverDeliveredResultPrice(deliveredResultPriceHistory);
+    }
     if(deliveredResultPriceCandidate && (deliveredResultInformationReview || bookingReady || modelPricingStage==="subsequent_session")){
       const evidence=await readRoutineReviewEvidence();
       const proof=resolveApprovedPricingAssessment({mode:"enabled",aiDecision:deliveredResultPriceCandidate,
