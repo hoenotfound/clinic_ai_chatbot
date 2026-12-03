@@ -2132,7 +2132,10 @@ async function processIncomingMessage(
          !hasClinicalMediaRisk(text) && !isExplicitStaffRequest(text) &&
          !marketingStopQuestion && !isDefiniteAppointmentCancellation(text) &&
          (await readRoutineReviewEvidence())?.pendingClinicalReview === false))){
-      aiReply = replyOverrideAudit.change("safeVisitTimingReply",aiReply,safeVisitTimingReply(mediaLanguage));
+      aiReply = replyOverrideAudit.change("safeVisitTimingReply",aiReply,selectVerifiedRoutineReply({
+        config:clinicConfig,answer:{kind:"verified_visit_timing",reply:safeVisitTimingReply(mediaLanguage)},
+        draft:languageCheckedModelReply,language:mediaLanguage,
+      }));
       flagged=false;reviewRequired=false;reviewType=null;
       clinicalAcknowledgement=null;
       serviceQuery=false;priceQuery=false;packageQuery=false;
@@ -2149,7 +2152,10 @@ async function processIncomingMessage(
       flagged=true;reviewRequired=true;reviewType="information";
       bookingReady=false;serviceQuery=false;priceQuery=false;packageQuery=false;
       details=null;
-      aiReply = replyOverrideAudit.change("cancellationReviewAcknowledgement",aiReply,cancellationReviewAcknowledgement(mediaLanguage));
+      aiReply = replyOverrideAudit.change("cancellationReviewAcknowledgement",aiReply,selectVerifiedRoutineReply({
+        config:clinicConfig,answer:{kind:"verified_cancellation_pending",reply:cancellationReviewAcknowledgement(mediaLanguage)},
+        draft:languageCheckedModelReply,language:mediaLanguage,
+      }));
       clinicalAcknowledgement=aiReply;
     }
 
@@ -3794,6 +3800,7 @@ async function processIncomingMessage(
       const checked = checkAppointment({
         hours: clinicConfig.hours, reply, customerText: text,
         appointmentScheduling: details?.appointmentScheduling,
+        preserveNaturalReply:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
         previousVerifiedSchedulingPrompt: !priceQuery && !packageQuery && !serviceQuery ? previousVerifiedSchedulingPrompt : null,
         appointmentProposal: details?.appointmentProposal,
         recentCustomerMessages: appointmentCustomerHistory,
@@ -3808,7 +3815,7 @@ async function processIncomingMessage(
       // stays eligible for Booking Ready.
       replyOverrideAudit.change("guardAiAppointmentReply",reply,checked.reply);
       reply = checked.reply;
-      if (!checked.blocked && checked.repairedPreference && !bookingReady && !rm68BlocksBooking &&
+      if (!checked.blocked && (checked.repairedPreference||checked.recoveredPreference) && !bookingReady && !rm68BlocksBooking &&
           ["aesthetic_clinic", "tcm_clinic"].includes(clinicConfig.businessType) &&
           !contact.needs_attention && !priceQuery && !packageQuery && !serviceQuery &&
           !isDefiniteAppointmentCancellation(text)) {

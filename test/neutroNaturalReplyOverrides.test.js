@@ -268,3 +268,24 @@ test("midnight, noon and nonzero minutes are normalized without accepting incorr
  assert.equal(verifyBusinessHoursDraft(draft,answer,{allowNeutralCourtesy:true}),true);
  assert.equal(verifyBusinessHoursDraft(draft.replace("12:30pm","12:30am"),answer,{allowNeutralCourtesy:true}),false);
 });
+
+
+test("visit planning and pending cancellation retain independently equivalent wording, not completed operations",()=>{
+ const {safeVisitTimingReply}=require("../src/utils/plainVisitSchedulingReply");
+ const {cancellationReviewAcknowledgement}=require("../src/utils/appointmentCancellationSafety");
+ for(const [kind,make] of [["verified_visit_timing",safeVisitTimingReply],["verified_cancellation_pending",cancellationReviewAcknowledgement]]){
+  const answer={kind,reply:make("en")};
+  const args={config,answer,language:"en"};
+  const draft="Hello! "+answer.reply+" Thanks!";
+  assert.equal(selectVerifiedRoutineReply({...args,draft}),draft);
+  for(const bad of ["Your appointment is cancelled.","Your appointment is confirmed.",draft+" RM388",draft+" ✅",draft+" You can come on Monday.",draft+" No need to check with the clinic."]){
+   assert.equal(selectVerifiedRoutineReply({...args,draft:bad}),answer.reply);
+  }
+  assert.equal(selectVerifiedRoutineReply({...args,config:{...config,aiReplyAuthorityMode:"legacy"},draft}),answer.reply);
+ }
+ const fs=require("node:fs");
+ const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ assert.match(source,/change\("safeVisitTimingReply",aiReply,selectVerifiedRoutineReply\(/u);
+ assert.match(source,/change\("cancellationReviewAcknowledgement",aiReply,selectVerifiedRoutineReply\(/u);
+ assert.match(source,/checked\.repairedPreference\|\|checked\.recoveredPreference/u);
+});

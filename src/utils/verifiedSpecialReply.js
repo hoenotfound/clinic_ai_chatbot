@@ -170,6 +170,24 @@ function subsequentDraftMatches(draft,decision){
   const ms=new RegExp("^(?:harga|caj) (?:sesi|rawatan) (?:susulan|seterusnya) "+name+" (?:perlu|boleh) disahkan oleh (?:staf|pihak) pusat[.! ]*$","iu");
   return zh.test(text)||ms.test(text);
 }
+function verifiedRoutineEquivalent(draft,reference,language){
+  if(verifiedEquivalentReply(draft,reference,{strictCourtesy:true}))return true;
+  // Do not approve additional unverified facts. A model can use different
+  // greeting/courtesy around the same verified factual or recovery text.
+  const norm=v=>String(v||"").normalize("NFKC").replace(/[😊☺️🙂💕]/gu,"").replace(/\s+/gu," ").trim().toLowerCase();
+  const expected=norm(reference), value=norm(draft);
+  if(expected && value===expected)return true;
+  const index=value.indexOf(expected);
+  if(!expected || index<0 || value.indexOf(expected,index+expected.length)>=0)return false;
+  const clean=v=>v.replace(/[,.!！。:：，]+/gu," ").replace(/\s+/gu," ").trim();
+  const prefix=value.slice(0,index),suffix=value.slice(index+expected.length);
+  if(/[✅✔☑👍👌]/u.test(prefix+suffix))return false;
+  const before=clean(prefix),after=clean(suffix);
+  const lang=String(language||"zh").slice(0,2);
+  const prefixes={zh:["","您好","你好","亲爱的"],en:["","hi","hello"],ms:["","hai","helo"]};
+  const suffixes={zh:["","哦","呀","谢谢","谢谢您"],en:["","thanks","thank you"],ms:["","terima kasih"]};
+  return (prefixes[lang]||[]).includes(before)&&(suffixes[lang]||[]).includes(after);
+}
 function selectVerifiedSpecialReply({draft,decision,language,kind}={}){
   const fallback=decision?.reply;
   if(typeof fallback!=="string")return fallback;
@@ -184,4 +202,4 @@ function selectVerifiedSpecialReply({draft,decision,language,kind}={}){
     verifiedEquivalentReply(draft,fallback);
   return matched?draft:fallback;
 }
-module.exports={selectVerifiedSpecialReply,verifiedEquivalentReply,packageComparisonMatches,comboDraftMatches,subsequentDraftMatches};
+module.exports={selectVerifiedSpecialReply,verifiedEquivalentReply,verifiedRoutineEquivalent,packageComparisonMatches,comboDraftMatches,subsequentDraftMatches};
