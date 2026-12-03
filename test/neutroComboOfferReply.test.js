@@ -307,3 +307,204 @@ test("shared identity also prevents the separate-price recovery path quoting the
  assert.equal(result?.prices?.length,1);
  assert.equal((result.reply.match(/RM488/g)||[]).length,1);
 });
+
+
+test("returning customer requests current monthly promotion after delivered follow-ups, not a historical price",async()=>{
+ const {resolveReturningCurrentOfferDecision,isGenericCurrentPromotionQuestion}=require("../src/utils/currentOfferEnquiry");
+ const {resolveApprovedPricingAssessment}=require("../src/utils/approvedPricingDecision");
+ const {hasCustomerRequestedPriceReply,shouldApplyModelLedPricing,shouldBlockRejectedModelPricing}=require("../src/utils/aiPricingIntentDecision");
+ const {finalizePricingMediaAuthority}=require("../src/utils/finalPricingMediaAuthority");
+ const q="这个月有什么优惠";
+ const old=17*86400;
+ const row=(role,content,age,extra={})=>({...turn(role,content,age),...extra});
+ const bot=(content,age,extra={})=>row("assistant",content,age,{pricingDeliveredBotMessage:true,...extra});
+ const follow=(content,age)=>row("assistant",content,age,{pricingDeliveredAssessmentFollowUp:true});
+ const history=[
+  row("user","Hi～想了解 Neutro Sense TCM 9D 护理，有后续配套和优惠可以 WhatsApp 发我 😊",old),
+  bot("9D 是仪器类的脸部紧致提拉护理，一次大约 2 小时。你目前最想改善脸部哪一块呢？",old-5),
+  follow("你之前想了解 9D 逆龄抗衰～你比较想了解过程，还是体验怎样安排？",old-7200),
+  row("user","了解过程",old-7240),
+  bot("9D护理一般大约2小时，你目前最想针对哪一块做改善呢？",old-7250),
+  row("user","针对全部",old-7300),
+  bot("如果想针对整脸做综合紧致提升，可以先了解9D护理过程。",old-7310),
+  row("user","第一次体验是RM488.00过后过后是多少钱呢",old-7400),
+  bot("你之前咨询的是9D 逆龄抗衰 😊 这项收费需要由门店同事确认。",old-7410),
+  follow("跟你分享一位顾客的 9D 脸部护理心得 😊",16*86400),
+  follow("如果你之后还想继续了解之前咨询的护理，随时回复我们就好 😊",11*86400),
+  row("user",q,0)
+ ];
+ const input={customerText:q,conversationHistory:history,services,serviceAliases,promotions:sharedCampaign,allowOfferEnquiries:true,now};
+ assert.equal(isGenericCurrentPromotionQuestion(q),true);
+ assert.equal(hasCustomerRequestedPriceReply({customerText:q,allowOfferEnquiries:true}),true);
+ const candidate=resolveReturningCurrentOfferDecision(input);
+ assert.equal(candidate?.treatment,"9D 逆龄抗衰");
+ assert.deepEqual(candidate?.prices?.map(p=>p.price),["RM488"]);
+ const approval=resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate});
+ assert.equal(approval.reason,"approved");
+ assert.equal(approval.decision.sharedOfferKey,sharedCampaign[0].sharedOfferKey);
+ assert.equal(shouldApplyModelLedPricing({mode:"enabled",legacyCandidate:candidate,legacyApproval:approval,semanticApproval:{decision:null},hasSpecialDecision:true}),false);
+ assert.equal(shouldBlockRejectedModelPricing({mode:"enabled",modelIntent:{structured:true,outcome:"normal",packageQuery:true,treatment:"3D 小颜术"},legacyApproval:approval,semanticApproval:{decision:null},hasSpecialDecision:true,customerText:q}),false);
+ const reply=ensureVerifiedPriceReply({...input,treatment:candidate.treatment,pricingDecision:approval.decision,
+    reply:"你想先安排时间来让中医师做个脸部评估体验看看吗？",language:"zh",priceRequested:true,preserveNaturalReply:true,aiFirstReplyAuthority:true}).reply;
+ assert.match(reply,/3D \+ 9D/);
+ assert.match(reply,/RM488/);
+ assert.match(reply,/包含两项/);
+ assert.doesNotMatch(reply,/先安排时间/);
+ const plan=finalizePricingMediaAuthority({...input,authorityRequired:true,approvedDecision:approval.decision,reply});
+ assert.equal(plan.reason,null);
+ const selected=await resolvePricePromotionForReply({...input,now:new Date(now),treatment:candidate.treatment,
+    aiPricingEnabled:true,pricingDecision:plan.decision,verifiedServiceFromText:candidate.treatment,textSendSucceeded:true,
+    contactId:1,language:"zh",wasPromoRecentlySent:async()=>false,hasUnconfirmedMediaDelivery:async()=>false});
+ assert.equal(selected?.packages?.[0]?.imageUrl,sharedCampaign[0].imageUrl);
+ const updatedCampaign=sharedCampaign.map(p=>({...p,pricing:{...p.pricing,offer:588},caption:"3D + 9D BUY 1 FREE 1; Special price RM588",followUpMessage:"优惠价 RM588，包含两项护理"}));
+ assert.equal(resolveReturningCurrentOfferDecision({...input,promotions:updatedCampaign})?.prices?.[0]?.price,"RM588");
+ assert.equal(resolveApprovedPricingAssessment({...input,promotions:updatedCampaign,mode:"enabled",aiDecision:candidate}).decision,null);
+ for(const changed of [
+  row("assistant","[Verified STAFF message] Please wait for our practitioner.",200,{pricingStaffAuthored:true}),
+  row("user","我想换个疗程",200),
+  row("user","不要再发优惠",200),
+  row("user","我怀孕了，可以做吗？",200),
+  bot("We also offer 3D separately.",200),
+ ]){
+  assert.equal(resolveReturningCurrentOfferDecision({...input,conversationHistory:[...history.slice(0,-1),changed,follow("随时回复我们",100),history.at(-1)]}),null,changed.content);
+ }
+ assert.equal(resolveReturningCurrentOfferDecision({...input,allowOfferEnquiries:false}),null);
+ assert.equal(resolveReturningCurrentOfferDecision({...input,promotions:sharedCampaign.map(p=>({...p,validUntil:"2001-01-01"}))}),null);
+ assert.equal(resolveReturningCurrentOfferDecision({...input,conversationHistory:history.filter(t=>!t.pricingDeliveredAssessmentFollowUp)})?.treatment,"9D 逆龄抗衰");
+ assert.equal(resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate,flagged:true}).decision,null);
+ for(const text of ["这个月有什么优惠","Any current promotions?","What promotions are available this month?","Ada promo bulan ini?"]){
+  // Unknown treatment must receive promotion clarification, not booking.
+  const generic=isGenericCurrentPromotionQuestion(text);
+  assert.equal(generic,true,text);
+  const fallback=ensureVerifiedPriceReply({...input,customerText:text,conversationHistory:[row("user",text,0)],
+    pricingDecision:null,priceRequested:true,language:text.includes("优惠")?"zh":text.startsWith("Ada")?"ms":"en",
+    aiFirstReplyAuthority:true,reply:"Would you prefer coming on a weekday or weekend?"});
+  assert.equal(fallback.optionalClarification,false);
+  assert.match(fallback.reply,/优惠|promotion|Promosi/u);
+  assert.doesNotMatch(fallback.reply,/weekday|weekend/);
+ }
+ for(const text of ["以后有优惠发我","下个月有什么优惠","No promotions please","The promo is expensive","How long is the treatment?"]){
+  assert.equal(isGenericCurrentPromotionQuestion(text),false,text);
+ }
+});
+
+
+test("generic current promotions use the shared request detector without assuming an unknown treatment",()=>{
+ const {isGenericCurrentPromotionQuestion}=require("../src/utils/currentOfferEnquiry");
+ for(const q of ["现在有什么优惠配套","还有什么优惠","What promotions do you have this month?","What promotions are there this month?","Bulan ini ada promo apa?","Any current promotions?","Ada promo bulan ini?"]){
+   assert.equal(isGenericCurrentPromotionQuestion(q),true,q);
+ }
+ for(const q of ["Any massage promotion?","9D这个月有什么优惠","其他疗程有什么优惠","有没有按摩优惠","Any promo for December?","Ada promosi bulan depan?","以后有优惠发我","No promotions please","I already received the promo","Any deposit promotion?"]){
+   assert.equal(isGenericCurrentPromotionQuestion(q),false,q);
+ }
+});
+test("a delivered current promotion clarification completes the original request with one verified graphic",async()=>{
+ const {resolveAiPricingDecision,hasCustomerRequestedPriceReply,shouldBlockRejectedModelPricing}=require("../src/utils/aiPricingIntentDecision");
+ const {resolveApprovedPricingAssessment}=require("../src/utils/approvedPricingDecision");
+ const {finalizePricingMediaAuthority}=require("../src/utils/finalPricingMediaAuthority");
+ const {resolveClarifiedCurrentOfferService}=require("../src/utils/currentOfferEnquiry");
+ for(const [q,language] of [["这个月有什么优惠","zh"],["What promotions do you have this month?","en"],["Bulan ini ada promo apa?","ms"]]){
+   const base={services,serviceAliases,promotions:sharedCampaign,allowOfferEnquiries:true,now,language,aiFirstReplyAuthority:true};
+   const clarification=ensureVerifiedPriceReply({...base,customerText:q,pricingDecision:null,priceRequested:true,reply:"Would you prefer coming on a weekday or weekend?"}).reply;
+   const prompt={...turn("assistant",clarification,20),pricingDeliveredBotMessage:true};
+   const history=[turn("user",q,30),prompt,turn("user","9D",0)];
+   const input={...base,customerText:"9D",conversationHistory:history};
+   assert.equal(resolveClarifiedCurrentOfferService(input)?.name,"9D 逆龄抗衰");
+   const candidate=resolveAiPricingDecision({...input,priceQuery:false,packageQuery:false,treatment:null});
+   assert.equal(candidate?.source,"customer_current_offer_clarification");
+   const approval=resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate});
+   assert.equal(approval.reason,"approved");
+   assert.equal(hasCustomerRequestedPriceReply({...input,pricingDecision:approval.decision}),true);
+   assert.equal(shouldBlockRejectedModelPricing({mode:"enabled",modelIntent:{structured:true,outcome:"normal",packageQuery:true,treatment:"3D 小颜术"},legacyApproval:approval,semanticApproval:{decision:null},hasSpecialDecision:true,customerText:"9D"}),false);
+   const reply=ensureVerifiedPriceReply({...input,treatment:candidate.treatment,pricingDecision:approval.decision,priceRequested:true,preserveNaturalReply:true,reply:"Let me explain the treatment."}).reply;
+   assert.match(reply,/RM488/);
+   const plan=finalizePricingMediaAuthority({...input,authorityRequired:true,approvedDecision:approval.decision,reply});
+   assert.equal(plan.reason,null);
+   const media=await resolvePricePromotionForReply({...input,now:new Date(now),treatment:candidate.treatment,
+     aiPricingEnabled:true,pricingDecision:plan.decision,verifiedServiceFromText:candidate.treatment,textSendSucceeded:true,
+     contactId:1,wasPromoRecentlySent:async()=>false,hasUnconfirmedMediaDelivery:async()=>false});
+   assert.equal(media?.packages?.[0]?.imageUrl,sharedCampaign[0].imageUrl);
+   for(const changed of [{...prompt,pricingDeliveredBotMessage:false},{...prompt,pricingStaffAuthored:true},{...prompt,content:"Which treatment would you like to book?"},{...prompt,content:"Which treatment promotion would you like? RM488"}]){
+     assert.equal(resolveClarifiedCurrentOfferService({...input,conversationHistory:[history[0],changed,history[2]]}),null,changed.content);
+   }
+   for(const customerText of ["9D 适合孕妇吗？","9D和3D","9D多久","不要9D"]){
+     assert.equal(resolveClarifiedCurrentOfferService({...input,customerText,conversationHistory:[...history.slice(0,-1),turn("user",customerText,0)]}),null,customerText);
+   }
+   assert.equal(resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate,allowOfferEnquiries:false}).decision,null);
+   assert.equal(resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate,marketingStopQuestion:true}).decision,null);
+   assert.equal(resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate,conversationHistory:[history[2]]}).decision,null);
+ }
+});
+
+
+test("natural treatment clarification retains the prior promotion intent without a repeated promotion keyword",()=>{
+ const {resolveClarifiedCurrentOfferService,resolveReturningCurrentOfferDecision}=require("../src/utils/currentOfferEnquiry");
+ const {resolveApprovedPricingAssessment}=require("../src/utils/approvedPricingDecision");
+ for(const [q,draft,language] of [["Any current promotions?","Which treatment are you interested in?","en"],["这个月有什么优惠","你想了解哪项护理呢？","zh"],["Ada promo bulan ini?","Rawatan yang mana anda ingin tahu?","ms"]]){
+   const base={services,serviceAliases,promotions:sharedCampaign,allowOfferEnquiries:true,now,language,aiFirstReplyAuthority:true};
+   const result=ensureVerifiedPriceReply({...base,customerText:q,reply:draft,pricingDecision:null,priceRequested:true});
+   assert.equal(result.reply,draft);assert.equal(result.restored,false);
+   const history=[turn("user",q,30),{...turn("assistant",draft,20),pricingDeliveredBotMessage:true},turn("user","9D",0)];
+   const input={...base,customerText:"9D",conversationHistory:history};
+   assert.equal(resolveClarifiedCurrentOfferService(input)?.name,"9D 逆龄抗衰");
+   const candidate=resolveReturningCurrentOfferDecision(input);
+   assert.equal(candidate?.source,"customer_current_offer_clarification");
+   assert.equal(resolveApprovedPricingAssessment({...input,aiDecision:candidate,mode:"enabled"}).reason,"approved");
+   for(const unsafe of ["Which treatment would you like to book?","Which treatment is free?","Which treatment would you like? RM488","Which treatment did you receive previously?"]){
+     assert.equal(resolveClarifiedCurrentOfferService({...input,conversationHistory:[history[0],{...history[1],content:unsafe},history[2]]}),null);
+   }
+ }
+});
+
+
+test("current commercial intent matrix: 30 natural enquiries across four evidence conditions",()=>{
+ const {isGenericCurrentCommercialQuestion,resolveReturningCurrentOfferDecision}=require("../src/utils/currentOfferEnquiry");
+ const {resolveApprovedPricingAssessment}=require("../src/utils/approvedPricingDecision");
+ const {hasCustomerRequestedPriceReply}=require("../src/utils/aiPricingIntentDecision");
+ const phrases=["多少钱？","几多钱","价钱","价格多少","收费如何","想了解价钱","之前那个现在多少钱？","现在什么价",
+ "How much?","Price please","Can I know the price?","What's the price?","How much is it?","How much for this?",
+ "Berapa harga?","Harga berapa?","Brp harga?","Brapa harga?",
+ "这个月有什么优惠","现在有什么好康","有优惠吗亲","还有什么优惠","有promotion吗",
+ "Any current promotions?","Got promo ah?","Any discount lah?","Can send me promo pic?",
+ "Ada promo bulan ini?","Ada promo x?","Bulan ini ada promo apa?"];
+ for(const q of phrases){
+   assert.equal(isGenericCurrentCommercialQuestion(q),true,q);
+   const history=[turn("user","9D",17*86400),{...turn("assistant","9D 护理",17*86400-1),pricingDeliveredBotMessage:true},turn("user",q,0)];
+   const input={customerText:q,conversationHistory:history,services,serviceAliases,promotions:sharedCampaign,allowOfferEnquiries:true,now};
+   const candidate=resolveReturningCurrentOfferDecision(input);
+   assert.equal(candidate?.treatment,"9D 逆龄抗衰",q);
+   const approved=resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate});
+   assert.equal(approved.reason,"approved",q);
+   assert.equal(hasCustomerRequestedPriceReply({customerText:q,allowOfferEnquiries:true,pricingDecision:approved.decision}),true,q);
+   // Four contexts per phrase: verified selection, missing delivery proof,
+   // intervening competing service and expired offer.
+   assert.equal(resolveReturningCurrentOfferDecision({...input,conversationHistory:[history[0],{...history[1],pricingDeliveredBotMessage:false},history[2]]}),null,q);
+   assert.equal(resolveReturningCurrentOfferDecision({...input,conversationHistory:[...history.slice(0,2),turn("user","3D",100),history[2]]}),null,q);
+   assert.equal(resolveReturningCurrentOfferDecision({...input,promotions:sharedCampaign.map(p=>({...p,validUntil:"2001-01-01"}))}),null,q);
+ }
+});
+
+test("broad or seasonal enquiries clarify without inheriting a stale treatment",()=>{
+ const {isBroadCommercialQuestion,isGenericCurrentCommercialQuestion,resolveReturningCurrentOfferDecision}=require("../src/utils/currentOfferEnquiry");
+ const {hasCustomerRequestedPriceReply}=require("../src/utils/aiPricingIntentDecision");
+ for(const q of ["Send me your price list","Can send me all your promotions?","Any Xmas deals?","现在有圣诞优惠吗","有没有比较便宜的配套？","Ada pakej lebih murah?","Senarai harga"]){
+   assert.equal(isBroadCommercialQuestion(q),true,q);
+   assert.equal(isGenericCurrentCommercialQuestion(q),false,q);
+   assert.equal(hasCustomerRequestedPriceReply({customerText:q,allowOfferEnquiries:true}),true,q);
+   const history=[turn("user","9D",17*86400),{...turn("assistant","9D 护理",17*86400-1),pricingDeliveredBotMessage:true},turn("user",q,0)];
+   assert.equal(resolveReturningCurrentOfferDecision({customerText:q,conversationHistory:history,services,serviceAliases,promotions:sharedCampaign,allowOfferEnquiries:true,now}),null,q);
+ }
+ for(const q of ["How long?","多少次？","berapa sesi?","以后有优惠发我","No promotions please","My budget is RM300","Any massage promotion?","How much after the first session?","Deposit price?","不要再发优惠","Any promo for December?"]){
+   assert.equal(isGenericCurrentCommercialQuestion(q),false,q);
+   assert.equal(isBroadCommercialQuestion(q),false,q);
+ }
+});
+
+
+test("seasonal and relative affordability requests do not become arbitrary current offers after selection",()=>{
+ const {resolveClarifiedCurrentOfferService}=require("../src/utils/currentOfferEnquiry");
+ for(const q of ["Any Xmas deals?","有没有比较便宜的配套？","Ada pakej lebih murah?"]){
+  const history=[turn("user",q,30),{...turn("assistant","Which treatment are you interested in?",20),pricingDeliveredBotMessage:true},turn("user","9D",0)];
+  assert.equal(resolveClarifiedCurrentOfferService({customerText:"9D",conversationHistory:history,services,serviceAliases,now}),null,q);
+ }
+});

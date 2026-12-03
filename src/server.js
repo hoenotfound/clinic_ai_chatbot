@@ -40,6 +40,7 @@ const { resolveClarifiedPriceService } = require("./utils/priceClarificationCont
 const { resolveNumberedPricingMenuSelection } = require("./utils/numberedPricingMenuSelection");
 const { resolveShadowPriceException, recentVerifiedPricingSession } = require("./utils/shadowPriceException");
 const { clarifyFreeAssessmentAndPaidTrial } = require("./utils/returningTrialPriceContext");
+const {isGenericCurrentCommercialQuestion,isGenericCurrentPromotionQuestion,resolveReturningCurrentOfferDecision}=require("./utils/currentOfferEnquiry");
 const { resolveTwoTreatmentPriceReply, resolveFacialCategoryPriceReply,
   resolveVerifiedStaffFacialPriceReply, canRecoverTwoPriceInformationReview } = require("./utils/priceConversationRecovery");
 const { resolveNeutroPostpartumBudgetQuote } = require("./utils/neutroPostpartumBudgetQuote");
@@ -2171,24 +2172,37 @@ async function processIncomingMessage(
       /^neutro\s+sense\b/iu.test(String(
         clinicConfig.businessName || clinicConfig.clinicName || ""
       )) && clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled === true;
-    // Separate 7-day/100-turn pricing evidence read. The AI prompt remains
-    // capped at 20 messages. Missing or truncated evidence fails closed.
+    // One bounded pricing evidence read. The 30-day promotion window is
+    // separate from ordinary 7-day recovery; the AI prompt stays at 20 turns.
+    const currentPromotionEnquiry=aiPricingEnabled && clinicConfig.aiPricingOfferEnquiriesEnabled===true &&
+      (!flagged||(reviewRequired&&reviewType==="information"&&!languageReviewRequired&&!clinicalAcknowledgement))&&
+      !keywordReason&&!urgentSafety&&!marketingStopQuestion&&!hasClinicalMediaRisk(text)&&
+      !isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&isGenericCurrentCommercialQuestion(text);
     let returningPricingHistory = null;
+    let returningCurrentOfferHistory = null;
     if (["shadow","enabled"].includes(aiPricingMode) &&
         clinicConfig.businessType === "tcm_clinic" &&
         /^neutro\s+sense\b/iu.test(String(
           clinicConfig.businessName || clinicConfig.clinicName || ""
-        )) && hasExplicitPriceRequest(text) &&
+        )) && (hasExplicitPriceRequest(text)||currentPromotionEnquiry) &&
         typeof conversationStore.getPricingHistoryForContact === "function") {
       try {
-        returningPricingHistory = await conversationStore.getPricingHistoryForContact(
-          contact.id, { throughMessageId: savedInbound.id }
+        const histories = await conversationStore.getPricingHistoryForContact(
+          contact.id, { throughMessageId: savedInbound.id, ...(currentPromotionEnquiry
+            ? {currentPromotionEnquiry:true,includeOrdinaryHistory:true} : {}) }
         );
-        if (secondaryAiConversation && Array.isArray(returningPricingHistory)) {
-          const scoped = scopeRecoveryCommercialHistory(returningPricingHistory);
-          returningPricingHistory = recoveryTopicReset && scoped === returningPricingHistory ? null : scoped;
-        }
-        else if (recoveryTopicReset) returningPricingHistory = null;
+        const scopePricingHistory = history => {
+          if (!Array.isArray(history)) return null;
+          if (secondaryAiConversation) {
+            const scoped = scopeRecoveryCommercialHistory(history);
+            return recoveryTopicReset && scoped === history ? null : scoped;
+          }
+          return recoveryTopicReset ? null : history;
+        };
+        returningPricingHistory = scopePricingHistory(currentPromotionEnquiry
+          ? (hasExplicitPriceRequest(text) ? histories?.ordinaryHistory : null) : histories);
+        returningCurrentOfferHistory = currentPromotionEnquiry
+          ? scopePricingHistory(histories?.currentPromotionHistory) : null;
       } catch (err) {
         console.warn("[Pricing] Returning-price evidence lookup unavailable:", err?.message);
       }
@@ -2592,8 +2606,36 @@ async function processIncomingMessage(
         replyOverrideAudit.note("verifiedDeliveredResultPriceRecovery");
       }else deliveredResultPriceCandidate=null;
     }
+    let returningCurrentOfferCandidate=currentPromotionEnquiry&&Array.isArray(returningCurrentOfferHistory)&&
+      !fixedAdFirstReply&&!verifiedFirstReadableAd&&!twoTreatmentQuote&&!numberedPricingSelection&&!scopedPackagePrice&&
+      !acceptedStaffOffer &&
+      // Do not turn a possibly real repeat-visit price request into a new
+      // first-trial promotion. Only explicit current promo intent overrides it.
+      (modelPricingStage!=="subsequent_session"||isGenericCurrentPromotionQuestion(text))
+      ? resolveReturningCurrentOfferDecision({customerText:text,conversationHistory:returningCurrentOfferHistory,
+        services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
+        allowOfferEnquiries:true}) : null;
+    // A verified, isolated current commercial enquiry can correct model-only
+    // review/booking/stage flags, never an actual clinical or ownership veto.
+    if(returningCurrentOfferCandidate&&(flagged||bookingReady||modelPricingStage==="subsequent_session")){
+      const evidence=await readRoutineReviewEvidence();
+      const proof=resolveApprovedPricingAssessment({mode:"enabled",aiDecision:returningCurrentOfferCandidate,
+        customerText:text,conversationHistory:returningCurrentOfferHistory,services:clinicConfig.services,
+        serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,resultMedia:clinicConfig.resultMedia,
+        allowOfferEnquiries:true});
+      if(evidence?.pendingClinicalReview===false&&proof.decision&&!acceptedStaffOffer&&
+        (!flagged||(reviewRequired&&reviewType==="information"&&!languageReviewRequired&&!clinicalAcknowledgement))&&
+        !hasConflictingStaffPrice({treatment:proof.decision.treatment,conversationHistory:returningCurrentOfferHistory,
+          services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions})){
+        flagged=false;reviewRequired=false;reviewType=null;bookingReady=false;
+        serviceQuery=false;serviceQuerySource=null;priceQuery=true;packageQuery=false;
+        details={...details,treatment:proof.decision.treatment,appointmentPreference:null,appointmentProposal:null,appointmentScheduling:false};
+        modelPricingStage=null;
+        replyOverrideAudit.note("verifiedReturningCommercialIntentRecovery");
+      }else returningCurrentOfferCandidate=null;
+    }
     const pricingDecision = ["shadow", "enabled"].includes(aiPricingMode) && !flagged
-      ? (numberedPricingSelection ? numberedPricingDecision : scopedPackagePrice || deliveredResultPriceCandidate || resolveAiPricingDecision({
+      ? (numberedPricingSelection ? numberedPricingDecision : scopedPackagePrice || deliveredResultPriceCandidate || returningCurrentOfferCandidate || resolveAiPricingDecision({
           priceQuery, packageQuery, treatment: details?.treatment || null,
           customerText: text, conversationHistory: commercialHistory,
           services: clinicConfig.services, serviceAliases: clinicConfig.serviceAliases,
@@ -2626,12 +2668,14 @@ async function processIncomingMessage(
       : pricingDecision;
     const protectedEngagedPrice = legacyPricingCandidate?.source==="customer_engaged_single_offer";
     const protectedDeliveredResultPrice = legacyPricingCandidate?.source==="customer_delivered_result_price";
+    const protectedReturningOffer=legacyPricingCandidate?.source==="customer_returning_current_offer";
+    const protectedOfferClarification=legacyPricingCandidate?.source==="customer_current_offer_clarification";
     const legacyPricingApproval = resolveApprovedPricingAssessment({
       mode: aiPricingMode, aiDecision: legacyPricingCandidate,
       shadowException: shadowPriceException,
       scopedPackageDecision: scopedPackagePrice,
       numberedMenuDecision: numberedPricingDecision,
-      customerText: text, conversationHistory: protectedEngagedPrice ? engagedPriceHistory : protectedDeliveredResultPrice ? deliveredResultPriceHistory : commercialHistory,
+      customerText: text, conversationHistory: protectedEngagedPrice ? engagedPriceHistory : protectedDeliveredResultPrice ? deliveredResultPriceHistory : protectedReturningOffer ? returningCurrentOfferHistory : commercialHistory,
       services: clinicConfig.services, serviceAliases: clinicConfig.serviceAliases,
       resultMedia: clinicConfig.resultMedia,
       flagged, bookingReady, keywordReason, marketingStopQuestion,
@@ -2654,7 +2698,7 @@ async function processIncomingMessage(
         !fixedAdFirstReply && !twoTreatmentQuote &&
         !numberedPricingSelection && !scopedPackagePrice && modelPricingIntent &&
         (modelPricingIntent.priceQuery || modelPricingIntent.packageQuery || legacyPricingApproval.decision ||
-          hasCustomerRequestedPriceReply({customerText:text}))) {
+          hasCustomerRequestedPriceReply({customerText:text,allowOfferEnquiries:clinicConfig.aiPricingOfferEnquiriesEnabled===true}))) {
       try {
         const staleIntent = staleCommercialIntent({customerText:text,conversationHistory:commercialHistory,
           services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
@@ -2675,7 +2719,7 @@ async function processIncomingMessage(
           conversationHistory: commercialHistory,services:clinicConfig.services,
           serviceAliases:clinicConfig.serviceAliases,resultMedia:clinicConfig.resultMedia,
           promotions:clinicConfig.promotions,flagged,bookingReady,keywordReason,
-          marketingStopQuestion,
+          marketingStopQuestion,allowOfferEnquiries:clinicConfig.aiPricingOfferEnquiriesEnabled===true,
         });
         const old=legacyPricingApproval.decision, next=semanticApproval.decision;
         const signature=d=>d ? JSON.stringify([d.type,d.treatment,
@@ -2685,7 +2729,7 @@ async function processIncomingMessage(
         const apply = shouldApplyModelLedPricing({
           mode:aiPricingMode,legacyCandidate:legacyPricingCandidate,
           legacyApproval:legacyPricingApproval,semanticApproval,
-          hasSpecialDecision:protectedLegacyPrice || protectedEngagedPrice || protectedDeliveredResultPrice,
+          hasSpecialDecision:protectedLegacyPrice || protectedEngagedPrice || protectedDeliveredResultPrice || protectedReturningOffer || protectedOfferClarification,
         });
         console.info("[Semantic pricing] "+JSON.stringify({
           contact:contact.id,inbound:savedInbound.id,mode:aiPricingMode,
@@ -2702,7 +2746,7 @@ async function processIncomingMessage(
         rejectedModelPricing = !staleModelPricing && shouldBlockRejectedModelPricing({
           mode:aiPricingMode,modelIntent:modelPricingIntent,semanticCandidate,
           semanticApproval,legacyApproval:legacyPricingApproval,
-          hasSpecialDecision:protectedLegacyPrice || protectedEngagedPrice || protectedDeliveredResultPrice,customerText:text,
+          hasSpecialDecision:protectedLegacyPrice || protectedEngagedPrice || protectedDeliveredResultPrice || protectedReturningOffer || protectedOfferClarification,customerText:text,
           promotions:clinicConfig.promotions,
         });
       } catch (error) {
@@ -2742,7 +2786,7 @@ async function processIncomingMessage(
       !isActiveSafetyConcern(text) && !fixedAdFirstReply && !twoTreatmentQuote &&
       !isExplicitStaffRequest(text) && modelPricingStage !== "subsequent_session" &&
       Boolean(conflictTreatment) && hasConflictingStaffPrice({
-        treatment:conflictTreatment,conversationHistory: protectedEngagedPrice ? engagedPriceHistory : protectedDeliveredResultPrice ? deliveredResultPriceHistory : commercialHistory,
+        treatment:conflictTreatment,conversationHistory: protectedEngagedPrice ? engagedPriceHistory : protectedDeliveredResultPrice ? deliveredResultPriceHistory : protectedReturningOffer ? returningCurrentOfferHistory : commercialHistory,
         services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
         promotions:clinicConfig.promotions,
       });
@@ -2752,7 +2796,7 @@ async function processIncomingMessage(
     // Only a fully approved recovery may correct the turn's treatment.
     // Downstream duration, booking guard and result-media selection consume
     // the same verified identity; no new booking or service intent is created.
-    if (aiPricingEnabled && (approvedPricingDecision?.directDeliveredPriceReference === true || approvedPricingDecision?.source === "customer_engaged_single_offer")) {
+    if (aiPricingEnabled && (approvedPricingDecision?.directDeliveredPriceReference === true || approvedPricingDecision?.source === "customer_engaged_single_offer" || approvedPricingDecision?.source === "customer_returning_current_offer" || approvedPricingDecision?.source === "customer_current_offer_clarification")) {
       details = {...details,treatment:approvedPricingDecision.treatment};
       priceQuery = true;
       packageQuery = false;
@@ -2960,7 +3004,9 @@ async function processIncomingMessage(
         priceRequested: pricingAuthorityRequired &&
           hasCustomerRequestedPriceReply({
             customerText: text, pricingDecision: approvedPricingDecision,
+            allowOfferEnquiries:clinicConfig.aiPricingOfferEnquiriesEnabled===true,
           }),
+        allowOfferEnquiries:clinicConfig.aiPricingOfferEnquiriesEnabled===true,
         services: clinicConfig.services,
         serviceAliases: clinicConfig.serviceAliases, promotions: clinicConfig.promotions,
         resultMedia: clinicConfig.resultMedia, conversationHistory: commercialHistory,
@@ -4002,7 +4048,11 @@ async function processIncomingMessage(
       }
     }
     // Restore the verified result-image price if a later formatter replaced it.
-    if(approvedPricingDecision?.source==="customer_delivered_result_price" &&
+    // Returning current offers and delivered clarification selections share
+    // the same final protection; only an already approved, current quote
+    // may supersede an unrelated conversational formatter.
+    if(["customer_delivered_result_price","customer_returning_current_offer",
+        "customer_current_offer_clarification"].includes(approvedPricingDecision?.source) &&
        !flagged&&!reviewRequired&&!bookingReady&&!urgentSafety&&!keywordReason&&!marketingStopQuestion&&
        !isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)&&
        !staffPriceConflict&&!rejectedModelPricing&&!unresolvedAssessmentPrice&&!rm68CampaignContinuationTextOnly&&
@@ -4024,7 +4074,8 @@ async function processIncomingMessage(
           mediaLanguage==="en"?"Our centre needs to confirm the current promotional price first 😊":"目前的优惠价格需要由门店重新确认哦 😊";
         reviewContinuationTextOnly=true;priceQuery=false;packageQuery=false;
       }
-      replyOverrideAudit.change("verifiedDeliveredResultPriceContinuity",before,reply);
+      replyOverrideAudit.change(approvedPricingDecision.source==="customer_delivered_result_price"
+        ? "verifiedDeliveredResultPriceContinuity" : "verifiedCurrentOfferPriceContinuity",before,reply);
     }
     // Final append-only recovery: a later verified price formatter may have
     // discarded an earlier address or hours answer. Do not alter commercial
@@ -4277,7 +4328,7 @@ async function processIncomingMessage(
       // Store a stage summary only for pricing-related inbound turns.
       // This optional write occurs after the text-send outcome is known and
       // cannot affect accepted text, media sending or retry semantics.
-      if (hasCustomerRequestedPriceReply({customerText:text}) || staleModelPricing || priceQuery || packageQuery || pricingDecision || approvedPricingDecision ||
+      if (hasCustomerRequestedPriceReply({customerText:text,allowOfferEnquiries:clinicConfig.aiPricingOfferEnquiriesEnabled===true}) || staleModelPricing || priceQuery || packageQuery || pricingDecision || approvedPricingDecision ||
           twoTreatmentQuote || comboOfferDecision?.mode === "direct" ||
           shadowPriceException || scopedPackagePrice || numberedPricingSelection) {
         const quotedApprovedPrices = finalPricingPlan.quoteStatus==="quoted";

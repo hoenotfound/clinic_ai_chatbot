@@ -669,6 +669,7 @@ function ensureVerifiedPriceReply({
   allowContinuedPriceContext = false, preserveNaturalReply = false,
   verifiedTwoTreatmentQuote = null, aiFirstReplyAuthority = false, now = Date.now(),
   complimentaryAssessmentExperienceEnabled = clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled === true,
+  allowOfferEnquiries = false,
 } = {}) {
   const original = String(reply || "").trim();
   // The clinic explicitly offers the introductory assessment + experience
@@ -730,14 +731,23 @@ function ensureVerifiedPriceReply({
     // Do not retain unsupported complimentary claims in the fallback prose.
     // A standalone price question needs a price or a focused clarification,
     // not an unrelated booking invitation salvaged from the AI draft.
-    const standalonePrice = priceRequested && isStandalonePriceQuestion(customerText) &&
-      hasExplicitPriceRequest(customerText);
+    const promotionQuestion=allowOfferEnquiries===true&&priceRequested&&
+      require("./currentOfferEnquiry").isGenericCurrentPromotionQuestion(customerText);
+    const commercialClarification=allowOfferEnquiries===true&&priceRequested&&
+      (require("./currentOfferEnquiry").isGenericCurrentCommercialQuestion(customerText)||
+       require("./currentOfferEnquiry").isBroadCommercialQuestion(customerText)||
+       require("./currentOfferEnquiry").isMultipleTreatmentCommercialQuestion({customerText,services,serviceAliases}));
+    const standalonePrice = commercialClarification || (priceRequested && isStandalonePriceQuestion(customerText) &&
+      hasExplicitPriceRequest(customerText));
     // Preserve a bounded, already relevant clarification in AI-first mode.
     // Do not classify a booking invitation or a mixed sales pitch as optional.
-    const focusedClarification = standalonePrice && /^(?:请问|請問|想问|想問|想了解|你想|您想|which|what|harga|rawatan|pakej)[^\n。！？!?]{0,100}[?？](?:\s*(?:我(?:可以)?帮你确认|我(?:可以)?幫你確認|I can help (?:you )?check|Saya boleh bantu semak))?[\s😊☺️。.!！]*$/iu.test(original) &&
+    const focusedClarification = standalonePrice && !commercialClarification && /^(?:请问|請問|想问|想問|想了解|你想|您想|which|what|harga|rawatan|pakej)[^\n。！？!?]{0,100}[?？](?:\s*(?:我(?:可以)?帮你确认|我(?:可以)?幫你確認|I can help (?:you )?check|Saya boleh bantu semak))?[\s😊☺️。.!！]*$/iu.test(original) &&
       /(?:哪(?:一)?(?:项|項|种|種|个|個)?|什么|什麼|which|what|mana|apa)/iu.test(original) &&
       /(?:护理|護理|疗程|療程|配套|套餐|treatment|package|rawatan|pakej)/iu.test(original) &&
       !/(?:预约|預約|周末|週末|平时|平時|过来|過來|几时|幾時|booking|appointment|weekdays?|weekends?|book|temujanji|hujung minggu|tempah)/iu.test(original);
+    if(commercialClarification&&aiFirstReplyAuthority&&!needsFactualCorrection&&!unverifiedFree&&!mediaPromise&&!unsolicitedAmount&&
+      require("./currentOfferEnquiry").isCurrentPromotionClarification(original)&&isSafeUnquotedReply(original))
+      return {reply:original,restored:false};
     const safeText = safeNonPriceExplanation(customerText, standalonePrice ? "" : original, language,null,[],aiFirstReplyAuthority);
     // Only independently generated recovery/session guidance may survive a
     // later rejected-price fallback. Never reinsert arbitrary model prose.
@@ -754,7 +764,10 @@ function ensureVerifiedPriceReply({
         acknowledgementAfterCommercialCleanup(customerText,language);
       return { reply: safeText || acknowledgement || fallback, restored: true, verifiedNonPriceGuidance };
     }
-    const question = locale.startsWith("ms")
+    const question = (promotionQuestion || (commercialClarification && require("./currentOfferEnquiry").isBroadCommercialQuestion(customerText))) ? (locale.startsWith("ms")
+      ? "Promosi rawatan yang mana satu anda ingin tahu ya? 😊"
+      : locale.startsWith("en") ? "Which treatment would you like to know the current promotion for? 😊"
+      : "你想了解哪项护理目前的优惠呢？😊") : locale.startsWith("ms")
       ? "Harga untuk rawatan yang mana satu ya? Saya boleh bantu semak 😊"
       : locale.startsWith("en")
         ? "Which treatment would you like the price for? I can help check 😊"

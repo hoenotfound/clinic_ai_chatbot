@@ -1005,7 +1005,7 @@ test("Actual server information-review recovery keeps clinical and handoff prote
    {...turn("user",customerText,0)}
  ];
  async function run({category="information",evidence={pendingClinicalReview:false},urgentSafety=false,keywordReason=null,reviewRequired=true,languageReviewRequired=false,clinicalAcknowledgement=null}={}){
-  const ctx={commercialHistory:history,returningPricingHistory:null,aiPricingEnabled:true,
+  const ctx={commercialHistory:history,returningPricingHistory:null,currentPromotionEnquiry:false,aiPricingEnabled:true,
    clinicConfig:{businessType:"tcm_clinic",businessName:"Neutro Sense",services,serviceAliases,promotions,resultMedia:[]},
    text:customerText,flagged:true,reviewRequired,reviewType:category,bookingReady:false,keywordReason,urgentSafety,
    marketingStopQuestion:false,modelPricingIntent:{structured:true,outcome:"review_required",reviewType:category,promotionOption:null},
