@@ -22,6 +22,14 @@ function verifiedCopyWithNaturalFraming(draft,reference,language){
  }
  return true;
 }
+// Only discard fully neutral paragraphs from an ordinary ad opener. Offer
+// dates, qualifications, treatment benefits, instructions and clinical
+// caveats remain byte-for-byte in their original order.
+function factualAdCopy(reference,language){
+ const paragraphs=String(reference||"").trim().split(/\n\s*\n/u);
+ const retained=paragraphs.filter(p=>!neutralSpeechActAllowed(p.trim(),language,"greeting"));
+ return retained.length?retained.join("\n\n"):String(reference||"").trim();
+}
 function validTextOnlyCopy(parsed){
  const d=parsed?.details||{};
  return parsed?.structured===true&&parsed.outcome==="normal"&&!parsed.flagged&&
@@ -44,13 +52,14 @@ async function personalizeVerifiedCopy({config,kind,reference,history,customerTe
  try{
    const parsed=parseReply(await getReply([{role:"user",content:value}],{
      contactId,channel,replyLanguage:language,isFirstMessage:false,generateFirstIntro:false,
-     verifiedCopyContext:{kind,reference:fallback},
+     verifiedCopyContext:{kind,reference:kind==="ad_opening"?factualAdCopy(fallback,language):fallback},
    }));
    if(!validTextOnlyCopy(parsed))return safe;
    const draft=String(parsed.text||"").trim();
    if(verifiedCopyWithNaturalFraming(draft,fallback,language)||
+      (kind==="ad_opening"&&verifiedCopyWithNaturalFraming(draft,factualAdCopy(fallback,language),language))||
       (typeof validate==="function"&&validate(draft)))return {reply:draft,source:"model"};
  }catch(error){/* existing approved text remains available during outages */}
  return safe;
 }
-module.exports={personalizeVerifiedCopy,verifiedCopyWithNaturalFraming,validTextOnlyCopy};
+module.exports={personalizeVerifiedCopy,verifiedCopyWithNaturalFraming,factualAdCopy,validTextOnlyCopy};
