@@ -710,6 +710,7 @@ function normalizeReplyOptions(optionsOrFirstMessage = false) {
     ...(["ad_opening","numbered_price"].includes(optionsOrFirstMessage?.verifiedCopyContext?.kind) && typeof optionsOrFirstMessage?.verifiedCopyContext?.reference==="string" && optionsOrFirstMessage.verifiedCopyContext.reference.length<=1800 ? {verifiedCopyContext:{kind:optionsOrFirstMessage.verifiedCopyContext.kind,reference:optionsOrFirstMessage.verifiedCopyContext.reference}} : {}),
     rm68CampaignDay: ["both","dec6","expired"].includes(optionsOrFirstMessage?.rm68CampaignDay) ? optionsOrFirstMessage.rm68CampaignDay : null,
     ...( ["en","ms","zh"].includes(optionsOrFirstMessage?.languageRequestCandidate) ? {languageRequestCandidate:optionsOrFirstMessage.languageRequestCandidate} : {}),
+    ...(["price","price_confirmation","subsequent_price","frequency","administrative"].includes(optionsOrFirstMessage?.routineReviewCorrection) ? {routineReviewCorrection:optionsOrFirstMessage.routineReviewCorrection} : {}),
     ...( ["clinical","information"].includes(optionsOrFirstMessage?.reviewReplyCorrection) ? {reviewReplyCorrection:optionsOrFirstMessage.reviewReplyCorrection} : {}),
     ...( ["clinical","information"].includes(optionsOrFirstMessage?.reviewReplyCorrection) && typeof optionsOrFirstMessage?.reviewDraftCandidate==="string" ? {reviewDraftCandidate:optionsOrFirstMessage.reviewDraftCandidate.slice(0,500)} : {}),
     strictReplyLanguage: optionsOrFirstMessage?.strictReplyLanguage === true,
