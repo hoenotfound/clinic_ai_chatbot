@@ -109,3 +109,28 @@ test("reviewed November 26 variant preserves changed clinic facts and rejects un
   assert.equal(resolveProductionCompactPolicy({...original,promptOptimization:{neutroCompactV2:true},
     sop:"edited",messagingStyle:"edited",closingPlaybook:"edited"},plan),null);
 });
+
+
+test("compact clinic scheduling rules retain factual and staff approval boundaries",()=>{
+ const scenario={surface:"conversation",channel:"whatsapp",lang:"zh",history:[{role:"user",content:"星期六下午3点"}]};
+ for(const channel of ["whatsapp","facebook","instagram"]){
+  const candidate=requestFor(original,{...scenario,channel},plan).config.systemInstruction;
+  const legacy=requestFor(original,{...scenario,channel}).config.systemInstruction;
+  assert.match(candidate,/APPOINTMENT AVAILABILITY POLICY: Opening hours do not establish practitioner or slot availability/);
+  assert.match(candidate,/Do NOT claim an appointment is booked before staff or system confirmation/);
+  assert.match(candidate,/Never claim unverified availability or practitioner acceptance/);
+  assert.match(candidate,/Closed day, passed time or outside operating hours/);
+  assert.match(candidate,/original customer's local date/);
+  assert.match(candidate,/Ask only for the missing date or time/);
+  assert.match(candidate,/appointmentPreference null/);
+  assert.match(candidate,/Copy the full staff message verbatim without its prefix to appointmentStaffEvidence/);
+  assert.match(candidate,/No inferred routes, roads, traffic, travel times, parking, landmarks or convenience/);
+  assert.match(candidate,/null for asking preferences/i);
+  assert.match(candidate,/duration, frequency \(每星期一次, 每周一次, once a week, seminggu sekali\)/);
+  assert.match(candidate,/"priceQuery": false/);
+  assert.match(candidate,/"appointmentScheduling": false/);
+  assert.match(legacy,/When discussing appointments, apply the CURRENT configured business hours/);
+  assert.doesNotMatch(legacy,/- Neutro only: "appointmentIntent" is accepted/);
+  assert.ok(candidate.length<legacy.length);
+ }
+});
