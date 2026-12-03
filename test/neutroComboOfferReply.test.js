@@ -499,3 +499,12 @@ test("broad or seasonal enquiries clarify without inheriting a stale treatment",
    assert.equal(isBroadCommercialQuestion(q),false,q);
  }
 });
+
+
+test("seasonal and relative affordability requests do not become arbitrary current offers after selection",()=>{
+ const {resolveClarifiedCurrentOfferService}=require("../src/utils/currentOfferEnquiry");
+ for(const q of ["Any Xmas deals?","有没有比较便宜的配套？","Ada pakej lebih murah?"]){
+  const history=[turn("user",q,30),{...turn("assistant","Which treatment are you interested in?",20),pricingDeliveredBotMessage:true},turn("user","9D",0)];
+  assert.equal(resolveClarifiedCurrentOfferService({customerText:"9D",conversationHistory:history,services,serviceAliases,now}),null,q);
+ }
+});
