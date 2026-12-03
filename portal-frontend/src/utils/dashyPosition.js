@@ -98,12 +98,30 @@ export function dashyMenuPosition(point, size, area, obstacles, desiredWidth = 2
   return best;
 }
 
+// Keep the whole idle artwork inside the workspace and clear of controls.
+// If neither vertical direction is safe, the scale-only breathing loop remains.
+export function dashyHoverOffset(point, bounds, size, obstacles = [], compact = false) {
+  if (!point) return 0;
+  const desired = compact ? 8 : 12;
+  const gap = 2;
+  let up = Math.min(desired, point.y - bounds.top);
+  let down = Math.min(desired, bounds.bottom - point.y);
+  for (const r of obstacles) {
+    if (point.x + size + gap <= r.left || point.x >= r.right + gap) continue;
+    if (r.bottom <= point.y) up = Math.min(up, point.y - r.bottom - gap);
+    else if (r.top >= point.y + size) down = Math.min(down, r.top - point.y - size - gap);
+    else return 0;
+  }
+  up = Math.max(0, up); down = Math.max(0, down);
+  return up >= down ? (up ? -up : 0) : down;
+}
+
 // Choose a bounded flight rectangle. Every point along the flight (including
 // between keyframes) remains inside this rectangle and outside protected UI.
 export function dashyFlight(point, bounds, size, obstacles, compact = false) {
   if (!point) return { x: 0, y: 0 };
-  const dxs = compact ? [-35, 35, -22, 22, -12, 12, 0] : [-72, 72, -44, 44, -24, 24, 0];
-  const dys = compact ? [-20, 20, -12, 12, 0] : [-38, 38, -20, 20, 0];
+  const dxs = compact ? [-60, 60, -35, 35, -22, 22, -12, 12, 0] : [-150, 150, -110, 110, -72, 72, -44, 44, -24, 24, -12, 12, 0];
+  const dys = compact ? [-32, 32, -20, 20, -12, 12, 0] : [-65, 65, -38, 38, -20, 20, -12, 12, 0];
   let best = { x: 0, y: 0 }, distance = 0;
   for (const dx of dxs) for (const dy of dys) {
     const end = { x: point.x + dx, y: point.y + dy };
