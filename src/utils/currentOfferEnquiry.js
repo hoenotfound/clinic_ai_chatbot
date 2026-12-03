@@ -150,6 +150,7 @@ function isCurrentPromotionClarification(value){
     // The immediately preceding generic promotion question supplies the
     // commercial context. A focused treatment-selection question need not
     // repeat "promotion"; booking, fees and clinical wording remain excluded.
+    (OFFER.test(text)||/(?:想(?:了解|知道|选|選|问|問)|感兴趣|感興趣|\b(?:interested in|would you like|want to (?:know|learn|choose)|(?:ingin|nak|mahu)\s+(?:tahu|pilih|ketahui)|berminat)\b)/iu.test(text))&&
     !require("./initialOfferReplyGuard").hasTreatmentPriceContent(text);
 }
 function resolveClarifiedCurrentOfferService({customerText,conversationHistory=[],services=[],serviceAliases=[],now=Date.now()}={}){
