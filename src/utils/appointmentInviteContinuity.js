@@ -1,4 +1,5 @@
 "use strict";
+const {rejectsPreference,isBareTimePreference,compactAppointmentClock,parseClockPreference,isVerifiedSchedulingPrompt}=require("./appointmentHoursGuard");
 
 // Only refine an actual Neutro booking invitation. This is conversational
 // continuity, not appointment readiness or confirmation authority.
@@ -19,11 +20,42 @@ const GENERAL_DAY_MS = /\b(?:hari biasa|hujung minggu)\b/iu;
 const CLOCK = /(?:\b(?:[01]?\d|2[0-3])(?:[:.][0-5]\d)?\s*(?:am|pm)\b|(?:早上|上午|下午|晚上|中午|凌晨|傍晚|pagi|petang|malam|tengah hari|morning|afternoon|evening)\b|(?:[01]?\d|2[0-3])\s*(?:点|點|时|時))/iu;
 const QUALIFIED_AVAILABILITY = /(?:方便|有空|得空|可以|想|预约|預約|安排|来|來|去|available|free|book|appointment|visit|come|prefer|suits?|works?|boleh|lapang|sesuai|nak|datang|jumpa)/iu;
 
-function customerTiming(customerTexts = []) {
-  const texts = (Array.isArray(customerTexts) ? customerTexts : [customerTexts])
-    .map(value => typeof value === "string" ? value.trim() : "")
-    .filter(Boolean).slice(-5).reverse();
-  for (const text of texts) {
+// Existing loaded history may establish that a bare number answers a
+// delivered scheduling question. Never infer that from a CRM field or ad.
+function timingTurns(customerTexts,conversation){
+  const raw=(Array.isArray(customerTexts)?customerTexts:[customerTexts])
+    .filter(value=>typeof value==="string"&&value.trim()).map(content=>({content:content.trim()}));
+  const rows=Array.isArray(conversation)?conversation:[];
+  const latest=rows.findLastIndex(row=>row?.role==="user");
+  const anchor=rows[latest],at=Date.parse(anchor?.created_at||"");
+  if(!raw.length||anchor?.content?.trim()!==raw.at(-1).content||!Number.isFinite(at))return raw;
+  const result=[];
+  for(let i=latest;i>=0&&result.length<5;i--){
+    const row=rows[i],when=Date.parse(row?.created_at||"");
+    if(!Number.isFinite(when)||when>at||at-when>24*3600000)break;
+    if(row?.role!=="user"||typeof row.content!=="string"||!row.content.trim())continue;
+    const prev=rows[i-1];
+    const trusted=prev?.role==="assistant"&&["sent","delivered","read"].includes(prev.delivery_status)&&
+      !prev.is_automated_follow_up&&isVerifiedSchedulingPrompt(prev.content);
+    result.push({content:row.content.trim(),trusted,unrelatedPrompt:prev?.role==="assistant"&&!trusted});
+  }
+  return result.reverse();
+}
+function customerTiming(customerTexts = [], {conversation=[]} = {}) {
+  const turns=timingTurns(customerTexts,conversation).slice(-5).reverse();
+  let laterTime=false;
+  for (const {content:text,trusted,unrelatedPrompt} of turns) {
+    // A withdrawal is a boundary: never recover a superseded day.
+    if(rejectsPreference(text)||/(?:不方便|不行|没空|沒空|没有空|沒有空|doesn['’]t work|won['’]t work|\b(?:tak boleh|tidak boleh|tidak sesuai|tak lapang)\b)/iu.test(text))return null;
+    const compact=compactAppointmentClock(text);
+    const dayMention=DAY_ZH.test(text)||DAY_EN.test(text)||DAY_MS.test(text);
+    if(!dayMention && (compactAppointmentClock(text,{allowInvalid:true})||isBareTimePreference(text))){
+      const normalized=compact||text, clock=parseClockPreference(normalized);
+      // An isolated HHMM is not a time without a verified preceding question.
+      if(unrelatedPrompt||(compact&&!trusted)||clock.invalid||clock.rejected||
+        (!clock.times.length&&!CLOCK.test(normalized)))return null;
+      laterTime=true;continue;
+    }
     // Past/hypothetical dates and generic questions are not a booking choice.
     const bareDateAnswer = /^(?:(?:下|这|這|本)?(?:个|個)?(?:星期|周|週|礼拜|禮拜)[一二三四五六日天]?|(?:next|this)?\s*(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|(?:isnin|selasa|rabu|khamis|jumaat|sabtu|ahad)|\d{1,2}\s*[\/.-]\s*\d{1,2}(?:\s*[\/.-]\s*\d{2,4})?)(?:\s*(?:[012]?\d(?:[:.][0-5]\d)?\s*(?:am|pm)|[012]?\d\s*(?:点|點)))?\s*[。！!～~]*$/iu.test(text);
     const shortSpecificDateAnswer = text.length <= 32 && !/[?？]/u.test(text) &&
@@ -31,13 +63,15 @@ function customerTiming(customerTexts = []) {
     const bareDayPreference = /^(?:周末|週末|平日|工作日|weekdays?|weekends?|hari biasa|hujung minggu)$/iu.test(text);
     if ((!QUALIFIED_AVAILABILITY.test(text) && !bareDateAnswer &&
          !shortSpecificDateAnswer && !bareDayPreference) ||
-        /(?:上星期|上周|上週|last\s+week|minggu\s+lepas|之前那天)/iu.test(text)) continue;
+        /(?:上星期|上周|上週|last\s+week|minggu\s+lepas|之前那天)/iu.test(text)) { laterTime=false; continue; }
     const day = DAY_ZH.test(text) || DAY_EN.test(text) || DAY_MS.test(text);
-    const time = CLOCK.test(text);
+    const clock=parseClockPreference(compact||text);
+    const time = !clock.invalid&&!clock.rejected&&(clock.times.length>0||CLOCK.test(text)||laterTime);
     const week = !day && (WEEK_ZH.test(text) || WEEK_EN.test(text) || WEEK_MS.test(text));
     const generalDay = !day && !week &&
       (GENERAL_DAY_ZH.test(text) || GENERAL_DAY_EN.test(text) || GENERAL_DAY_MS.test(text));
     if (day || week || generalDay) return { day, week, generalDay, time };
+    laterTime=false;
   }
   return null;
 }
@@ -71,11 +105,11 @@ function adaptedBookingLine({ language, timing }) {
 }
 
 function adaptNeutroAppointmentInvitation({
-  message, customerTexts = [], language = "zh", businessConfig = {}, preserveNaturalReply = false,
+  message, customerTexts = [], language = "zh", businessConfig = {}, preserveNaturalReply = false, conversation = [],
 } = {}) {
   const original = String(message || "");
   if (!isNeutroBusiness(businessConfig) || !ASSESSMENT_CONTEXT.test(original)) return original;
-  const timing = customerTiming(customerTexts);
+  const timing = customerTiming(customerTexts,{conversation});
   if (!timing) return original;
   const replacement = adaptedBookingLine({ language, timing });
   if (!replacement) return original;
@@ -96,7 +130,9 @@ function adaptNeutroAppointmentInvitation({
     if((timing.day&&!timing.time&&asksTime&&!asksDay)||
        ((timing.week||timing.generalDay)&&!timing.time&&asksDay&&!asksTime))return original;
   }
-  const bookingMatch = FINAL_BOOKING_LINE.exec(line);
+  const bookingMatch = FINAL_BOOKING_LINE.exec(line) ||
+    (timing.day&&timing.time ? /^(?:请问|請問)?\s*(?:您|你)?\s*(?:大概)?\s*(?:几点|幾點|什么时间|甚麼時間)(?:比较|比較)?(?:方便|合适|合適)[^。！？?]*[？?]/u.exec(line) ||
+      /^(?:what time|which time|pukul berapa|masa apa)\b[^.?!]*[?]/iu.exec(line) : null);
   if (!bookingMatch || !/(?:[?？]|确认|確認|check|semak)/iu.test(line)) {
     return original;
   }
