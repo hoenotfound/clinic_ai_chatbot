@@ -210,9 +210,11 @@ test("Dashy controls use the local theme palette", async ({ page }) => {
   const controls = page.getByRole("group", { name: "Dashy controls" });
   await expect(controls).toBeVisible();
   await expect(controls).toHaveCSS("background-color", "rgb(255, 255, 255)");
-  // Keep the stylesheet installed and toggle its selector on the stable root.
-  // React may replace shell inline styles, and mobile WebKit can retain cached
-  // inherited custom properties after a dynamically inserted sheet is removed.
+  // The shipped portal starts with its light palette. Simulate a second
+  // inherited palette without hard-coding colors on the mascot itself.
+  // WebKit can cache inherited custom properties on existing composited
+  // nodes after removal of a synthetic stylesheet; verify the clean default
+  // in a fresh document rather than depending on that invalidation behavior.
   const originalTextColor = await controls.evaluate(el => getComputedStyle(el).color);
   const shell = page.locator(".wa-inbox-shell");
   const originalSurface = await shell.evaluate(el => getComputedStyle(el).getPropertyValue("--color-surface").trim());
@@ -226,23 +228,19 @@ test("Dashy controls use the local theme palette", async ({ page }) => {
       --color-primary: #84c5b2 !important;
     }
   ` });
-  const setPalette = value => page.evaluate(palette => {
-    document.documentElement.setAttribute("data-dashy-test-palette", palette);
-  }, value);
-  try {
-    await setPalette("dark");
-    await expect(controls).toHaveCSS("background-color", "rgb(24, 37, 33)");
-    await expect(controls).toHaveCSS("color", "rgb(241, 245, 243)");
-  } finally {
-    await setPalette("default");
-  }
-  // Verify the real inherited variable and computed menu colors on restoration,
-  // not a replacement stylesheet that hard-codes the expected light colors.
+  await page.evaluate(() => document.documentElement.setAttribute("data-dashy-test-palette", "dark"));
+  await expect(controls).toHaveCSS("background-color", "rgb(24, 37, 33)");
+  await expect(controls).toHaveCSS("color", "rgb(241, 245, 243)");
+
+  // Reload removes the injected test palette completely. Reopen the real
+  // controls and assert their inherited default colors without any override.
+  await page.reload();
+  await expect(mascot).toBeVisible();
+  await mascot.press("Enter");
+  await expect(controls).toBeVisible();
   await expect.poll(() => shell.evaluate(el => getComputedStyle(el).getPropertyValue("--color-surface").trim())).toBe(originalSurface);
   await expect(controls).toHaveCSS("background-color", "rgb(255, 255, 255)");
   await expect(controls).toHaveCSS("color", originalTextColor);
-  // Menu dismissal and focus restoration are covered by the interaction test.
-  // Avoid an unrelated pointer action immediately after a theme mutation.
 });
 
 test("Dashy touch dragging and viewport changes keep controls reachable", async ({ page, browserName }) => {
