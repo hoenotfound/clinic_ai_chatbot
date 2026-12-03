@@ -707,6 +707,7 @@ function normalizeReplyOptions(optionsOrFirstMessage = false) {
     replyLanguage: ["en", "ms", "zh"].includes(optionsOrFirstMessage?.replyLanguage)
       ? optionsOrFirstMessage.replyLanguage : null,
     ...(["recovery_other","language_preference","greeting"].includes(optionsOrFirstMessage?.neutralReplyKind) ? {neutralReplyKind:optionsOrFirstMessage.neutralReplyKind} : {}),
+    ...(["ad_opening","campaign_opening","numbered_price","price_clarification"].includes(optionsOrFirstMessage?.verifiedCopyContext?.kind) && typeof optionsOrFirstMessage?.verifiedCopyContext?.reference==="string" && optionsOrFirstMessage.verifiedCopyContext.reference.length<=1800 ? {verifiedCopyContext:{kind:optionsOrFirstMessage.verifiedCopyContext.kind,reference:optionsOrFirstMessage.verifiedCopyContext.reference}} : {}),
     rm68CampaignDay: ["both","dec6","expired"].includes(optionsOrFirstMessage?.rm68CampaignDay) ? optionsOrFirstMessage.rm68CampaignDay : null,
     ...( ["en","ms","zh"].includes(optionsOrFirstMessage?.languageRequestCandidate) ? {languageRequestCandidate:optionsOrFirstMessage.languageRequestCandidate} : {}),
     ...( ["clinical","information"].includes(optionsOrFirstMessage?.reviewReplyCorrection) ? {reviewReplyCorrection:optionsOrFirstMessage.reviewReplyCorrection} : {}),
@@ -738,7 +739,7 @@ async function getReplyWithEnv(
   // Neutral greetings/recovery need no long fallback chain. Use the same
   // provider orchestration but cap the total wall-clock budget. A safe
   // pre-existing fallback is immediately available to the caller.
-  const policy = options.neutralReplyKind
+  const policy = (options.neutralReplyKind || options.verifiedCopyContext)
     ? {...normalPolicy,globalBudgetMs:Math.min(normalPolicy.globalBudgetMs,8000),
        fallbackProviderReserveMs:Math.min(normalPolicy.fallbackProviderReserveMs,1500)}
     : normalPolicy;
