@@ -150,7 +150,7 @@ function selectReviewDraft(category, language, context={}) {
 // Only one additional generation is requested by the caller; the correction
 // never changes outcome, review category, appointment, or media authority.
 async function resolveReviewAcknowledgement({category,language,context,fallback,
-  regenerate,requireContext=false,requiredSafetyText=null}={}){
+  regenerate,requireContext=false,requiredSafetyText=null,allowGenericFallback=true}={}){
   const proof={...context,requireContext};
   // Required specialty safety/factual text remains intact; only prepend
   // the model's validated acknowledgement of the customer's concern.
@@ -179,6 +179,12 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
         if(reply){const result=finish(reply,sameDraft?"verified_model":"corrected_model",correctedProof);if(result)return result;}
       }
     }catch(error){/* Fall back without clearing the durable review. */}
+  }
+  // A validated neutral model draft is preferable to repeating a canned review.
+  if(!allowGenericFallback){
+    const neutral=selectReviewDraft(category,language,{...proof,requireContext:false});
+    if(neutral&&!requiredSafetyText)return {reply:neutral,source:"neutral_model"};
+    return {reply:requiredSafetyText||fallback||null,source:requiredSafetyText||fallback?"specialty_fallback":"staff_review_only"};
   }
   return {reply:fallback||recordedReviewAcknowledgement(category,language),source:"fallback"};
 }
