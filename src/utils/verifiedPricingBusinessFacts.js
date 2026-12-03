@@ -233,12 +233,11 @@ function isHoursOnlyClause(value){
     .replace(/[\s\p{P}\p{S}\uFE0F\u200D]+/gu,"");
   return !rest;
 }
-function reconcileRequestedSchedule(source,schedule,{general="",closed=""}={}){
+function reconcileRequestedSchedule(source,schedule){
   const paragraphs=String(source).split(/\r?\n[ \t]*\r?\n/u);
-  const legacyText=[general,closed].filter(Boolean).join("；");
-  const label=schedule.reply.split("\n")[0];
-  const complete=p=>verifyBusinessHoursDraft(p,schedule,{allowNeutralCourtesy:true})||
-    Boolean(legacyText&&closed&&[legacyText,label+" "+legacyText].includes(p.trim()));
+  // Weekly hours are the source of truth. A legacy general/closed display
+  // string may have drifted and cannot independently verify a schedule.
+  const complete=p=>verifyBusinessHoursDraft(p,schedule,{allowNeutralCourtesy:true});
   // Preserve exactly one verified schedule if no other recognizable hours
   // claims contradict or duplicate it elsewhere.
   const good=paragraphs.map(complete);
@@ -321,7 +320,7 @@ function appendRequestedBusinessFacts({
     // a second schedule. Preserve the existing legacy formatter otherwise.
     const schedule=preserveVerifiedSchedule?confirmedBusinessHoursAnswer({customerText:"Opening hours?",hours,language}):null;
     if(schedule){
-      source=reconcileRequestedSchedule(source,schedule,{general,closed});
+      source=reconcileRequestedSchedule(source,schedule);
     }else if (confirmed && (!general || !source.includes(general))) {
       additional.push(ms ? "Waktu operasi: " + confirmed :
         en ? "Opening hours: " + confirmed : "营业时间：" + confirmed);
