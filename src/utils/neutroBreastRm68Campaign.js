@@ -100,10 +100,24 @@ function firstReply(now = Date.now(), language = "zh") {
       : "您好 😊 目前的胸部护理优惠及预约安排需要由门店确认哦。";
   return campaign.firstReply[campaignDay(now)][locale];
 }
+// Revalidate the exact event component, not the surrounding verified
+// address/hours reply. Never restore an opening removed by a later guard.
+function refreshCampaignOpening({reply,previousEventCopy,now=Date.now(),language="zh"}={}){
+  const value=String(reply||""),previous=String(previousEventCopy||"");
+  const eventCopy=firstReply(now,language),expired=campaignDay(now)==="expired";
+  if(!previous||!value.includes(previous)||previous===eventCopy)
+    return {reply:value,eventCopy,expired,changed:false};
+  return {reply:value.replace(previous,()=>eventCopy),eventCopy,expired,changed:true};
+}
 function isCampaignOpening(text) {
   const raw = String(text || "");
   const {valid,campaign}=rm68CampaignSettings();
   // Retain legacy recognition for already delivered campaign conversations.
+  // A model-authored greeting/help paragraph is not campaign evidence on
+  // its own. Recognize only a complete approved dated block with validated
+  // non-factual greeting or thanks, not an extra question.
+  if(valid && ["both","dec6"].some(day=>Object.entries(campaign.firstReply[day]).some(([language,copy])=>
+    require("./verifiedCopyPersonalization").verifiedCopyWithNaturalFraming(raw,copy,language))))return true;
   if(valid && ["both","dec6"].some(day=>
     Object.values(campaign.firstReply[day]).some(copy=>normalize(copy)===normalize(raw) || (raw.includes("\n\n") && normalize(raw.split("\n\n").slice(1).join("\n\n"))===normalize(copy)))))return true;
   return (raw.includes(INTRO_MARKER) && raw.includes("首次体验只需 RM68") &&
@@ -453,18 +467,19 @@ function selectCampaignReply({reply,fallback,history,customerText,language,now=D
   const locale=localeFor(history,text,language||campaignLanguage(history,text));
   const asked=campaignAmountRequested(text);
   if(!value||SCREENING.test(text))return fallback;
+  // An affirmative opening can turn a qualified availability answer into
+  // a misleading yes, even when the remaining facts are correct.
+  if(preserveNaturalReply && (isCampaignAvailabilityQuestion(text)||campaignDateScope(history,text,now)==="ordinary"||campaignDay(now)==="expired") &&
+    /(?:^|[\n。.!！])\s*(?:(?:hi(?: there)?|hello|hey|hai|helo|您好|你好)[,，!！\s]+)?[\s😊☺️💕]*(?:yes\b|of course\b|sure\b|certainly\b|absolutely\b|no problem\b|可以的?|没问题|沒問題|是的|boleh\b|ya\b|baik\b|[✅✔☑👍👌])/iu.test(value))return fallback;
   if(campaignDateScope(history,text,now)==="ordinary"||campaignDay(now)==="expired"){
     // Historical/ordinary-date answers may not inherit event pricing or
     // booking permission. Preserve only fact-equivalent, localized wording.
-    if(preserveNaturalReply &&
+    if(preserveNaturalReply && !/[?？]/u.test(value.replace(fallback,"")) &&
        !require("./replyLanguageGuard").clearReplyLanguageMismatch(value,locale) &&
-       require("./verifiedSpecialReply").verifiedEquivalentReply(value,fallback,{strictCourtesy:true}))return reply;
+       (require("./verifiedSpecialReply").verifiedEquivalentReply(value,fallback,{strictCourtesy:true}) ||
+        require("./verifiedCopyPersonalization").verifiedCopyWithNaturalFraming(value,fallback,locale)))return reply;
     return fallback;
   }
-  // An affirmative opening can turn a qualified availability answer into
-  // a misleading yes, even when the remaining facts are correct.
-  if(preserveNaturalReply && isCampaignAvailabilityQuestion(text) &&
-    /(?:^|[\n。.!！])\s*(?:(?:hi|hello|hai|helo|您好|你好)[,，!！\s]+)?[\s😊☺️💕]*(?:yes\b|of course\b|sure\b|可以的?|没问题|沒問題|是的|boleh\b|ya\b|baik\b|[✅✔☑👍👌])/iu.test(value))return fallback;
   if(!asked&&scanMyrAmounts(value).length)return fallback;
   const {clearReplyLanguageMismatch}=require("./replyLanguageGuard");
   if(clearReplyLanguageMismatch(value,locale)||!campaignClaimsSafe(value,now))return fallback;
@@ -513,9 +528,10 @@ function campaignContinuationPolicy({history,customerText,reply,now=Date.now(),v
     // A new location question must not silently erase the exact earlier
     // availability request. Use the validated event copy only for the
     // genuinely unanswered burst, never for ordinary location questions.
-    return {reply:pendingPrefill?[adminAnswer,firstReply(now,locale)].filter(Boolean).join("\n\n"):adminAnswer,
+    const recoveredCampaignEventCopy=pendingPrefill?firstReply(now,locale):null;
+    return {reply:pendingPrefill?[adminAnswer,recoveredCampaignEventCopy].filter(Boolean).join("\n\n"):adminAnswer,
       textOnly:true,blocksBooking:true,administrativeKind:adminKind,
-      ...(pendingPrefill&&campaignDay(now)!=="expired"?{recoveredCampaignOpening:true}:{})};
+      ...(pendingPrefill&&campaignDay(now)!=="expired"?{recoveredCampaignOpening:true,recoveredCampaignEventCopy}:{})};
   }
   const answer=campaignContextReply({history,customerText,now,language,preserveNaturalReply});
   // An old ad is context, not permission to control every later reply.
@@ -630,6 +646,7 @@ function recoveryBreastCampaignOpening({history,customerText,config,now=Date.now
 }
 
 module.exports = {
+  refreshCampaignOpening,
   CAMPAIGN_KEY, PREFILL, FOLLOWUP_PREFILL, INTRO_MARKER, MYT_CAMPAIGN_END,
   isNeutro, isExactPrefill, isSimpleRm68Enquiry, campaignCreativeMatches, campaignDay,
   firstReply, configuredFirstReplyImage, isCampaignOpening, hasCampaignConversation,

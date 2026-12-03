@@ -477,7 +477,7 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
     priceQuery:false,packageQuery:false,serviceQuery:false,serviceQuerySource:null,details:null,
     marketingStopQuestion:null,keywordReason:null,urgentSafety:false,clinicalAcknowledgement:null,
     aiPricingEnabled:true,pricingAuthorityRequired:true,naturalReplyAuthority:true,preserveTwoTreatmentDraft:false,
-    fixedAdFirstReply:null,verifiedPriceService:null,clarifiedPriceService:null,approvedPricingDecision:null,
+    fixedAdFirstReply:null,verifiedAdOpeningUnavailable:false,verifiedPriceService:null,clarifiedPriceService:null,approvedPricingDecision:null,
     authorizedPricingInput:null,numberedPricingSelection:null,shadowPriceException:null,scopedPackagePrice:null,
     twoTreatmentQuote:null,staffPriceConflict:false,exceptionalPricingCandidate:null,pricingDecision:null,
     pelvicPackageComparison:null,modelPricingStage:null,reviewContinuationTextOnly:false,modelLocationOnly:false,
