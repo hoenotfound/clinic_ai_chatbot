@@ -785,7 +785,7 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
  assert.equal(approval.reason,"approved");
  async function run({reply="目前有两个护理配套哦 😊",language="zh",mode="enabled",decision=approval.decision,
    accepted=true,attention=false,queueOwner=true,duplicate=false,unconfirmed=false,optOut=false,
-   textOnly=false,expired=false,disabled=false,recovered=false,clinical=false,priceChanged=false,wrongAmount=false,changedBeforeText=false,resultCase=false}={}){
+   textOnly=false,expired=false,disabled=false,recovered=false,clinical=false,priceChanged=false,wrongAmount=false,changedBeforeText=false,resultCase=false,currentOfferCase=null}={}){
   if(recovered)decision={...decision,source:"customer_engaged_single_offer",clinicalHistory:clinical};
   const writes=[],audits=[],queueCalls=[];
   const client={query:async(sql,args)=>{
@@ -841,6 +841,35 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
    vm.runInNewContext(source.slice(resultStart,finalPriceEnd),context);
    assert.match(context.reply,/3D \+ 9D/);assert.match(context.reply,/RM488/);
    assert.equal(context.reviewContinuationTextOnly,false);
+  }
+  if(currentOfferCase){
+   const {resolveReturningCurrentOfferDecision}=require("../src/utils/currentOfferEnquiry");
+   const names=["3D 小颜术","9D 逆龄抗衰","3D + 9D 组合"];
+   const facialServices=names.map(name=>({name,priceRange:"RM488"}));
+   const aliases=[{alias:"3D",officialService:names[0]},{alias:"9D",officialService:names[1]}];
+   const facialPromos=names.map(name=>({name:"First Trial",linkedService:name,sendOnPriceQuery:true,validFrom:"2000-01-01",validUntil:"2099-12-31",sharedOfferKey:"facial",imageUrl:"https://example.test/facial",caption:"3D + 9D RM488",pricing:{currency:"MYR",offer:488}}));
+   const row=(role,content,age,extra={})=>({role,content,pricingCreatedAtMs:now-age,...extra});
+   const q="这个月有什么优惠";
+   const current=currentOfferCase==="returning"?q:"9D";
+   const history=currentOfferCase==="returning"?[
+    row("user","9D",17*86400000),row("assistant","9D 护理",17*86400000-1000,{pricingDeliveredBotMessage:true}),
+    row("assistant","随时回复我们",11*86400000,{pricingDeliveredAssessmentFollowUp:true}),row("user",q,0)
+   ]:[row("user",q,30000),row("assistant","你想了解哪项护理呢？",20000,{pricingDeliveredBotMessage:true}),row("user","9D",0)];
+   const input={customerText:current,conversationHistory:history,services:facialServices,serviceAliases:aliases,promotions:facialPromos,allowOfferEnquiries:true,now};
+   const candidate=resolveReturningCurrentOfferDecision(input);
+   assert.equal(candidate?.source,currentOfferCase==="returning"?"customer_returning_current_offer":"customer_current_offer_clarification");
+   const checked=resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate});
+   assert.equal(checked.reason,"approved");
+   Object.assign(clinicConfig,{services:facialServices,serviceAliases:aliases,promotions:expired?facialPromos.map(p=>({...p,validUntil:"2000-01-02"})):facialPromos,aiPricingOfferEnquiriesEnabled:true});
+   Object.assign(context,{text:current,commercialHistory:currentOfferCase==="returning"?[history.at(-1)]:history,
+    approvedPricingDecision:checked.decision,pricingDecision:candidate,pricingApproval:checked,verifiedPriceService:facialServices[1],
+    reply:"你想周末过来吗？",reviewContinuationTextOnly:true,reviewRequired:false,serviceQuery:false,serviceQuerySource:null,
+    isActiveSafetyConcern:()=>false,hasClinicalMediaRisk:()=>false,isExplicitStaffRequest:()=>false,
+    staffPriceConflict:false,rejectedModelPricing:false,unresolvedAssessmentPrice:false,recoveryOther:false,
+    approvedPackagePricesCurrent:require("../src/utils/finalPricingMediaAuthority").approvedPackagePricesCurrent,
+    ensureVerifiedPriceReply,clearReplyLanguageMismatch:()=>false,replyOverrideAudit:{change(){}}});
+   const resultStart=source.indexOf("    // Restore the verified result-image price if a later formatter replaced it.");
+   vm.runInNewContext(source.slice(resultStart,finalPriceEnd),context);
   }
   if(recovered){
    Object.assign(context,{engagedPriceHistory:commercialHistory,staffPriceConflict:false,rejectedModelPricing:false,
@@ -916,6 +945,15 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
  const blocked=await run({resultCase:true,attention:true});
  assert.equal(blocked.writes.length,0);
  assert.equal(blocked.audits.filter(x=>x.mediaStatus).length,1);
+ for(const currentOfferCase of ["returning","clarified"]){
+  const restored=await run({currentOfferCase});
+  assert.match(restored.reply,/RM488/);assert.equal(restored.textOnly,false);
+  assert.equal(restored.writes.length,1);assert.equal(restored.writes[0][6],"https://example.test/facial");
+  for(const options of [{attention:true},{accepted:false},{duplicate:true},{unconfirmed:true},{optOut:true},{expired:true}]){
+   const blocked=await run({currentOfferCase,...options});
+   assert.equal(blocked.writes.length,0,JSON.stringify(options));
+  }
+ }
  const quoted=await run({mode:"legacy",reply:"骨盆调理 Package A RM388，Package B RM268"});
  assert.equal(quoted.writes.length,2);
 });
