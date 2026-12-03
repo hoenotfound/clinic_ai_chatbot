@@ -227,9 +227,18 @@ function isFirstTrialAmountQuestion(customerText) {
     !/(?:多久|多长|多長|几次|幾次|多[久长長]|几[分钟鐘]|幾[分钟鐘]|几小时|幾小時)/iu.test(text);
 }
 
+// Generic current monetary questions, without naming a service or an
+// administrative fee. Full-message matching deliberately excludes budgets,
+// objections, future offers and questions about duration or recovery.
+function isGenericEnglishAmountQuestion(value) {
+  const text=String(value||"").normalize("NFKC").trim();
+  return text.length<=115 &&
+    /^(?:(?:and|so|please|may i ask)[, ]+)?(?:(?:what(?:'s| is| are)\s+(?:(?:the|your)\s+)?(?:prices?|costs?|fees?|charges?|rates?)(?:\s+like)?|(?:can|could|may)\s+i\s+(?:know|ask|find out|have|get)(?:\s+about)?\s+(?:(?:the|your)\s+)?(?:prices?|pricing|costs?|fees?|charges?|rates?)|(?:can|could|would)\s+you\s+(?:tell|show|send|share|give)\s+me\s+(?:(?:the|your)\s+)?(?:prices?|pricing|costs?|fees?|charges?|rates?)|(?:prices?|costs?|fees?|charges?|rates?)\s+please|(?:charges?|fees?|costs?|rates?)\s*[?？]|how\s+much\s+(?:is it|does it cost|do you charge)))(?:\s+please)?[\s?？.!！]*$/iu.test(text);
+}
+
 function isStandalonePriceQuestion(customerText) {
   const t = String(customerText || "").normalize("NFKC").trim();
-  return /^(?:(?:请问|請問)\s*)?(?:[价價](?:格|钱|錢|位)|收[费費]|[费費]用)\s*(?:怎么|怎麼|怎样|怎樣|如何)\s*(?:算|计算|計算|收)[\s?？!！。呢啊呀啦哦~]*$/iu.test(t) ||
+  return isGenericEnglishAmountQuestion(t) || /^(?:(?:请问|請問)\s*)?(?:[价價](?:格|钱|錢|位)|收[费費]|[费費]用)\s*(?:怎么|怎麼|怎样|怎樣|如何)\s*(?:算|计算|計算|收)[\s?？!！。呢啊呀啦哦~]*$/iu.test(t) ||
     /^(?:现在|現在|请问|請問|nak\s+tahu\s+)?\s*(?:多少钱|多少錢|几多钱|幾多錢|几钱|幾錢|价钱|價錢|价格|價[格位]|how\s+much|price|harga|berapa|brapa|brp|berapa\s+ya)[\s?.!！。？]*$/iu.test(t) ||
     // A short session-amount question may refer to an already independently
     // confirmed treatment. The context resolver enforces freshness and ownership.
@@ -303,4 +312,4 @@ function hasCustomerServiceEnquiry(customerText) {
 const GENERIC_CHINESE_FEE = /^(?:(?:那样|那樣|那么|那麼|那|所以|请问|請問|想问|想問|请告诉我|請告訴我|(?:想)?了解(?:一下|下)?|你们|你們|贵店|貴店)\s*){0,3}(?:价格|價格|价钱|價錢|价位|價位|收费|收費|费用|費用)(?:\s*(?:方面|是|要|大概|多少|几多|幾多|如何|怎么|怎麼|算|呢|吗|嗎|呀|啊)){0,6}[\s?？。.!！]*$/u;
 function isGenericChineseFeeQuestion(text) { return GENERIC_CHINESE_FEE.test(String(text||"").normalize("NFKC").trim()); }
 
-module.exports = { isGenericChineseFeeQuestion, isFirstTrialAmountQuestion, LOCAL_MONETARY_QUESTION, LOCAL_WHATSAPP_PRICE, isStandalonePriceQuestion, isContextualBarePriceQuestion, hasExplicitPriceRequest, hasCustomerPriceEnquiry, hasExplicitPackageOptionsRequest, hasCustomerServiceEnquiry, isContextualAdServiceEnquiry, isFollowUpConsentEnquiry, hasFuturePromotionPermissionWithoutPrice, stripFutureFollowUpPermission };
+module.exports = { isGenericEnglishAmountQuestion, isGenericChineseFeeQuestion, isFirstTrialAmountQuestion, LOCAL_MONETARY_QUESTION, LOCAL_WHATSAPP_PRICE, isStandalonePriceQuestion, isContextualBarePriceQuestion, hasExplicitPriceRequest, hasCustomerPriceEnquiry, hasExplicitPackageOptionsRequest, hasCustomerServiceEnquiry, isContextualAdServiceEnquiry, isFollowUpConsentEnquiry, hasFuturePromotionPermissionWithoutPrice, stripFutureFollowUpPermission };

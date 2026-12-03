@@ -5,7 +5,7 @@
 // context; all quoted prices must come from active configured offers.
 const { safeServiceFromCustomer, hasTreatmentPriceContent, hasCommercialReplyContent } = require("./initialOfferReplyGuard");
 const { serviceCandidates, findServicesInText } = require("./conversationPromptContext");
-const { isGenericChineseFeeQuestion, isFirstTrialAmountQuestion, stripFutureFollowUpPermission, hasExplicitPriceRequest, hasExplicitPackageOptionsRequest, hasFuturePromotionPermissionWithoutPrice, isStandalonePriceQuestion, isContextualAdServiceEnquiry, LOCAL_WHATSAPP_PRICE } = require("./customerEnquiryEvidence");
+const { isGenericEnglishAmountQuestion, isGenericChineseFeeQuestion, isFirstTrialAmountQuestion, stripFutureFollowUpPermission, hasExplicitPriceRequest, hasExplicitPackageOptionsRequest, hasFuturePromotionPermissionWithoutPrice, isStandalonePriceQuestion, isContextualAdServiceEnquiry, LOCAL_WHATSAPP_PRICE } = require("./customerEnquiryEvidence");
 const { isComplimentaryAssessmentFeeQuestion, unresolvedIntroAssessmentPriceReference } = require("./complimentaryAssessmentExperience");
 const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 const { isGreetingOrLanguageOnly } = require("./chatLanguage");
@@ -13,7 +13,7 @@ const { resolveClarifiedPriceService } = require("./priceClarificationContext");
 const { isContinuedTreatmentPriceQuestion, resolveContinuedTreatmentPriceService,
   resolveAnsweredConcernPriceService, resolveAnsweredConcernBothContinuation,
   isRecentPricingThread, isVerifiedStaffTurn, pricingMessageText,
-  assistantIntroducesCompetingPaidService, isContextualPriceReference,
+  assistantIntroducesCompetingPaidService, isVerifiedRoutineAssessmentStep, isSeparateAssessmentOffer, isContextualPriceReference,
 } = require("./priceFollowUpContext");
 const { verifiedPricesForService, staffQuoteMatchesConfiguredPrice } = require("./verifiedPriceReply");
 const { getActivePromotions, promotionPackages, findMentionedPromotionPackages } = require("./activePromotion");
@@ -75,6 +75,7 @@ function hasCurrentPriceAmountRequest(customerText) {
   // This shared customer-evidence gate prevents an AI priceQuery hint from
   // turning "一次多少人/部位" or benefit questions into a paid quote.
   return hasExplicitPriceRequest(current) && (
+    isGenericEnglishAmountQuestion(current) ||
     CURRENT_PRICE_AMOUNT_REQUEST.test(current) ||
     PRICE_QUESTION_CLAUSE.test(current) || DIRECT_PRICE_LOOKUP.test(current) ||
     isFirstTrialAmountQuestion(current) ||
@@ -419,6 +420,8 @@ function resolveAiPricingDecision({
       isComplimentaryAssessmentFeeQuestion(
         current, complimentaryAssessmentExperienceEnabled, conversationHistory
       )) return null;
+
+  if(isGenericEnglishAmountQuestion(current) && unresolvedIntroAssessmentPriceReference({customerText:current,conversationHistory,services,serviceAliases,enabled:complimentaryAssessmentExperienceEnabled,now}))return null;
 
   // Same independently verified customer-selection rule in Enabled and
   // Shadow. Neither a model flag nor the human image alone grants authority.
@@ -784,7 +787,7 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
         let competing=findServicesInText(descriptiveCopy,candidates).filter(n=>n!==selected.name);
         // The configured free introductory assessment is not another paid
         // service; do not ignore an independently charged assessment.
-        if(complimentaryAssessmentExperienceEnabled && !hasTreatmentPriceContent(copy) &&
+        if(complimentaryAssessmentExperienceEnabled && !hasTreatmentPriceContent(copy) && !isSeparateAssessmentOffer(copy) &&
            /(?:先|评估|評估|assessment|penilaian)/iu.test(copy))
           competing=competing.filter(n=>n!=="1对1体态评估");
         if(competing.length && assistantIntroducesCompetingPaidService({...reply,content:descriptiveCopy},selected.name,candidates))return null;
@@ -862,6 +865,7 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
     if(bot?.role!=="assistant" || bot.pricingDeliveredBotMessage!==true ||
        bot.verifiedOutboundImageUrl || !namesOf(bot).length) continue;
     const names=namesOf(bot);
+    if(names.length===1&&names[0]==="1对1体态评估"&&complimentaryAssessmentExperienceEnabled)return null;
     if(names.length!==1 || assistantIntroducesCompetingPaidService(bot,names[0],candidates) ||
        copy.length<30 || hasTreatmentPriceContent(copy) || hasCommercialReplyContent(copy)) return null;
     const treatment=names[0];
@@ -1080,7 +1084,9 @@ function resolveModelLedPricingDecision({
       intent.promotionOption == null && hasCurrentPriceAmountRequest(original)) {
     const anchor = verifiedServiceAnchor({customerText:original,conversationHistory,
       services,serviceAliases});
-    if (anchor) intent = {...intent,treatment:anchor.treatment};
+    const established=!anchor&&isGenericEnglishAmountQuestion(original)
+      ? resolveEstablishedTreatmentPrice({customerText:original,session:conversationHistory,services,serviceAliases,now}) : null;
+    if (anchor || established) intent = {...intent,treatment:anchor?.treatment||established.name};
   }
   if (!intent || intent.structured !== true || intent.outcome !== "normal" ||
       intent.pricingStage === "subsequent_session" ||
@@ -1197,7 +1203,7 @@ function resolveModelLedPricingDecision({
         !hasTreatmentPriceContent(copy);
     };
     const latestNamedResponse=responses.findLast(t=>
-      !isIntroFollowUp(t) &&
+      !isIntroFollowUp(t) && !isVerifiedRoutineAssessmentStep(t,candidates) &&
       findServicesInText(pricingMessageText(t),candidates).length>0);
     if (!recommendationOnly && (!latestNamedResponse ||
         !findServicesInText(pricingMessageText(latestNamedResponse),candidates)
