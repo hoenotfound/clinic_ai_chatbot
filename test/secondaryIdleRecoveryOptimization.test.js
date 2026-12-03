@@ -87,7 +87,7 @@ test("both secondary recovery producers explicitly select hourly empty fallback"
  assert.match(mediaSource,/const RECOVERY_DEADLINE_SQL=/);
  assert.match(mediaSource,/delayForResult:result=>result.nextDelayMs/);
  assert.match(mutationSource,/label:"Business App mutation recovery",[\s\S]{0,300}emptyIntervalMs:60\*60\*1000/);
- assert.match(mediaSource,/if\(pending\.rowCount>0\)wake\(\)/);
+ assert.match(mediaSource,/if\(pending\.rowCount>0\)wake\("receipt"\)/);
  assert.match(mutationSource,/if\(!applied\)wake\(\)/);
 });
 
@@ -275,7 +275,7 @@ test("staff echo and media queue wake only after durable commit, without provide
    "../src/services/whatsappCoexistenceMutationService.js"),"utf8");
  assert.match(mutationSource,/if \(persisted\.isNew && senderAwareEchoesEnabled\(\)/);
  assert.match(mutationSource,/echoMutations\.wake\(\)/);
- assert.match(mediaSource,/await client\.query\("COMMIT"\);[\s\S]{0,240}wake\(\)/);
+ assert.match(mediaSource,/await client\.query\("COMMIT"\);[\s\S]{0,240}wake\("enqueue"\)/);
  assert.match(mutationRepo,/if\(!applied\)wake\(\)/);
  assert.match(mediaSource,/quarantineStaleClaims/);
  assert.match(mediaSource,/STILL_VALID_SQL/);

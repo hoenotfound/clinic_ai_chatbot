@@ -232,3 +232,33 @@ test("delay callback failure retries safely instead of stranding the timer", asy
   assert.equal(errors.length, 1);
   worker.stop();
 });
+
+test("trigger follows the timer that wins when wakes arrive during a run", async () => {
+  const timers = fakeTimers();
+  const triggers = [];
+  let release;
+  const firstRun = new Promise(resolve => { release = resolve; });
+  const worker = createAdaptiveWorkerTimer({
+    ...timers,
+    includeRunTrigger: true,
+    run: async ({ trigger }) => {
+      triggers.push(trigger);
+      if (trigger === "startup") await firstRun;
+    },
+    delayForResult: () => 60_000,
+  });
+
+  worker.start();
+  const advancing = timers.advance(0);
+  worker.wake(100, "enqueue");
+  worker.wake(200, "receipt");
+  release();
+  await advancing;
+  await timers.advance(100);
+  await timers.advance(60_000);
+  assert.deepEqual(triggers, ["startup", "enqueue", "scheduled"]);
+
+  worker.wake(0, "receipt");
+  await timers.advance(0);
+  assert.equal(triggers.at(-1), "receipt");
+});

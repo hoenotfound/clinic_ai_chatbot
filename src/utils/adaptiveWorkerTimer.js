@@ -10,6 +10,7 @@ function normalizeDelay(delayMs) {
 
 function createAdaptiveWorkerTimer({
   run,
+  includeRunTrigger = false,
   delayForResult = () => null,
   errorRetryDelayMs = 60 * 1000,
   logger = console,
@@ -30,6 +31,7 @@ function createAdaptiveWorkerTimer({
   let running = false;
   let stopped = true;
   let pendingWakeDelay = null;
+  let pendingWakeTrigger = null;
   let runCount = 0;
 
   function clearScheduledTimer() {
@@ -38,7 +40,7 @@ function createAdaptiveWorkerTimer({
     timerDueAt = null;
   }
 
-  function schedule(delayMs) {
+  function schedule(delayMs, trigger) {
     const delay = normalizeDelay(delayMs);
     if (stopped || delay === null) return false;
 
@@ -49,31 +51,35 @@ function createAdaptiveWorkerTimer({
 
     clearScheduledTimer();
     timerDueAt = dueAt;
-    timer = setTimeoutImpl(execute, delay);
+    timer = setTimeoutImpl(() => execute(trigger), delay);
     timer?.unref?.();
     return true;
   }
 
-  function wake(delayMs = 0) {
+  function wake(delayMs = 0, trigger = "wake") {
     const delay = normalizeDelay(delayMs);
     if (stopped || delay === null) return false;
 
     if (running) {
-      pendingWakeDelay = pendingWakeDelay === null
-        ? delay
-        : Math.min(pendingWakeDelay, delay);
+      if (pendingWakeDelay === null || delay < pendingWakeDelay) {
+        pendingWakeDelay = delay;
+        pendingWakeTrigger = trigger;
+      }
       return true;
     }
 
-    return schedule(delay);
+    return schedule(delay, trigger);
   }
 
-  async function execute() {
+  async function execute(trigger) {
     if (stopped) return;
     clearScheduledTimer();
 
     if (running) {
-      pendingWakeDelay = pendingWakeDelay === null ? 0 : Math.min(pendingWakeDelay, 0);
+      if (pendingWakeDelay === null || pendingWakeDelay > 0) {
+        pendingWakeDelay = 0;
+        pendingWakeTrigger = trigger;
+      }
       return;
     }
 
@@ -84,10 +90,12 @@ function createAdaptiveWorkerTimer({
     let failed = false;
 
     try {
-      result = await withDatabaseActivitySource(label, run);
+      const task = includeRunTrigger ? () => run({ trigger }) : run;
+      result = await withDatabaseActivitySource(label, task);
     } catch (err) {
       failed = true;
-      logger.error?.(`${label} failed:`, err);
+      const failureLabel = includeRunTrigger ? `${label} failed (${trigger}):` : `${label} failed:`;
+      logger.error?.(failureLabel, err);
     } finally {
       // Diagnostics are deliberately outside the worker's success/failure path.
       try { recordWorkerRun(label, Date.now() - startedAtMs, failed); } catch (_) {}
@@ -104,16 +112,18 @@ function createAdaptiveWorkerTimer({
         // permanently, even if another event tried to wake it mid-run.
         logger.error?.(`${label} scheduling failed:`, error);
         nextDelay = normalizeDelay(errorRetryDelayMs);
+        failed = true;
       }
       // An event arriving during a sweep must not postpone an earlier
       // deadline calculated by that same sweep. Null means the worker
       // otherwise sleeps, in which case a pending event still wakes it.
-      const delay = pendingWakeDelay === null
-        ? nextDelay
-        : nextDelay === null ? pendingWakeDelay
-          : Math.min(pendingWakeDelay, nextDelay);
+      const wakeWins = pendingWakeDelay !== null
+        && (nextDelay === null || pendingWakeDelay < nextDelay);
+      const delay = wakeWins ? pendingWakeDelay : nextDelay;
+      const nextTrigger = wakeWins ? pendingWakeTrigger : failed ? "error_retry" : "scheduled";
       pendingWakeDelay = null;
-      schedule(delay);
+      pendingWakeTrigger = null;
+      schedule(delay, nextTrigger);
     }
   }
 
@@ -122,13 +132,15 @@ function createAdaptiveWorkerTimer({
     stopped = false;
     runCount = 0;
     pendingWakeDelay = null;
-    schedule(initialDelayMs);
+    pendingWakeTrigger = null;
+    schedule(initialDelayMs, "startup");
     return stop;
   }
 
   function stop() {
     stopped = true;
     pendingWakeDelay = null;
+    pendingWakeTrigger = null;
     clearScheduledTimer();
   }
 

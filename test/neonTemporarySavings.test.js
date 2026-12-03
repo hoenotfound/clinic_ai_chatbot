@@ -118,19 +118,24 @@ test('secondary media sleeps while empty, handles explicit wakes, and restores h
   };
   const empty = {has_claimed:false, has_pending:false, has_pending_jobs:false};
   let state = {...empty}, runs = 0;
-  const reads = [];
+  const reads = [], diagnostics = [];
+  const logger = {info: (_label, payload) => diagnostics.push(JSON.parse(payload))};
   const database = {query:async sql => {reads.push(sql); return {rows:sql === media.RECOVERY_DEADLINE_SQL ? [{...state}] : [], rowCount:0};}};
-  assert.equal(media.start({...fake, env:enabledEnv, database, run:async () => {runs++; state = {...empty};}}), true);
+  assert.equal(media.start({...fake, env:enabledEnv, database, logger, run:async ({onReadyJobs}) => {
+    runs++; onReadyJobs(0); state = {...empty};
+  }}), true);
   t.after(() => media.stop());
   await fake.advance(0);
   assert.deepEqual(reads, [media.RECOVERY_DEADLINE_SQL], 'historical audit waits too');
   assert.equal([...fake.timers.values()][0].at, until);
   await fake.advance(hour); assert.equal(reads.length, 1);
   state = {...empty, has_pending:true, has_pending_jobs:true, next_pending_at:new Date(fake.now()).toISOString()};
-  assert.equal(media.wake(), true); await fake.advance(0);
+  assert.equal(media.wake('enqueue'), true); await fake.advance(0);
   assert.equal(runs, 1, 'new queued work is processed during savings mode');
   assert.equal([...fake.timers.values()][0].at, until);
   await fake.advance(hour);
   assert.ok(reads.length > 3, 'reset performs a fresh scan and deferred historical audit');
   assert.equal([...fake.timers.values()][0].at, until + hour);
+  assert.deepEqual(diagnostics.map(entry => [entry.trigger, entry.pendingDeadlineDue, entry.readyJobs]),
+    [['startup',false,0],['enqueue',true,0],['scheduled',false,0]]);
 });
