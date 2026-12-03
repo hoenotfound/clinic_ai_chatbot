@@ -27,7 +27,7 @@ function isUrinaryLeakageConcern(customerText) {
     /(?:可以|能|会|會|怎么|怎麼|如何|治疗|治療|改善|help|treat|cure|safe|suitable)/iu.test(value);
 }
 
-const MEDICAL_HISTORY = /\b(?:diabet(?:es|ic)|cancer|hypertension|high blood pressure|pcos|polycystic|thyroid|heart disease|kidney disease|kencing manis|darah tinggi|kanser|buah pinggang|sakit jantung)\b|(?:糖尿病|高血压|高血壓|癌症|多囊卵巢|心脏病|心臟病|肾病|腎病)/iu;
+const MEDICAL_HISTORY = /\b(?:diabet(?:es|ic)|cancer|hypertension|high blood pressure|pcos|polycystic|fibroids?|adenomyosis|ha?emangiomas?|thyroid|heart disease|kidney disease|kencing manis|darah tinggi|kanser|buah pinggang|sakit jantung)\b|(?:糖尿病|高血压|高血壓|癌症|血瘤|肌腺瘤|腺肌症|肌瘤|多囊卵巢|心脏病|心臟病|肾病|腎病)/iu;
 
 // This is a separate media-only gate. The broader AI review classifier
 // includes terms such as "子宫" for cautious staff triage. An ordinary price
