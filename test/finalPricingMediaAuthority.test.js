@@ -133,12 +133,12 @@ test("actual final text boundary keeps valid voucher reply and repairs invalid c
  ]}];
  const approved={...decision,prices:decision.prices.map(p=>({...p,afterVoucher:true}))};
  const correct="骨盆调理目前的配套价格是：\nPackage A：RM388\nPackage B：RM268\n\nPackage A, Package B 的上述价格为使用优惠券后的价格";
- for(const sender of [1,2])for(const draft of [correct,"骨盆调理 Package A RM268，Package B RM388","脉冲波调理 Package A RM388\nPackage B RM268"]){
-  const ctx={reply:draft,approvedPricingDecision:approved,pricingAuthorityRequired:true,flagged:false,bookingReady:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,
+ for(const sender of [1,2])for(const naturalReplyAuthority of [true,false])for(const draft of [correct,"骨盆调理 Package A RM268，Package B RM388","脉冲波调理 Package A RM388\nPackage B RM268"]){
+  const ctx={reply:draft,approvedPricingDecision:approved,pricingAuthorityRequired:true,naturalReplyAuthority,flagged:false,bookingReady:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,
    isActiveSafetyConcern:()=>false,hasClinicalMediaRisk:()=>false,isExplicitStaffRequest:()=>false,
    staffPriceConflict:false,rejectedModelPricing:false,unresolvedAssessmentPrice:false,reviewContinuationTextOnly:false,rm68CampaignContinuationTextOnly:false,fixedAdFirstReply:null,repeatVisitPriceReply:null,pelvicPackageComparison:null,twoTreatmentQuote:null,comboOfferDecision:null,
    clinicConfig:{promotions:discount,services:[{name:"骨盆调理"},{name:"脉冲波调理"}],serviceAliases:[],resultMedia:[]},text:"骨盆调理多少钱？",mediaLanguage:"zh",commercialHistory:[],verifiedPricingNonPriceGuidance:"",priceQuery:true,packageQuery:false,serviceQuery:false,serviceQuerySource:null,contact:{whatsapp_sender_id:sender},
-   approvedPackagePricesCurrent,finalApprovedQuoteStatus,ensureVerifiedPriceReply,appendRequestedBusinessFacts:({reply})=>reply,replyOverrideAudit:{change(){}}};
+   approvedPackagePricesCurrent,finalApprovedQuoteStatus,ensureVerifiedPriceReply,appendRequestedBusinessFacts:({reply,preserveVerifiedSchedule})=>{assert.equal(preserveVerifiedSchedule,naturalReplyAuthority);return reply;},replyOverrideAudit:{change(){}}};
   vm.runInNewContext(source.slice(start,end),ctx);
   if(draft===correct)assert.equal(ctx.reply,correct);
   else{assert.match(ctx.reply,/Package A[^\n]*RM388/);assert.match(ctx.reply,/Package B[^\n]*RM268/);}
