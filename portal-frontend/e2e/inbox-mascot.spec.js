@@ -114,7 +114,7 @@ test("Dashy gently hovers on desktop and touch screens and pauses for typing", a
   await expect(stage).toHaveAttribute("data-pose", "idle");
   await expect(drift).toHaveCSS("animation-name", "da-mascot-idle");
   const compact = await page.evaluate(() => matchMedia("(max-width: 1023px), (pointer: coarse)").matches);
-  await expect(drift).toHaveCSS("animation-duration", compact ? "4s" : "3.8s");
+  await expect(drift).toHaveCSS("animation-duration", compact ? "3.5s" : "3.2s");
   const displacement = await drift.evaluate(el => {
     const animation = el.getAnimations().find(a => a.animationName === "da-mascot-idle");
     const duration = animation.effect.getTiming().duration;
@@ -126,7 +126,7 @@ test("Dashy gently hovers on desktop and touch screens and pauses for typing", a
     animation.play();
     return Math.abs(middle.m42 - start.m42);
   });
-  expect(displacement).toBeCloseTo(compact ? 4 : 6, 1);
+  expect(displacement).toBeCloseTo(compact ? 8 : 12, 1);
   const search = page.getByRole("searchbox", { name: /Search by name/ });
   await search.focus();
   await expect(drift).toHaveCSS("animation-name", "da-mascot-idle");
@@ -160,11 +160,11 @@ test("Dashy roams safely after inactivity on desktop and mobile and stops on int
   await expect(drift).toHaveCSS("animation-name", "da-mascot-idle");
   const original = await mascot.boundingBox();
   const compact = await page.evaluate(() => matchMedia("(max-width: 1023px), (pointer: coarse)").matches);
-  await page.clock.fastForward(45000);
+  await page.clock.fastForward(10000);
   await page.evaluate(() => document.dispatchEvent(new Event("pointerdown")));
-  await page.clock.fastForward(20000);
+  await page.clock.fastForward(19000);
   await expect(mascot).toHaveAttribute("data-roaming", "false");
-  await page.clock.fastForward(41000);
+  await page.clock.fastForward(1500);
   await expect(mascot).toHaveAttribute("data-roaming", "true");
   const flight = await mascot.evaluate(el => {
     const animation = el.getAnimations().find(a => a.effect.getTiming().duration >= 2000);
@@ -174,9 +174,9 @@ test("Dashy roams safely after inactivity on desktop and mobile and stops on int
     return { x: matrix.m41, y: matrix.m42, duration: animation.effect.getTiming().duration };
   });
   expect(flight).not.toBeNull();
-  expect(flight.duration).toBe(compact ? 2000 : 2200);
-  expect(Math.abs(flight.x)).toBeLessThanOrEqual(compact ? 35 : 72);
-  expect(Math.abs(flight.y)).toBeLessThanOrEqual(compact ? 20 : 38);
+  expect(flight.duration).toBe(compact ? 2600 : 3000);
+  expect(Math.abs(flight.x)).toBeLessThanOrEqual(compact ? 60 : 150);
+  expect(Math.abs(flight.y)).toBeLessThanOrEqual(compact ? 32 : 65);
   expect(Math.hypot(flight.x, flight.y)).toBeGreaterThan(0);
   await page.evaluate(() => document.dispatchEvent(new Event("pointerdown")));
   await expect(mascot).toHaveAttribute("data-roaming", "false");
@@ -340,15 +340,23 @@ test("Dashy reacts to selected-thread messages, failures and verified booking se
   await expect(stage).toHaveAttribute("data-pose", "success");
   await expect(stage).toHaveAttribute("data-pose", "idle");
   await page.evaluate(() => document.activeElement?.blur());
-  await page.clock.fastForward(50000);
+  // Actual reading keeps the artwork moving at a calmer pace, without roaming.
+  const drift = mascot.locator(".da-mascot-drift");
+  await thread.locator(".wa-thread-messages").dispatchEvent("wheel");
+  await expect(mascot).toHaveAttribute("data-calm", "true");
+  await expect(stage).toHaveAttribute("data-mode", "animated");
+  await expect(drift).toHaveCSS("animation-name", "da-mascot-idle");
+  await expect(drift).toHaveCSS("animation-duration", "4s");
+  await page.clock.runFor(3600);
+  await expect(mascot).toHaveAttribute("data-calm", "false");
+  await page.clock.fastForward(10000);
   await page.evaluate(() => document.dispatchEvent(new Event("keydown")));
-  await page.clock.fastForward(20000);
+  await page.clock.fastForward(19000);
   await expect(stage).toHaveAttribute("data-pose", "idle");
-  await page.clock.fastForward(41000);
-  // In a populated thread geometry may deliberately reject all flight paths.
-  // The dedicated empty-Inbox test below asserts actual roaming on every device.
+  await page.clock.fastForward(1500);
+  // Crowded threads get a welcome expression instead of unsafe flight.
   const roaming = await mascot.getAttribute("data-roaming");
-  await expect(stage).toHaveAttribute("data-pose", roaming === "true" ? "roaming" : "idle");
+  await expect(stage).toHaveAttribute("data-pose", roaming === "true" ? "roaming" : "welcome");
   await page.evaluate(() => document.dispatchEvent(new Event("pointerdown")));
   await expect(stage).toHaveAttribute("data-pose", "idle");
   await expect(thread.getByRole("button", { name: "Conversation actions" })).toBeVisible();

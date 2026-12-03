@@ -54,11 +54,27 @@ test("Compact Dashy flight stays within smaller travel caps and skips blocked pa
   const size = 65, bounds = dashyBounds(390, 600, size);
   const p = { x: 200, y: 250 };
   const open = dashyFlight(p, bounds, size, [], true);
-  assert.equal(Math.abs(open.x), 35);
-  assert.equal(Math.abs(open.y), 20);
+  assert.equal(Math.abs(open.x), 60);
+  assert.equal(Math.abs(open.y), 32);
   const blocked = [{ left: 0, right: 390, top: 0, bottom: 242 },
     { left: 0, right: 390, top: 323, bottom: 600 },
     { left: 0, right: 192, top: 0, bottom: 600 },
     { left: 273, right: 390, top: 0, bottom: 600 }];
   assert.deepEqual(dashyFlight(p, bounds, size, blocked, true), { x: 0, y: 0 });
+});
+
+test("Dashy idle motion selects a safe direction and falls back to breathing", async () => {
+  const { dashyHoverOffset, dashyBounds, dashyFlight } = await load();
+  const bounds = dashyBounds(500, 600, 80), p = { x: 200, y: 250 };
+  assert.equal(dashyHoverOffset(p, bounds, 80, []), -12);
+  assert.equal(dashyHoverOffset(p, bounds, 80, [], true), -8);
+  const above = { left: 180, right: 300, top: 0, bottom: 242 };
+  const below = { left: 180, right: 300, top: 338, bottom: 600 };
+  assert.equal(dashyHoverOffset(p, bounds, 80, [above]), 12);
+  assert.equal(dashyHoverOffset(p, bounds, 80, [above, below]), -6);
+  assert.equal(dashyHoverOffset({ x: 200, y: bounds.top }, bounds, 80, []), 12);
+  assert.equal(dashyHoverOffset(p, bounds, 80, [{ ...above, bottom: 248 }, { ...below, top: 332 }]), 0);
+  const flight = dashyFlight(p, bounds, 80, []);
+  assert.equal(Math.abs(flight.x), 150);
+  assert.equal(Math.abs(flight.y), 65);
 });
