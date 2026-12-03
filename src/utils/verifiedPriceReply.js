@@ -517,10 +517,28 @@ function safeNonPriceExplanation(customerText, original, language, service=null,
 // claims can be verified locally. More elaborate wording, additional terms,
 // unsupported clinical claims or missing conditions use the existing formatter.
 // This is a text validation step, not another intent classifier.
+// An explicit number of quoted options must match the approved list.
+function hasMismatchedPackageQuantity(reply,prices){
+  const count=Array.isArray(prices)?prices.length:0;
+  const value=String(reply||"").normalize("NFKC").toLowerCase();
+  const words={one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,both:2,
+    satu:1,dua:2,tiga:3,empat:4,lima:5,enam:6,tujuh:7,lapan:8,sembilan:9,sepuluh:10,
+    一:1,两:2,兩:2,二:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10};
+  const patterns=[
+    /\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|both)\s+(?:(?:available|current|different|promotional)\s+)?(?:packages?|options?)\b/gu,
+    /\b(\d+|satu|dua|tiga|empat|lima|enam|tujuh|lapan|sembilan|sepuluh)\s+(?:pakej|pilihan)\b/gu,
+    /(\d+|[一两兩二三四五六七八九十])\s*(?:个|個|项|項|种|種|款|套)?\s*(?:配套|套餐|选项|選項)/gu
+  ];
+  return patterns.some(pattern=>[...value.matchAll(pattern)].some(match=>{
+    const word=match[1];
+    return (Object.hasOwn(words,word)?words[word]:Number(word))!==count;
+  }));
+}
 function preserveVerifiedModelQuote({reply,treatment,prices,firstTrialQuote}={}) {
   const original=String(reply||"").trim();
   if (!original || original.length>400 || !prices?.length ||
-      hasClinicalMediaRisk(original) || MEDIA_SEND_PROMISE.test(original)) return null;
+      hasClinicalMediaRisk(original) || MEDIA_SEND_PROMISE.test(original) ||
+      hasMismatchedPackageQuantity(original,prices)) return null;
   const normalized=normalizeMoneyText(original);
   const amounts=scanMyrAmounts(normalized);
   if(amounts.length!==prices.length ||
@@ -909,11 +927,16 @@ function ensureVerifiedPriceReply({
     !SESSION_OR_DURATION_QUESTION.test(String(customerText||"")));
   const directPriceOnly = aiLed && pricingDecision.directDeliveredPriceReference === true &&
     isStandalonePriceQuestion(customerText);
-  const preservedModelQuote = aiLed && canPreserveCompleteQuote &&
+  // A numbered menu must retain the package descriptions and conditions
+  // that the configured formatter presents. Do not approve a bare amount
+  // as equivalent when any of those facts cannot be independently parsed.
+  const completeNumberedTerms=pricingDecision?.source!=="numbered_price_menu" ||
+    prices.every(p=>!p.title&&!p.afterVoucher&&p.sessionsIncluded==null);
+  const preservedModelQuote = aiLed && canPreserveCompleteQuote && completeNumberedTerms &&
     (pricingDecision.source === "model_led_customer_context" ||
       (preserveNaturalReply && ["customer_current_offer","current_customer",
         "recent_customer","continued_customer","customer_established_treatment",
-        "customer_price_clarification"].includes(pricingDecision.source)))
+        "customer_price_clarification","numbered_price_menu"].includes(pricingDecision.source)))
     ? preserveVerifiedModelQuote({reply:original,treatment,prices,firstTrialQuote})
     : null;
   if (preservedModelQuote) return {reply:preservedModelQuote.replaceAll(treatment,displayTreatment),restored:false,...(preserveNaturalReply?{verifiedQuote:true}:{})};
@@ -1076,4 +1099,4 @@ function guardUnfulfilledPriceQuote(reply,language="zh",{validateMediaPromise=fa
   return {...quote,mediaChanged:media.changed,afterMediaReply};
 }
 
-module.exports = { verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
+module.exports = { hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };

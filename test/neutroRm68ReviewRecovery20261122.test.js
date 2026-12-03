@@ -186,13 +186,23 @@ test("real server boundary never bypasses pending or unknown clinical reviews", 
   }
 });
 
+// These values are normally supplied by the earlier inbound decision stages.
+const finalSendOpeningState={
+  reviewRequired:false,
+  rm68RecoveredEventCopy:null,
+  rm68RecoveredOpening:null,
+  verifiedAdOpeningUnavailable:false,
+  refreshCampaignOpening:require("../src/utils/neutroBreastRm68Campaign").refreshCampaignOpening,
+  refreshVerifiedAdOpening:require("../src/utils/fixedAdFirstReply").refreshVerifiedAdOpening,
+  safeGreetingReply:require("../src/utils/simpleGreetingReviewRecovery").safeGreetingReply,
+};
 const finalLocationSection = serverSection(
   "    // A location-only enquiry must never depend on the model's invented",
   "    // Freeze the same final text/media authority before submission."
 );
 test("real final-send guard replaces Puchong on both sender paths", async () => {
   for (const sender of [1, 2]) {
-    const context = {pricingAuthorityRequired:false,unresolvedAssessmentPrice:false,selectVerifiedRoutineReply: require("../src/utils/neutroAiReplyAuthority").selectVerifiedRoutineReply, resolveAiReplyAuthorityMode: require("../src/utils/neutroAiReplyAuthority").resolveAiReplyAuthorityMode, routineReviewTextOnlyState: require("../src/utils/neutroAiReplyAuthority").routineReviewTextOnlyState, routineReviewRecoveryEligible: require("../src/utils/neutroAiReplyAuthority").routineReviewRecoveryEligible, replyOverrideAudit: require("../src/utils/neutroAiReplyAuthority").createReplyOverrideAudit(()=>{}), naturalReplyAuthority:false, modelPricingIntent:null, acceptedSalesDecision:null, 
+    const context = {...finalSendOpeningState,pricingAuthorityRequired:false,unresolvedAssessmentPrice:false,selectVerifiedRoutineReply: require("../src/utils/neutroAiReplyAuthority").selectVerifiedRoutineReply, resolveAiReplyAuthorityMode: require("../src/utils/neutroAiReplyAuthority").resolveAiReplyAuthorityMode, routineReviewTextOnlyState: require("../src/utils/neutroAiReplyAuthority").routineReviewTextOnlyState, routineReviewRecoveryEligible: require("../src/utils/neutroAiReplyAuthority").routineReviewRecoveryEligible, replyOverrideAudit: require("../src/utils/neutroAiReplyAuthority").createReplyOverrideAudit(()=>{}), naturalReplyAuthority:false, modelPricingIntent:null, acceptedSalesDecision:null, 
       flagged:false, bookingReady:false, verifiedBookingForHours:null, keywordReason:null,
       staffPriceConflict:false, rejectedModelPricing:false, approvedPricingDecision:null,
       marketingStopQuestion:null, urgentSafety:false,
@@ -396,7 +406,7 @@ test("actual final boundary retains an unchanged verified AI reply and measures 
     const good="我们的地址："+PJ[0].address+" 😊";
     for(const [original,final,expectedDecision] of [[good,good,"preserve"],["我们有多个分行。",good,"preserve"],["我们在 Puchong。"+PJ[0].address,good,"preserve"]]){
       const logs=[];
-      const context={pricingAuthorityRequired:false,unresolvedAssessmentPrice:false,selectVerifiedRoutineReply: require("../src/utils/neutroAiReplyAuthority").selectVerifiedRoutineReply, resolveAiReplyAuthorityMode: require("../src/utils/neutroAiReplyAuthority").resolveAiReplyAuthorityMode, routineReviewTextOnlyState: require("../src/utils/neutroAiReplyAuthority").routineReviewTextOnlyState, routineReviewRecoveryEligible: require("../src/utils/neutroAiReplyAuthority").routineReviewRecoveryEligible, replyOverrideAudit: require("../src/utils/neutroAiReplyAuthority").createReplyOverrideAudit(()=>{}), naturalReplyAuthority:false, modelPricingIntent:null, acceptedSalesDecision:null, 
+      const context={...finalSendOpeningState,pricingAuthorityRequired:false,unresolvedAssessmentPrice:false,selectVerifiedRoutineReply: require("../src/utils/neutroAiReplyAuthority").selectVerifiedRoutineReply, resolveAiReplyAuthorityMode: require("../src/utils/neutroAiReplyAuthority").resolveAiReplyAuthorityMode, routineReviewTextOnlyState: require("../src/utils/neutroAiReplyAuthority").routineReviewTextOnlyState, routineReviewRecoveryEligible: require("../src/utils/neutroAiReplyAuthority").routineReviewRecoveryEligible, replyOverrideAudit: require("../src/utils/neutroAiReplyAuthority").createReplyOverrideAudit(()=>{}), naturalReplyAuthority:false, modelPricingIntent:null, acceptedSalesDecision:null, 
         flagged:false,bookingReady:false,verifiedBookingForHours:null,keywordReason:null,
         staffPriceConflict:false,rejectedModelPricing:false,approvedPricingDecision:null,marketingStopQuestion:null,urgentSafety:false,
         text:"你们的店是在哪？",reply:final,originalModelReply:original,modelLocationOnly:false,
@@ -452,7 +462,7 @@ test("actual final boundary preserves mixed and unrelated answers even with erro
     ["你们店在哪里？一次需要多久？","我们在 PJ。一次约40分钟。",true],
     ["Can I come Tuesday at 3pm?","We can check your preferred time with the team.",true],
   ]){
-    const context={pricingAuthorityRequired:false,unresolvedAssessmentPrice:false,selectVerifiedRoutineReply: require("../src/utils/neutroAiReplyAuthority").selectVerifiedRoutineReply, resolveAiReplyAuthorityMode: require("../src/utils/neutroAiReplyAuthority").resolveAiReplyAuthorityMode, routineReviewTextOnlyState: require("../src/utils/neutroAiReplyAuthority").routineReviewTextOnlyState, routineReviewRecoveryEligible: require("../src/utils/neutroAiReplyAuthority").routineReviewRecoveryEligible, replyOverrideAudit: require("../src/utils/neutroAiReplyAuthority").createReplyOverrideAudit(()=>{}), naturalReplyAuthority:false, modelPricingIntent:null, acceptedSalesDecision:null, flagged:false,bookingReady:false,verifiedBookingForHours:null,keywordReason:null,staffPriceConflict:false,rejectedModelPricing:false,approvedPricingDecision:null,marketingStopQuestion:null,urgentSafety:false,text,reply,originalModelReply:reply,modelLocationOnly,channel:"whatsapp",mediaLanguage:"en",reviewContinuationTextOnly:false,rm68CampaignContinuationTextOnly:false,fixedAdFirstReply:null,clearReplyLanguageMismatch:()=>false,priceQuery:false,packageQuery:false,serviceQuery:false,serviceQuerySource:null,contact:{id:24,whatsapp_sender_id:sender},savedInbound:{id:999},console:{info(){}},clinicConfig:{businessType:"tcm_clinic",businessName:"Neutro Sense TCM Centre",branches:PJ},isActiveSafetyConcern:()=>false,hasClinicalMediaRisk:()=>false,isExplicitStaffRequest:()=>false,confirmedSingleBranchLocationAnswer,verifyLocationDraft,isBusinessLocationQuestion:()=>false,recoveryPromptProof:null,recoveryOther:false};
+    const context={...finalSendOpeningState,pricingAuthorityRequired:false,unresolvedAssessmentPrice:false,selectVerifiedRoutineReply: require("../src/utils/neutroAiReplyAuthority").selectVerifiedRoutineReply, resolveAiReplyAuthorityMode: require("../src/utils/neutroAiReplyAuthority").resolveAiReplyAuthorityMode, routineReviewTextOnlyState: require("../src/utils/neutroAiReplyAuthority").routineReviewTextOnlyState, routineReviewRecoveryEligible: require("../src/utils/neutroAiReplyAuthority").routineReviewRecoveryEligible, replyOverrideAudit: require("../src/utils/neutroAiReplyAuthority").createReplyOverrideAudit(()=>{}), naturalReplyAuthority:false, modelPricingIntent:null, acceptedSalesDecision:null, flagged:false,bookingReady:false,verifiedBookingForHours:null,keywordReason:null,staffPriceConflict:false,rejectedModelPricing:false,approvedPricingDecision:null,marketingStopQuestion:null,urgentSafety:false,text,reply,originalModelReply:reply,modelLocationOnly,channel:"whatsapp",mediaLanguage:"en",reviewContinuationTextOnly:false,rm68CampaignContinuationTextOnly:false,fixedAdFirstReply:null,clearReplyLanguageMismatch:()=>false,priceQuery:false,packageQuery:false,serviceQuery:false,serviceQuerySource:null,contact:{id:24,whatsapp_sender_id:sender},savedInbound:{id:999},console:{info(){}},clinicConfig:{businessType:"tcm_clinic",businessName:"Neutro Sense TCM Centre",branches:PJ},isActiveSafetyConcern:()=>false,hasClinicalMediaRisk:()=>false,isExplicitStaffRequest:()=>false,confirmedSingleBranchLocationAnswer,verifyLocationDraft,isBusinessLocationQuestion:()=>false,recoveryPromptProof:null,recoveryOther:false};
     const result=await vm.runInNewContext("(async()=>{\n"+finalLocationSection+"\nreturn {reply,reviewContinuationTextOnly};\n})()",context);
     assert.equal(result.reply,reply);
     assert.equal(result.reviewContinuationTextOnly,false);
@@ -488,7 +498,7 @@ test("final send boundary reopens sales only for an independently approved curre
   ]){
     const calls=[];
     const reply="The current price is RM388.";
-    const context={pricingAuthorityRequired:false,unresolvedAssessmentPrice:false,
+    const context={...finalSendOpeningState,pricingAuthorityRequired:false,unresolvedAssessmentPrice:false,
       naturalReplyAuthority:true,modelPricingIntent:null,acceptedSalesDecision,
       selectVerifiedRoutineReply: require("../src/utils/neutroAiReplyAuthority").selectVerifiedRoutineReply, resolveAiReplyAuthorityMode: require("../src/utils/neutroAiReplyAuthority").resolveAiReplyAuthorityMode, routineReviewTextOnlyState:require("../src/utils/neutroAiReplyAuthority").routineReviewTextOnlyState,
       routineReviewRecoveryEligible:require("../src/utils/neutroAiReplyAuthority").routineReviewRecoveryEligible,
