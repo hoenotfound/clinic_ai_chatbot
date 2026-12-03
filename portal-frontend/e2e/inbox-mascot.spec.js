@@ -200,48 +200,59 @@ test("Dashy roams safely after inactivity on desktop and mobile and stops on int
   await expect(drift).toHaveCSS("animation-name", "da-mascot-idle");
 });
 
-test("Dashy controls use the local theme palette", async ({ page }) => {
-  await mockEmptyDashyInbox(page);
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto("/inbox");
-  const mascot = page.getByTestId("inbox-mascot");
-  await expect(mascot).toBeVisible();
-  await mascot.press("Enter");
-  const controls = page.getByRole("group", { name: "Dashy controls" });
-  await expect(controls).toBeVisible();
-  await expect(controls).toHaveCSS("background-color", "rgb(255, 255, 255)");
-  // The shipped portal starts with its light palette. Simulate a second
-  // inherited palette without hard-coding colors on the mascot itself.
-  // WebKit can cache inherited custom properties on existing composited
-  // nodes after removal of a synthetic stylesheet; verify the clean default
-  // in a fresh document rather than depending on that invalidation behavior.
-  const originalTextColor = await controls.evaluate(el => getComputedStyle(el).color);
-  const shell = page.locator(".wa-inbox-shell");
-  const originalSurface = await shell.evaluate(el => getComputedStyle(el).getPropertyValue("--color-surface").trim());
-  await page.addStyleTag({ content: `
-    html[data-dashy-test-palette="dark"] .wa-inbox-shell {
-      --color-surface: #182521 !important;
-      --color-text: #f1f5f3 !important;
-      --color-text-muted: #c2d0c9 !important;
-      --color-bg: #101a17 !important;
-      --color-border: #40534b !important;
-      --color-primary: #84c5b2 !important;
+// The portal exposes no live theme switch. Exercise the production menu
+// against two independent, stable inherited palettes. Mutating an ancestor
+// stylesheet while a WebKit overlay is open has caused stale computed styles
+// and browser crashes; neither is needed to verify the supported menu styling.
+for (const palette of [
+  { name: "default", surface: "rgb(255, 255, 255)", text: "rgb(26, 33, 31)" },
+  { name: "dark", surface: "rgb(24, 37, 33)", text: "rgb(241, 245, 243)" },
+]) {
+  test(`Dashy controls use the local theme palette (${palette.name})`, async ({ page }) => {
+    await mockEmptyDashyInbox(page);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    if (palette.name === "dark") {
+      // Install only ancestor tokens before mounting/opening the menu.
+      // The actual component CSS must consume them; no menu style override.
+      await page.addInitScript(() => {
+        document.addEventListener("DOMContentLoaded", () => {
+          const style = document.createElement("style");
+          style.textContent = `
+            .wa-inbox-shell {
+              --color-surface: #182521 !important;
+              --color-text: #f1f5f3 !important;
+              --color-text-muted: #c2d0c9 !important;
+              --color-bg: #101a17 !important;
+              --color-border: #40534b !important;
+              --color-primary: #84c5b2 !important;
+            }
+          `;
+          document.head.appendChild(style);
+        }, { once: true });
+      });
     }
-  ` });
-  await page.evaluate(() => document.documentElement.setAttribute("data-dashy-test-palette", "dark"));
-  await expect(controls).toHaveCSS("background-color", "rgb(24, 37, 33)");
-  await expect(controls).toHaveCSS("color", "rgb(241, 245, 243)");
-
-  // Reload removes the injected test palette completely. Reopen the real
-  // controls and assert their inherited default colors without any override.
-  await page.reload();
-  await expect(mascot).toBeVisible();
-  await mascot.press("Enter");
-  await expect(controls).toBeVisible();
-  await expect.poll(() => shell.evaluate(el => getComputedStyle(el).getPropertyValue("--color-surface").trim())).toBe(originalSurface);
-  await expect(controls).toHaveCSS("background-color", "rgb(255, 255, 255)");
-  await expect(controls).toHaveCSS("color", originalTextColor);
-});
+    await page.goto("/inbox");
+    const mascot = page.getByTestId("inbox-mascot");
+    await expect(mascot).toBeVisible();
+    const shell = page.locator(".wa-inbox-shell");
+    // Resolve the actual inherited token via the browser without mutating
+    // the live menu or replacing any of its component styles.
+    await expect.poll(() => shell.evaluate(el => {
+      const token = getComputedStyle(el).getPropertyValue("--color-surface").trim();
+      const probe = document.createElement("span");
+      probe.style.color = token;
+      el.appendChild(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    })).toBe(palette.surface);
+    await mascot.press("Enter");
+    const controls = page.getByRole("group", { name: "Dashy controls" });
+    await expect(controls).toBeVisible();
+    await expect(controls).toHaveCSS("background-color", palette.surface);
+    await expect(controls).toHaveCSS("color", palette.text);
+  });
+}
 
 test("Dashy touch dragging and viewport changes keep controls reachable", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "CDP touch input requires Chromium");
