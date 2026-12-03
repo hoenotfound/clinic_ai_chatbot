@@ -587,10 +587,12 @@ function resolveTwoTreatmentPriceReply({
   const separate = SEPARATE_PRICE.test(effective);
   const ampersandOnly = /(?:3\s*d\s*&\s*9\s*d|9\s*d\s*&\s*3\s*d)/iu.test(effective) &&
     !/(?:3\s*d\s*[+＋]\s*9\s*d|9\s*d\s*[+＋]\s*3\s*d|组合|組合|\b(?:combo|bundle)\b)/iu.test(effective);
+  const directNamedPair = separate && hasExplicitPriceRequest(effective) &&
+    new Set(findServicesInText(separatePriceServiceText(effective),serviceCandidates(services,serviceAliases))).size===2;
   const comboRequested = (COMBO.test(effective) && !(ampersandOnly && separate)) ||
     JOINT_PRICE_INTENT.test(effective) || JOINT_PACKAGE_INTENT.test(effective);
   if (!turns || !current || current.length > 115 ||
-      !(TWO_REQUEST.test(effective) || (ampersandOnly && separate)) ||
+      !(TWO_REQUEST.test(effective) || (ampersandOnly && separate) || directNamedPair) ||
       NON_TREATMENT_COUNT.test(effective) ||
       RESET.test(effective) || BROAD.test(effective) || ADMIN_FEE.test(effective) ||
       comboRequested || pricingMessageText(turns.at(-1)).trim() !== current)
