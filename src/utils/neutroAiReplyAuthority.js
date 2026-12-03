@@ -170,9 +170,10 @@ function independentlyCheckedNeutralReview(category,language,context={}){
 }
 // Only used after a durable review and failed safe generation/validation.
 // Never the old repetitive sales-chat script.
-function safeReviewFailureReply(category,language="zh"){
+function safeReviewFailureReply(category,language="zh",{customerText,confirmedClinical=false}={}){
   const l=String(language).toLowerCase().slice(0,2);
-  if(category==="clinical")return l==="en"?"A healthcare professional should assess whether this care is appropriate before you proceed.":l==="ms"?"Kesesuaian rawatan ini perlu dinilai oleh profesional kesihatan terlebih dahulu.":"这项护理是否适合你，需要先由专业人员评估哦。";
+  if(category==="clinical"&&(confirmedClinical||hasClinicalMediaRisk(customerText)))return l==="en"?"A healthcare professional should assess whether this care is appropriate before you proceed.":l==="ms"?"Kesesuaian rawatan ini perlu dinilai oleh profesional kesihatan terlebih dahulu.":"这项护理是否适合你，需要先由专业人员评估哦。";
+  if(category==="clinical")return l==="en"?"Could you clarify what you would like to know about the care?":l==="ms"?"Boleh jelaskan perkara yang ingin anda ketahui tentang rawatan ini?":"想请问你具体想了解护理的哪一方面呢？";
   return l==="en"?"Our clinic team needs to confirm this detail for you.":l==="ms"?"Pihak pusat perlu mengesahkan butiran ini dahulu.":"这个细节需要请门店同事确认一下哦。";
 }
 
@@ -214,7 +215,7 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
   if(!allowGenericFallback){
     const neutral=selectReviewDraft(category,language,{...proof,requireContext:false});
     if(neutral&&!requiredSafetyText)return {reply:neutral,source:"neutral_model"};
-    return {reply:requiredSafetyText||fallback||safeReviewFailureReply(category,language),source:requiredSafetyText||fallback?"specialty_fallback":"safe_failure_fallback"};
+    return {reply:requiredSafetyText||fallback||safeReviewFailureReply(category,language,{customerText:proof.customerText,confirmedClinical:proof.confirmedClinical===true}),source:requiredSafetyText||fallback?"specialty_fallback":"safe_failure_fallback"};
   }
   return {reply:fallback||recordedReviewAcknowledgement(category,language),source:"fallback"};
 }
