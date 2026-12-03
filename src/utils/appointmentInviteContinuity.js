@@ -68,7 +68,11 @@ function appointmentTiming(customerTexts=[],{conversation=[],customerTimes=[],re
     const generalDay=!calendar&&!week&&(GENERAL_DAY_ZH.test(text)||GENERAL_DAY_EN.test(text)||GENERAL_DAY_MS.test(text));
     const bareGeneral=/^(?:周末|週末|平日|工作日|weekdays?|weekends?|hari biasa|hujung minggu)$/iu.test(text);
     if(historical||commercial||(!qualified&&!bareGeneral&&!isBareCalendarPreference(text,anchor.date))){
-      laterTime=null;continue;
+      // A substantive intervening turn ends this scheduling exchange. Do
+      // not join a newer time to an older date across treatment/price
+      // questions. Only a short acknowledgement can be transparent.
+      if(/^(?:ok(?:ay)?|thanks|thank you|好的?|嗯|谢谢|謝謝|baik|terima kasih|[\p{Extended_Pictographic}\uFE0F\u200D\s]+)[.!。！\s]*$/iu.test(text))continue;
+      return null;
     }
     if(calendar?.invalid||calendar?.ambiguous)return null;
     if(calendar?.date){
@@ -82,7 +86,9 @@ function appointmentTiming(customerTexts=[],{conversation=[],customerTimes=[],re
       return {timing:{day:true,week:false,generalDay:false,time:issue?issue.status==="valid_preference":time},issue};
     }
     if(week||generalDay)return {timing:{day:false,week,generalDay,time:Boolean(laterTime||hasClock)},issue:null};
-    laterTime=null;
+    // A qualified word such as 想 or want is not scheduling evidence on
+    // its own. A turn without a calendar or clock must not revive old dates.
+    return null;
   }
   return null;
 }
