@@ -450,7 +450,7 @@ test("natural treatment clarification retains the prior promotion intent without
    const candidate=resolveReturningCurrentOfferDecision(input);
    assert.equal(candidate?.source,"customer_current_offer_clarification");
    assert.equal(resolveApprovedPricingAssessment({...input,aiDecision:candidate,mode:"enabled"}).reason,"approved");
-   for(const unsafe of ["Which treatment would you like to book?","Which treatment is free?","Which treatment would you like? RM488"]){
+   for(const unsafe of ["Which treatment would you like to book?","Which treatment is free?","Which treatment would you like? RM488","Which treatment did you receive previously?"]){
      assert.equal(resolveClarifiedCurrentOfferService({...input,conversationHistory:[history[0],{...history[1],content:unsafe},history[2]]}),null);
    }
  }
