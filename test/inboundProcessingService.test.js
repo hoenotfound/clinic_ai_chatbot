@@ -1098,3 +1098,23 @@ test("a reconciled proven-unsent newer attempt does not consume an older recover
   assert.deepEqual(calls,[["done",802],["replay",801],["done",801]],outcome);
  }
 });
+
+test("actual secondary pre-reservation send boundary invokes blocked recovery review and never reserves a send",async()=>{
+ const vm=require("node:vm"),fs=require("node:fs");
+ const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=source.indexOf("async function sendTrackedText(");
+ const end=source.indexOf("  // The eligibility read above can yield",start);
+ assert.ok(start>=0&&end>start);
+ const fn=source.slice(start,end)+"\nthrow Error('unexpected send permission');\n}";
+ const calls=[];
+ const contact={id:42,channel:"whatsapp",whatsapp_sender_id:2,whatsapp_sender_key:"neutro_secondary",mode:"ai"};
+ const context={process:{env:{WHATSAPP_PRIMARY_SENDER_KEY:"primary"}},isSecondaryAiReplyEligible:async(id,opts)=>{
+  calls.push(["eligibility",id,opts.inboundMessageId]);return false;
+ },isSecondarySupervisedAiTextTestEligible:async()=>false};
+ const send=vm.runInNewContext("("+fn+")",context);
+ const args={processingJobId:123,reviewReplyToInboundMessageId:901,onAudienceExcluded:async owner=>{calls.push(["review",owner.id]);}};
+ const result=await send(contact,"verified quote","ai_reply",args);
+ assert.equal(result.sendResult.cancelled,true);assert.equal(result.sendResult.code,"secondary_ads_only_contact_ineligible");
+ assert.deepEqual(calls,[["eligibility",42,901],["review",42]]);
+ await assert.rejects(send(contact,"verified quote","ai_reply",{...args,onAudienceExcluded:async()=>{throw Error("review write unavailable");}}),/review write unavailable/);
+});
