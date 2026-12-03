@@ -193,7 +193,16 @@ test("server keeps dual offers text-only and the device acknowledgement on the g
   const server = fs.readFileSync(path.join(__dirname,"../src/server.js"),"utf8");
   assert.match(server,/resolveFacialCategoryPriceReply\(/u);
   assert.match(server,/if \(twoTreatmentQuote\) \{[\s\S]{0,500}reply = twoTreatmentQuote\.reply/u);
-  assert.match(server,/if \(flagged && reviewRequired\) \{[\s\S]{0,550}setAiReviewAttention\(/u);
+  const reviewStart = server.indexOf("    if (flagged && reviewRequired) {");
+  const reviewEnd = server.indexOf("    } else if (flagged) {",reviewStart);
+  assert.ok(reviewStart >= 0 && reviewEnd > reviewStart);
+  const reviewBlock = server.slice(reviewStart, reviewEnd);
+  const persist = reviewBlock.indexOf("await contactsRepo.setAiReviewAttention(");
+  const ownership = reviewBlock.indexOf("await getAiOwnedContact(");
+  const send = reviewBlock.indexOf("await sendTrackedText(");
+  assert.ok(persist >= 0 && ownership > persist && send > ownership,
+    "Review must persist before the final ownership check and guarded send");
+  assert.match(reviewBlock,/if \(!reviewOwner \|\| \(canSendAutomatedReply && !canSendAutomatedReply\(\)\)\)/u);
   assert.match(server,/await auditResultMediaEarlyExit\("two_treatments_text_only"\);/u);
   assert.match(server,/clinicalAcknowledgement = deviceReview\.reply/u);
   assert.match(server,/await sendTrackedText\(/u);

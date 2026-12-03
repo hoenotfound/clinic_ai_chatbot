@@ -88,7 +88,7 @@ const { categorizeAiReview, hasClinicalMediaRisk, isUrinaryLeakageConcern,
   require("./utils/aiReviewPolicy");
 const { isComplimentaryAssessmentFeeQuestion, complimentaryAssessmentFeeReply, ambiguousAssessmentOrTreatmentFeeReply, unresolvedIntroAssessmentPriceReference, introAssessmentPriceClarification } = require("./utils/complimentaryAssessmentExperience");
 const { isUnanswerableCustomerReply } = require("./utils/aiSilentReviewPolicy");
-const {recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,resolveReviewAcknowledgement,canHonorNoReply,salesFollowUpIntent,persistSalesFollowUpIntent,createReplyOverrideAudit,createClinicalReviewEvidenceReader}=require("./utils/neutroAiReplyAuthority");
+const {recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,resolveReviewAcknowledgement,canHonorNoReply,salesFollowUpIntent,persistSalesFollowUpIntent,createReplyOverrideAudit,createClinicalReviewEvidenceReader}=require("./utils/neutroAiReplyAuthority");
 const { resolveNeutroFacialDeviceReview } = require("./utils/neutroFacialDeviceReview");
 const { isSimpleGreeting, safeGreetingReply } = require("./utils/simpleGreetingReviewRecovery");
 const { planNeutroReviewContinuation, nonUrgentUrinaryAcknowledgement } =
@@ -122,6 +122,7 @@ const {
 } = require("./utils/chatLanguage");
 const { preserveOriginalIntroFacts, selectConfiguredIntroduction } = require("./utils/localizedIntroGuard");
 const { personalizeNeutralReply } = require("./utils/neutralConversationalReply");
+const {routineReviewTurnKind,routineReviewFactPlan,resolveRoutineReviewReply,routinePricingCandidate}=require("./utils/neutroRoutineReviewTurn");
 const {personalizeVerifiedCopy}=require("./utils/verifiedCopyPersonalization");
 const { guardFutureOfferIntroductionReply, guardAssessmentFirstPricingReply, ensureFirstAssessmentInvitation, safeServiceFromCustomer, hasCommercialReplyContent, safeIntroReply } = require("./utils/initialOfferReplyGuard");
 const { isStandalonePriceQuestion } = require("./utils/customerEnquiryEvidence");
@@ -2207,7 +2208,7 @@ async function processIncomingMessage(
         console.warn("[Pricing] Returning-price evidence lookup unavailable:", err?.message);
       }
     }
-    const shadowPriceException = ["shadow","enabled"].includes(aiPricingMode) &&
+    let shadowPriceException = ["shadow","enabled"].includes(aiPricingMode) &&
       clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled === true &&
       !keywordReason && !urgentSafety && !isActiveSafetyConcern(text) &&
       !isExplicitStaffRequest(text) && !marketingStopQuestion
@@ -2232,6 +2233,40 @@ async function processIncomingMessage(
           complimentaryAssessmentExperienceEnabled:
             clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled === true,
         }) : null;
+    // A pending clinical review is not a new price decision. If this
+    // exact customer turn independently proves pricing, use the existing
+    // approval/quote/media pipeline. Never create monetary text here.
+    if(naturalReplyAuthority && aiPricingEnabled && flagged && reviewRequired &&
+        !clinicalAcknowledgement && !keywordReason && !urgentSafety &&
+        !marketingStopQuestion && !isFirstMessage && !acceptedStaffOffer &&
+        !fixedAdFirstReply && !languageReviewRequired && !rm68ClinicalConcern &&
+        !needsUnverifiedPulseDepthReview(clinicConfig,text) &&
+        (!canSendAutomatedReply||canSendAutomatedReply())){
+      const kind=routineReviewTurnKind({customerText:text,history:commercialHistory});
+      if(["price","price_confirmation"].includes(kind) &&
+          (await readRoutineReviewEvidence())?.pendingClinicalReview===true){
+        const candidate=routinePricingCandidate({kind,config:clinicConfig,customerText:text,history:commercialHistory});
+        const proof=candidate && resolveApprovedPricingAssessment({mode:"enabled",aiDecision:candidate,
+          customerText:text,conversationHistory:commercialHistory,services:clinicConfig.services,
+          serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,resultMedia:clinicConfig.resultMedia,
+          complimentaryAssessmentExperienceEnabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true});
+        if(proof?.decision && approvedPackagePricesCurrent(proof.decision,clinicConfig.promotions) &&
+            !unresolvedIntroAssessmentPriceReference({customerText:text,conversationHistory:commercialHistory,
+              services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
+              enabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true}) &&
+            !hasConflictingStaffPrice({treatment:proof.decision.treatment,conversationHistory:commercialHistory,
+              services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions})){
+          shadowPriceException=Object.freeze({...proof.decision,pendingClinicalContinuation:true});
+          flagged=false;reviewRequired=false;reviewType=null;bookingReady=false;
+          priceQuery=true;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
+          acceptedSalesDecision=null;modelPricingIntent=null;modelPricingStage=null;
+          details={treatment:proof.decision.treatment};
+          // The rejected medical draft cannot become the outgoing price.
+          aiReply=proof.decision.treatment;
+          replyOverrideAudit.note("verified_pending_clinical_price_recovery");
+        }
+      }
+    }
     // Recover an unambiguous, customer-authored price question early enough
     // for the EXISTING verified pricing decision and media selector to run.
     // Do not derive treatment from Meta, AI guesses or CRM labels. A verified
@@ -2658,8 +2693,8 @@ async function processIncomingMessage(
     // optional promo-media selector. Shadow observations never authorize sales;
     // only narrowly verified Shadow exceptions or explicit menu continuations do.
     const protectedLegacyPrice = Boolean(shadowPriceException &&
-      ["customer_returning_treatment_price","confirmed_prior_quote",
-        "customer_staff_result_price","customer_concern_both"].includes(shadowPriceException.source));
+      (shadowPriceException.pendingClinicalContinuation===true || ["customer_returning_treatment_price","confirmed_prior_quote",
+        "customer_staff_result_price","customer_concern_both"].includes(shadowPriceException.source)));
     const legacyPricingCandidate = aiPricingEnabled
       ? (protectedLegacyPrice ? shadowPriceException :
         engagedPriceCandidate && (engagedInformationReview || engagedPriceCandidate.clinicalHistory===true ||
@@ -3520,10 +3555,58 @@ async function processIncomingMessage(
     if (!aiReplyContact) return { wasFirstMessage, keywordReason };
     contact = aiReplyContact;
 
+    // Recover non-monetary answers through the existing review/normal send
+    // boundaries. Unverified prices become information reviews, not quotes.
+    if (naturalReplyAuthority && flagged && reviewRequired &&
+        !clinicalAcknowledgement && !keywordReason && !urgentSafety &&
+        !marketingStopQuestion && !isFirstMessage && !acceptedStaffOffer &&
+        !staffPriceConflict && !rm68ClinicalConcern &&
+        !needsUnverifiedPulseDepthReview(clinicConfig,text) &&
+        (!canSendAutomatedReply || canSendAutomatedReply())) {
+      const kind=routineReviewTurnKind({customerText:text,history:commercialHistory,
+        now:Date.parse(savedInbound.created_at)||Date.now()});
+      if(kind && (await readRoutineReviewEvidence())?.pendingClinicalReview===true){
+        const plan=routineReviewFactPlan({kind,config:clinicConfig,customerText:text,
+          history:commercialHistory,language:mediaLanguage,
+          now:Date.parse(savedInbound.created_at)||Date.now()});
+        const recovered=await resolveRoutineReviewReply({plan,parsed:acceptedSalesDecision,language:mediaLanguage,
+          regenerate:reviewCorrectionInput ? async(facts)=>parseAiReplyResult(await ai.getReply(
+            reviewCorrectionInput.history,{...reviewCorrectionInput.options,routineReviewCorrection:kind,
+              routineReviewFacts:facts.reply})) : null});
+        if(recovered?.veto){
+          // A fresh clinical/handoff decision must not fall through to a
+          // preselected routine answer. Keep the usual staff review path.
+          const corrected=recovered.parsed;
+          flagged=true;reviewRequired=corrected.outcome!=="needs_human";
+          reviewType=reviewRequired?"clinical":null;
+          languageCheckedModelReply=corrected.text;
+          modelPricingIntent={structured:true,outcome:corrected.outcome,reviewType,currentRoutineClinicalVeto:reviewRequired};
+          reply=reviewRequired?corrected.text:fallbackHandoffReply(text,null,{language:mediaLanguage});
+          bookingReady=false;priceQuery=false;packageQuery=false;
+          serviceQuery=false;serviceQuerySource=null;details=null;
+          acceptedSalesDecision=null;reviewCorrectionInput=null;
+          replyOverrideAudit.note("routine_reconsideration_safety_veto");
+        }else if(recovered){
+          // Unknown prices are reviewed as business information. Verified
+          // non-commercial answers proceed to the existing final send.
+          reply=recovered.reply;
+          replyOverrideAudit.note("routine_pending_clinical_"+kind+"_"+recovered.source);
+          flagged=recovered.needsInformationReview===true;
+          reviewRequired=flagged;reviewType=flagged?"information":null;
+          clinicalAcknowledgement=flagged?reply:null;
+          modelPricingIntent=flagged?{structured:true,outcome:"review_required",reviewType:"information"}:null;
+          languageCheckedModelReply=reply;
+          reviewCorrectionInput=null;acceptedSalesDecision=null;
+          bookingReady=false;priceQuery=false;packageQuery=false;
+          serviceQuery=false;serviceQuerySource=null;details=null;
+          reviewContinuationTextOnly=true;
+        }
+      }
+    }
     if (flagged && reviewRequired) {
       // The structured model category may clarify administrative intent,
       // but independently detected clinical concerns still take precedence.
-      const category=categorizeAiReview(text,reviewType,{trustStructuredInformation:
+      const category=modelPricingIntent?.currentRoutineClinicalVeto===true?"clinical":categorizeAiReview(text,reviewType,{trustStructuredInformation:
         naturalReplyAuthority && ((modelPricingIntent?.structured===true &&
         modelPricingIntent.outcome==="review_required" && modelPricingIntent.reviewType==="information") ||
         (languageReviewRequired && reviewType==="information"))});
@@ -3545,9 +3628,9 @@ async function processIncomingMessage(
         const requiredSafetyText=clinicalAcknowledgement &&
           (specialtySafety || category==="information") ? clinicalAcknowledgement : null;
         const selected=await resolveReviewAcknowledgement({
-          category,language:mediaLanguage,requireContext:true,
+          category,language:mediaLanguage,requireContext:true,allowGenericFallback:false,
           context:{structuredReview,persisted:true,draft:languageCheckedModelReply,
-            customerText:text,history:commercialHistory,allowCorrection:Boolean(reviewCorrectionInput)},
+            customerText:text,history:commercialHistory,allowCorrection:Boolean(reviewCorrectionInput),confirmedClinical:modelPricingIntent?.currentRoutineClinicalVeto===true},
           fallback:clinicalAcknowledgement,requiredSafetyText,
           regenerate:reviewCorrectionInput && (!canSendAutomatedReply || canSendAutomatedReply())
             ? async()=>{
@@ -3566,7 +3649,11 @@ async function processIncomingMessage(
         if (clearReplyLanguageMismatch(clinicalAcknowledgement,mediaLanguage)) {
           clinicalAcknowledgement = urgentSafety
             ? fallbackHandoffReply(text, null, {urgent:true,language:mediaLanguage})
-            : recordedReviewAcknowledgement(category,mediaLanguage);
+            : naturalReplyAuthority ? safeReviewFailureReply(category,mediaLanguage,{customerText:text,confirmedClinical:modelPricingIntent?.currentRoutineClinicalVeto===true}) : recordedReviewAcknowledgement(category,mediaLanguage);
+        }
+        if(!clinicalAcknowledgement){
+          replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"review_required"});
+          return { wasFirstMessage, keywordReason };
         }
         replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,
           original:originalModelReply,final:clinicalAcknowledgement,outcome:"review_required"});
@@ -4215,6 +4302,9 @@ async function processIncomingMessage(
         }
       }
     }
+    // The normal final quote validator has run. Existing unresolved clinical
+    // review remains a text-only constraint, not a price authorization.
+    if(approvedPricingDecision?.pendingClinicalContinuation===true)reviewContinuationTextOnly=true;
     replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,
       original:originalModelReply,final:reply,outcome:flagged?"needs_human":bookingReady?"booking_ready":"normal"});
     // Freeze the same final text/media authority before submission. The
