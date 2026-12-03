@@ -38,3 +38,13 @@ test("only a verified truthy signed match quarantines a video",async()=>{
    assert.doesNotMatch(textWithoutVideo(language),/video|视频|影片|lihat video/i);
  }
 });
+
+test("quarantined follow-up retains the verified treatment without promising video",()=>{
+  assert.match(textWithoutVideo("en","脉冲波调理"),/Pulse Wave treatment/);
+  assert.match(textWithoutVideo("zh","脉冲波调理"),/脉冲波调理/);
+  assert.match(textWithoutVideo("ms","脉冲波调理"),/rawatan Pulse Wave/);
+  assert.equal(textWithoutVideo("en",null),textWithoutVideo("en"));
+  assert.equal(textWithoutVideo("en","未翻译疗程"),textWithoutVideo("en"));
+  for(const language of ["zh","en","ms"])
+    assert.doesNotMatch(textWithoutVideo(language,"脉冲波调理"),/video|视频|影片|lihat video/i);
+});
