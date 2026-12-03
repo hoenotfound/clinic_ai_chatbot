@@ -458,19 +458,19 @@ function selectCampaignReply({reply,fallback,history,customerText,language,now=D
   const locale=localeFor(history,text,language||campaignLanguage(history,text));
   const asked=campaignAmountRequested(text);
   if(!value||SCREENING.test(text))return fallback;
+  // An affirmative opening can turn a qualified availability answer into
+  // a misleading yes, even when the remaining facts are correct.
+  if(preserveNaturalReply && (isCampaignAvailabilityQuestion(text)||campaignDateScope(history,text,now)==="ordinary"||campaignDay(now)==="expired") &&
+    /(?:^|[\n。.!！])\s*(?:(?:hi(?: there)?|hello|hey|hai|helo|您好|你好)[,，!！\s]+)?[\s😊☺️💕]*(?:yes\b|of course\b|sure\b|certainly\b|absolutely\b|no problem\b|可以的?|没问题|沒問題|是的|boleh\b|ya\b|baik\b|[✅✔☑👍👌])/iu.test(value))return fallback;
   if(campaignDateScope(history,text,now)==="ordinary"||campaignDay(now)==="expired"){
     // Historical/ordinary-date answers may not inherit event pricing or
     // booking permission. Preserve only fact-equivalent, localized wording.
-    if(preserveNaturalReply &&
+    if(preserveNaturalReply && !/[?？]/u.test(value.replace(fallback,"")) &&
        !require("./replyLanguageGuard").clearReplyLanguageMismatch(value,locale) &&
        (require("./verifiedSpecialReply").verifiedEquivalentReply(value,fallback,{strictCourtesy:true}) ||
         require("./verifiedCopyPersonalization").verifiedCopyWithNaturalFraming(value,fallback,locale)))return reply;
     return fallback;
   }
-  // An affirmative opening can turn a qualified availability answer into
-  // a misleading yes, even when the remaining facts are correct.
-  if(preserveNaturalReply && isCampaignAvailabilityQuestion(text) &&
-    /(?:^|[\n。.!！])\s*(?:(?:hi|hello|hai|helo|您好|你好)[,，!！\s]+)?[\s😊☺️💕]*(?:yes\b|of course\b|sure\b|可以的?|没问题|沒問題|是的|boleh\b|ya\b|baik\b|[✅✔☑👍👌])/iu.test(value))return fallback;
   if(!asked&&scanMyrAmounts(value).length)return fallback;
   const {clearReplyLanguageMismatch}=require("./replyLanguageGuard");
   if(clearReplyLanguageMismatch(value,locale)||!campaignClaimsSafe(value,now))return fallback;
