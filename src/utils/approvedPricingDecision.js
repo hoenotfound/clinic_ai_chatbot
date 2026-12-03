@@ -197,7 +197,7 @@ function resolveApprovedPricingAssessment({
   return {
     decision: Object.freeze({
       ...candidate,
-      verifiedAdEchoServices: Object.freeze(verifiedAdEchoServices),
+      ...(verifiedAdEchoServices.length ? {verifiedAdEchoServices:Object.freeze(verifiedAdEchoServices)} : {}),
       ...(packageTermsSnapshot?{packageTermsSnapshot}:{}),
       ...(shared?{sharedOfferKey:shared.key}:{}),
       prices: Object.freeze(prices.map(p=>Object.freeze({...p}))),
