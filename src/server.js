@@ -3580,8 +3580,8 @@ async function processIncomingMessage(
           flagged=true;reviewRequired=corrected.outcome!=="needs_human";
           reviewType=reviewRequired?"clinical":null;
           languageCheckedModelReply=corrected.text;
-          modelPricingIntent={structured:true,outcome:corrected.outcome,reviewType};
-          reply=corrected.text;
+          modelPricingIntent={structured:true,outcome:corrected.outcome,reviewType,currentRoutineClinicalVeto:reviewRequired};
+          reply=reviewRequired?corrected.text:fallbackHandoffReply(text,null,{language:mediaLanguage});
           bookingReady=false;priceQuery=false;packageQuery=false;
           serviceQuery=false;serviceQuerySource=null;details=null;
           acceptedSalesDecision=null;reviewCorrectionInput=null;
@@ -3606,7 +3606,7 @@ async function processIncomingMessage(
     if (flagged && reviewRequired) {
       // The structured model category may clarify administrative intent,
       // but independently detected clinical concerns still take precedence.
-      const category=categorizeAiReview(text,reviewType,{trustStructuredInformation:
+      const category=modelPricingIntent?.currentRoutineClinicalVeto===true?"clinical":categorizeAiReview(text,reviewType,{trustStructuredInformation:
         naturalReplyAuthority && ((modelPricingIntent?.structured===true &&
         modelPricingIntent.outcome==="review_required" && modelPricingIntent.reviewType==="information") ||
         (languageReviewRequired && reviewType==="information"))});
@@ -3630,7 +3630,7 @@ async function processIncomingMessage(
         const selected=await resolveReviewAcknowledgement({
           category,language:mediaLanguage,requireContext:true,allowGenericFallback:false,
           context:{structuredReview,persisted:true,draft:languageCheckedModelReply,
-            customerText:text,history:commercialHistory,allowCorrection:Boolean(reviewCorrectionInput)},
+            customerText:text,history:commercialHistory,allowCorrection:Boolean(reviewCorrectionInput),confirmedClinical:modelPricingIntent?.currentRoutineClinicalVeto===true},
           fallback:clinicalAcknowledgement,requiredSafetyText,
           regenerate:reviewCorrectionInput && (!canSendAutomatedReply || canSendAutomatedReply())
             ? async()=>{
@@ -3649,7 +3649,7 @@ async function processIncomingMessage(
         if (clearReplyLanguageMismatch(clinicalAcknowledgement,mediaLanguage)) {
           clinicalAcknowledgement = urgentSafety
             ? fallbackHandoffReply(text, null, {urgent:true,language:mediaLanguage})
-            : naturalReplyAuthority ? safeReviewFailureReply(category,mediaLanguage) : recordedReviewAcknowledgement(category,mediaLanguage);
+            : naturalReplyAuthority ? safeReviewFailureReply(category,mediaLanguage,{customerText:text,confirmedClinical:modelPricingIntent?.currentRoutineClinicalVeto===true}) : recordedReviewAcknowledgement(category,mediaLanguage);
         }
         if(!clinicalAcknowledgement){
           replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"review_required"});
