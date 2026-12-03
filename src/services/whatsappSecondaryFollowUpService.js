@@ -1180,7 +1180,7 @@ async function runOnce({
       // service reminder in the verified customer language. Do not bypass an
       // identity/policy failure, fabricate a treatment, or retry a sent slot.
       let outboundText=videoWasQuarantined
-        ?textWithoutVideo(replyLanguage):safeText;
+        ?textWithoutVideo(replyLanguage,followupTreatment):safeText;
       let aiMode=null;
       let appointmentConversation=[];
       phase="ai_generation";
