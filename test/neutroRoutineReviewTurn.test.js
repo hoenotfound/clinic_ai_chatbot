@@ -137,6 +137,9 @@ test("production sequence uses shared price approval, formatter and final quote 
  assert.doesNotMatch(later.reply,/RM\d+/u);
  const freqHistory=[...afterHistory,frequencyTurn];
  assert.equal(routineReviewTurnKind({customerText:frequencyTurn.content,history:freqHistory,now:frequencyTurn.pricingCreatedAtMs}),"frequency");
+ const frequencyPlan=routineReviewFactPlan({kind:"frequency",config,customerText:frequencyTurn.content,history:freqHistory,now:frequencyTurn.pricingCreatedAtMs});
+ assert.match(frequencyPlan.reply,/初期.*每周1次/u);
+ assert.match(frequencyPlan.reply,/个人情况.*评估/u);
 });
 test("pending clinical continuation changes state before shared final send instead of sending directly",async()=>{
  const fs=require("node:fs"),vm=require("node:vm");
