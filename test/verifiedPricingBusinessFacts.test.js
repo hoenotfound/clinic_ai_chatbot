@@ -259,10 +259,22 @@ test("AI-led mixed replies reuse verified full weekly schedule rather than appen
   const args={...configured,hours,language,customerText,reply,preserveVerifiedSchedule:true};
   assert.equal(appendRequestedBusinessFacts(args),reply);
   assert.notEqual(appendRequestedBusinessFacts({...args,preserveVerifiedSchedule:false}),reply);
-  for(const bad of [schedule.replace("8pm","9pm"),schedule.split("\n").slice(0,-1).join("\n"),schedule+"\n"+(language==="zh"?"星期一也可以预约。":"Appointments available on Monday.")]){
+  const contradiction=language==="zh"?"星期一也营业。":language==="ms"?"Kami juga buka pada Isnin.":"We are also open on Monday.";
+  for(const bad of [schedule.replace("8pm","9pm"),schedule.split("\n").slice(0,-1).join("\n"),schedule+"\n"+contradiction,schedule+"\n\n"+contradiction,schedule+"\n\n"+schedule]){
    const original="3D RM488\n\n"+bad;
-   assert.notEqual(appendRequestedBusinessFacts({...args,reply:original}),original);
+   const corrected=appendRequestedBusinessFacts({...args,reply:original});
+   assert.equal(corrected,"3D RM488\n\n"+facts.reply);
+   assert.equal(appendRequestedBusinessFacts({...args,reply:corrected}),corrected);
   }
+  const serviceInfo=language==="zh"?"护理需约90分钟。":language==="ms"?"Rawatan mengambil masa 90 minit.":"Treatment takes about 90 minutes.";
+  const mixed="3D RM488\n"+serviceInfo+"\n"+schedule.replace("8pm","9pm")+"\n"+configured.branches[0].address;
+  const corrected=appendRequestedBusinessFacts({...args,reply:mixed});
+  assert.ok(corrected.includes("3D RM488"));
+  assert.ok(corrected.includes(serviceInfo));
+  assert.ok(corrected.includes(configured.branches[0].address));
+  assert.doesNotMatch(corrected,/9pm/u);
+  assert.equal(corrected.split(facts.reply).length-1,1);
+  assert.equal(appendRequestedBusinessFacts({...args,reply:corrected}),corrected);
   assert.equal(appendRequestedBusinessFacts({...args,customerText:"3D多少钱？"}),reply);
  }
 });
