@@ -37,6 +37,12 @@ function routineReviewTurnKind({customerText,history,now=Date.now()}={}){
   if(HOURS.test(current)||isBusinessLocationQuestion(current))return "administrative";
   const amount=AMOUNT_CONFIRM.exec(current);
   if(amount||AFTER.test(current)){
+    if(!amount){
+      const previous=(Array.isArray(history)?history:[]).filter(turn=>turn?.role==="user");
+      if(pricingMessageText(previous.at(-1)).trim()===current)previous.pop();
+      const last=pricingMessageText(previous.at(-1)).trim();
+      if(!AMOUNT_CONFIRM.test(last)&&!hasExplicitPriceRequest(last))return null;
+    }
     const anchor=recentPriceAnchor(history,current,now);
     if(!anchor)return null;
     if(amount&&!new RegExp("\\b(?:RM|MYR)\\s*"+(amount[1]||amount[2]||amount[3])+"\\b","iu").test(anchor))return null;
