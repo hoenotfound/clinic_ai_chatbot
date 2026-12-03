@@ -526,11 +526,11 @@ function hasMismatchedPackageQuantity(reply,prices){
     一:1,两:2,兩:2,二:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10};
   const patterns=[
     /\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|both)\s+(?:(?:available|current|different|promotional)\s+)?(?:packages?|options?)\b/gu,
-    /(?:\b(?:pakej|pilihan)\s+(\d+|satu|dua|tiga|empat|lima|enam|tujuh|lapan|sembilan|sepuluh)\b|\b(\d+|satu|dua|tiga|empat|lima|enam|tujuh|lapan|sembilan|sepuluh)\s+(?:pakej|pilihan)\b)/gu,
+    /\b(\d+|satu|dua|tiga|empat|lima|enam|tujuh|lapan|sembilan|sepuluh)\s+(?:pakej|pilihan)\b/gu,
     /(\d+|[一两兩二三四五六七八九十])\s*(?:个|個|项|項|种|種|款|套)?\s*(?:配套|套餐|选项|選項)/gu
   ];
   return patterns.some(pattern=>[...value.matchAll(pattern)].some(match=>{
-    const word=match[1]||match[2];
+    const word=match[1];
     return (Object.hasOwn(words,word)?words[word]:Number(word))!==count;
   }));
 }
