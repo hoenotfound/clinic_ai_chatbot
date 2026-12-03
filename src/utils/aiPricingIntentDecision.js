@@ -283,10 +283,34 @@ function verifiedMetaAdPriceAnchor({
       metaAdContext, now,
     });
   }
-  if (!metaAdContext || !["creative", "ad_name"].includes(metaAdContext.serviceHintSource))
-    return null;
+  if (!metaAdContext) return null;
+  const hasHint = ["creative", "ad_name"].includes(metaAdContext.serviceHintSource);
+  if (metaAdContext.serviceHintSource && !hasHint) return null;
+  const activeNames = new Set(getActivePromotions(promotions, new Date(now))
+    .filter(p => p?.sendOnPriceQuery === true).map(p => p.linkedService));
+  let hint = hasHint ? metaAdContext.serviceHint : null;
+  // A first-touch first-trial price enquiry can refer to a clearly titled
+  // offer in the actual ad body, even if its headline names an unpriced
+  // technique. Require an explicit bracketed offer title, exactly one
+  // advertised priced service and no previous customer/staff interaction.
+  // Never promote a CRM label, a model guess or a generic multi-service ad.
+  const firstTurn = Array.isArray(conversationHistory) &&
+    conversationHistory.length === 1 &&
+    conversationHistory[0]?.role === "user";
+  if (firstTurn && isFirstTrialAmountQuestion(customerText) &&
+      (!hint || (services.some(s => s?.name === hint) && !activeNames.has(hint)))) {
+    const body = String(metaAdContext.body || "");
+    const titled = [...body.matchAll(/【([^】]{1,80})】/gu)]
+      .flatMap(m => matchingMetaAdCreativeServices({body:m[1]}, services, serviceAliases))
+      .filter(service => activeNames.has(service));
+    const named = [...new Set(titled)];
+    const creativePriced = matchingMetaAdCreativeServices(metaAdContext, services, serviceAliases)
+      .filter(service => activeNames.has(service));
+    if (named.length === 1 && creativePriced.length === 1 &&
+        named[0] === creativePriced[0]) hint = named[0];
+  }
   const adService = services.filter(s =>
-    String(s?.name || "").trim() === metaAdContext.serviceHint);
+    String(s?.name || "").trim() === hint);
   if (adService.length !== 1) return null;
   const name = adService[0].name;
   const attributedAtMs = Date.parse(String(metaAdContext.attributedAt || ""));
