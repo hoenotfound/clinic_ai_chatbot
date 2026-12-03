@@ -75,10 +75,15 @@ test("real server manual-only block persists reviews and generic attention witho
  const start=server.indexOf("    if (secondaryInboxOnly && !mediaType && !unsupportedType)");
  const end=server.indexOf("    if (unsupportedType)",start);
  const block=server.slice(start,end);
- const run=async(text,{alreadyAnswered=false,needsAttention=false,mode="ai",writeFailure=false}={})=>{
+ const run=async(text,{alreadyAnswered=false,needsAttention=false,mode="ai",writeFailure=false,recoveryBlocked=false,recoveryWriteFailure=false}={})=>{
   const calls=[];
   const ctx={
    secondaryInboxOnly:true,mediaType:null,unsupportedType:null,persistingManualAttention:false,
+   preserveBlockedRecovery:async(owner)=>{
+    if(recoveryWriteFailure)throw Error("recovery review unavailable");
+    if(recoveryBlocked){calls.push(["recovery_review",owner.id]);return true;}
+    return false;
+   },
    manualOnlySecondaryAttention,incoming:{text},contact:{id:17,mode,needs_attention:needsAttention},
    savedInbound:{id:94,created_at:"2026-11-25T07:11:49Z"},wasFirstMessage:false,keywordReason:null,
    messagesRepo:{hasStaffReplyAfter:async(...args)=>{calls.push(["check",...args]);return alreadyAnswered;}},
@@ -99,6 +104,11 @@ test("real server manual-only block persists reviews and generic attention witho
   assert.match(calls.at(-1)[1],/reason=ai_audience_excluded/);
   assert.doesNotMatch(calls.at(-1)[1],/宝宝|配套/);
  }
+ const blocked=await run("3D 多少钱",{needsAttention:true,recoveryBlocked:true});
+ assert.equal(blocked.calls.length,1);
+ assert.equal(blocked.calls[0][0],"recovery_review");
+ assert.equal(blocked.calls[0][1],17);
+ await assert.rejects(run("3D 多少钱",{recoveryWriteFailure:true}),/recovery review unavailable/);
  const confirmation=await run("Confirm on 5/12?");
  assert.equal(confirmation.calls[1][0],"attention");
  assert.equal(confirmation.calls[1][4].unansweredInboundId,94);
