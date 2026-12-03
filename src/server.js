@@ -3009,6 +3009,7 @@ async function processIncomingMessage(
         reply = appendRequestedBusinessFacts({
           customerText: text, reply, language: mediaLanguage,
           branches: clinicConfig.branches, hours: clinicConfig.hours,
+          preserveVerifiedSchedule:naturalReplyAuthority,
         });
         replyOverrideAudit.change("appendRequestedBusinessFacts",beforeBusinessFacts,reply);
       }
@@ -4026,7 +4027,7 @@ async function processIncomingMessage(
       !isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)&&
       !staffPriceConflict&&!rejectedModelPricing&&!rm68CampaignContinuationTextOnly&&!reviewContinuationTextOnly&&!fixedAdFirstReply){
       const beforeFacts=reply;
-      reply=appendRequestedBusinessFacts({customerText:text,reply,language:mediaLanguage,branches:clinicConfig.branches,hours:clinicConfig.hours});
+      reply=appendRequestedBusinessFacts({customerText:text,reply,language:mediaLanguage,branches:clinicConfig.branches,hours:clinicConfig.hours,preserveVerifiedSchedule:naturalReplyAuthority});
       replyOverrideAudit.change("finalRequestedBusinessFacts",beforeFacts,reply);
     }
     let validatedOrdinaryQuote=null;
@@ -4060,7 +4061,7 @@ async function processIncomingMessage(
         const repairedValid=repaired && finalApprovedQuoteStatus(repaired,approvedPricingDecision,quoteContext)==="quoted";
         reply=appendRequestedBusinessFacts({customerText:text,
           reply:[repairedValid?repaired:safeText,verifiedPricingNonPriceGuidance].filter(Boolean).join("\n\n"),
-          language:mediaLanguage,branches:clinicConfig.branches,hours:clinicConfig.hours});
+          language:mediaLanguage,branches:clinicConfig.branches,hours:clinicConfig.hours,preserveVerifiedSchedule:naturalReplyAuthority});
         if(!repairedValid){
           reviewContinuationTextOnly=true;
           priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
