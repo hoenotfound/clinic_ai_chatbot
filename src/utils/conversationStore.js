@@ -243,7 +243,7 @@ async function getHistoryForContact(contactId, { throughMessageId = null } = {})
 // One bounded page and a seven-day cut-off. If the relevant window is
 // truncated, reject the recovery rather than overlooking older staff/topic
 // messages. This does not authorize or send a message by itself.
-async function getPricingHistoryForContact(contactId, { throughMessageId, currentPromotionEnquiry = false } = {}) {
+async function getPricingHistoryForContact(contactId, { throughMessageId, currentPromotionEnquiry = false, includeOrdinaryHistory = false } = {}) {
   const boundary = Number(throughMessageId);
   if (!Number.isSafeInteger(boundary) || boundary < 1) return null;
   const page = await messagesRepo.getMessagePageForContact(contactId, {
@@ -251,8 +251,11 @@ async function getPricingHistoryForContact(contactId, { throughMessageId, curren
   });
   const rows = page.rows || [];
   if (!rows.length || Number(rows.at(-1).id) !== boundary) return null;
-  // Only an explicit current promotion enquiry opts into the longer window.
-  const earliest = Date.now() - (currentPromotionEnquiry===true?30:7) * 24 * 60 * 60 * 1000;
+  // Derive each complete evidence window independently from the same page.
+  // An incomplete 30-day window must not invalidate an otherwise complete 7-day window.
+  const now = Date.now();
+  function historyWithin(days) {
+  const earliest = now - days * 24 * 60 * 60 * 1000;
   const oldestAt = new Date(rows[0].created_at).getTime();
   if (!Number.isFinite(oldestAt) || (page.hasMore && oldestAt >= earliest))
     return null;
@@ -274,6 +277,10 @@ async function getPricingHistoryForContact(contactId, { throughMessageId, curren
       ? STAFF_HISTORY_PREFIX + aiContextTextForRow(row)
       : aiContextTextForRow(row),
   }, row));
+  }
+  if (currentPromotionEnquiry === true && includeOrdinaryHistory === true)
+    return { ordinaryHistory: historyWithin(7), currentPromotionHistory: historyWithin(30) };
+  return historyWithin(currentPromotionEnquiry === true ? 30 : 7);
 }
 
 async function getHistory(waId) {
