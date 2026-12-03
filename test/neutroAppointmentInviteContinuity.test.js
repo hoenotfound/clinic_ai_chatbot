@@ -234,18 +234,63 @@ test("compact clock uses only an independently delivered scheduling question in 
  assert.equal(adaptNeutroAppointmentInvitation({...args,message:already,preserveNaturalReply:true,conversation:history}),already);
 });
 
-test("secondary sender applies shared timing only to non-campaign copy before final sender check",()=>{
+test("secondary sender applies shared timing only to non-campaign copy before final sender check",async()=>{
  const vm=require("node:vm");
  const source=fs.readFileSync(path.join(__dirname,"../src/services/whatsappSecondaryFollowUpService.js"),"utf8");
  const start=source.indexOf("      if(slot===20&&!campaignReminder){");
  const end=source.indexOf("      // Keep service-window reminders",start);
  assert.ok(start>=0&&end>start);
- const run=(customer_texts,campaignReminder=null,appointmentConversation=[])=>vm.runInNewContext(
-  "(function(){let outboundText=message;"+source.slice(start,end)+";return outboundText;})()",
-  {message:replyZh,slot:20,campaignReminder,candidate:{customer_texts},replyLanguage:"zh",clinicConfig:neutro,
-   aiMode:"ai_personalized",appointmentConversation,adaptNeutroAppointmentInvitation,resolveAiReplyAuthorityMode:()=>"enabled"});
- assert.match(run(["下午3点","星期六"]),/确认是否有预约名额/u);
- assert.equal(run(["星期三不方便","星期三"]),replyZh);
- assert.equal(run(["下午3点","星期六"],{message:replyZh}),replyZh);
+ const run=async(customer_texts,campaignReminder=null,appointmentConversation=[],first_reply_text=null)=>{
+  let failure=null;
+  const message=await vm.runInNewContext(
+   "(async function(){let outboundText=message;for(let i=0;i<1;i++){"+source.slice(start,end)+";return outboundText;}return null;})()",
+   {message:replyZh,slot:20,campaignReminder,candidate:{customer_texts,first_reply_text},replyLanguage:"zh",clinicConfig:neutro,
+    aiMode:"ai_personalized",appointmentConversation,adaptNeutroAppointmentInvitation,resolveAiReplyAuthorityMode:()=>"enabled",
+    followUpCopyViolation,fail:async(code)=>{failure=code;}});
+  return {message,failure};
+ };
+ const complete=await run(["下午3点","星期六"]);
+ assert.match(complete.message,/确认是否有预约名额/u);
+ assert.equal((await run(["星期三不方便","星期三"])).message,replyZh);
+ assert.equal((await run(["下午3点","星期六"],{message:replyZh})).message,replyZh);
+ const recent=[{role:"user",content:"下午3点"},{role:"assistant",content:complete.message,delivery_status:"sent"}];
+ const duplicate=await run(["下午3点","星期六"],null,recent);
+ assert.equal(duplicate.message,null);
+ assert.equal(duplicate.failure,"repeated_unanswered_message");
+ const fixedDuplicate=await run(["下午3点","星期六"],null,[],complete.message);
+ assert.equal(fixedDuplicate.failure,"repeated_unanswered_message");
+ assert.match((await run(["下午3点","星期六"],null,[...recent,{role:"user",content:"下午3点"}])).message,/确认是否有预约名额/u);
  assert.match(source.slice(end,end+350),/if\(!await preSendCheck\(\)\)/u);
+});
+
+test("natural appointment questions and opening-hours checks use timestamped customer evidence",()=>{
+ const hours={weekly:{monday:null,tuesday:{open:"10:00",close:"20:00"},wednesday:{open:"10:00",close:"20:00"},
+   thursday:{open:"10:00",close:"20:00"},friday:{open:"10:00",close:"20:00"},
+   saturday:{open:"10:00",close:"18:00"},sunday:{open:"10:00",close:"18:00"}}};
+ const businessConfig={...neutro,hours};
+ const now=new Date("2026-12-03T01:00:00Z");
+ const args={message:replyZh,businessConfig,now,receivedAt:now,preserveNaturalReply:true};
+ for(const [language,message,customerTexts,expected] of [
+   ["zh",replyZh,["星期六","请问下午3点可以吗？"],/确认是否有预约名额/u],
+   ["en",replyEn,["Saturday","Can I visit at 3pm?"],/check the day and time/iu],
+   ["ms",replyMs,["Sabtu","Boleh datang pukul 3pm?"],/semak hari dan masa/iu],
+   ["zh",replyZh,["星期六","晚上9点"],/不在营业时段内/u],
+   ["en",replyEn,["Monday","10am"],/closed on monday/iu],
+   ["ms",replyMs,["Sabtu","9pm"],/di luar waktu operasi/iu],
+ ]){
+   const result=adaptNeutroAppointmentInvitation({...args,language,message,customerTexts});
+   assert.match(result,expected);
+   assert.doesNotMatch(result,/已确认预约|appointment is booked/u);
+ }
+ // Use the date when the customer actually said "tomorrow", not a new
+ // tomorrow calculated 20 hours later when the reminder is processed.
+ const past=adaptNeutroAppointmentInvitation({...args,customerTexts:["明天","下午3点"],
+   customerTimes:["2026-12-01T01:00:00Z","2026-12-01T01:01:00Z"]});
+ assert.match(past,/时间已经过了/u);
+ const changed=adaptNeutroAppointmentInvitation({...args,customerTexts:["星期六","晚上9点","下午3点"]});
+ assert.match(changed,/确认是否有预约名额/u);
+ const latestInvalid=adaptNeutroAppointmentInvitation({...args,customerTexts:["星期六下午3点","晚上9点"]});
+ assert.match(latestInvalid,/不在营业时段内/u);
+ const natural="我们可以安排1对1评估。\n请问几点比较方便？";
+ assert.equal(adaptNeutroAppointmentInvitation({...args,message:natural,customerTexts:["星期六"]}),natural);
 });
