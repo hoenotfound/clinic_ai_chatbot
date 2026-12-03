@@ -3,13 +3,15 @@
 // A customer can request a current First Trial/promotion without asking an
 // explicit monetary question. This only supplies customer-led intent and a
 // bounded, independently selected treatment. It never supplies prices or media.
-const { stripFutureFollowUpPermission, hasExplicitPackageOptionsRequest } = require("./customerEnquiryEvidence");
+const { stripFutureFollowUpPermission, hasExplicitPackageOptionsRequest, hasExplicitPriceRequest,
+  hasFuturePromotionPermissionWithoutPrice, isGenericEnglishAmountQuestion, isGenericChineseFeeQuestion,
+  isStandalonePriceQuestion } = require("./customerEnquiryEvidence");
 const { safeServiceFromCustomer } = require("./initialOfferReplyGuard");
 const { serviceCandidates, findServicesInText } = require("./conversationPromptContext");
 const { isVerifiedStaffTurn } = require("./priceFollowUpContext");
 const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 
-const OFFER = /(?:优惠|優惠|促销|促銷|特价|特價|折扣|体验价|體驗價|\b(?:promos?|promosi|tawaran|diskaun|promotions?|offers?|discounts?|deals?|first[\s-]*(?:try|trial)|trial[\s-]*(?:offer|price))\b)/iu;
+const OFFER = /(?:优惠|優惠|促销|促銷|特价|特價|折扣|体验价|體驗價|好康|\b(?:promos?|promosi|tawaran|diskaun|promotions?|offers?|discounts?|deals?|first[\s-]*(?:try|trial)|trial[\s-]*(?:offer|price))\b)/iu;
 const SHORT_OFFER = /^(?:优惠|優惠|促销|促銷|特价|特價|first[\s-]*(?:try|trial)|promo|promosi|promotion|offer|discount)[\s?？!！。~]*$/iu;
 const DIRECT_REQUEST = /(?:[?？]|吗|嗎|呢|(?:有|有什么|有什麼|有没有|有沒有|想|请问|請問|麻烦|麻煩|发我|發我|给我|給我).{0,65}(?:优惠|優惠|促销|促銷|特价|特價|折扣|first[\s-]*(?:try|trial))|\b(?:any|have|has|available|what|which|show|send|can|could|do|does|ada|boleh|nak|mahu)\b)/iu;
 const FUTURE_ONLY = /(?:以后|以後|之后|之後|将来|將來|未来|未來|下个月|下個月|下次有|有优惠再|有優惠再|到时候|到時候|\b(?:next\s+(?:month|time)|later|in\s+the\s+future|when\s+(?:there(?:'s| is)|available))\b)/iu;
@@ -126,15 +128,46 @@ const RETURNING_OFFER_DAYS=30;
 // Unknown subjects (e.g. a massage promotion), quantities, future dates,
 // specific fees and explicit topic changes must not revive an older topic.
 function isGenericCurrentPromotionQuestion(text){
-  const current=String(text||"").normalize("NFKC").trim();
+  // Remove conversational particles only at the end, never a subject.
+  const current=String(text||"").normalize("NFKC").trim()
+    .replace(/\s+(?:ah|ar|lah|leh|lor|ya|x|tak|ke|pls|plz)(?=[\s?？.!！]*$)/iu,"");
   if(!current||current.length>115||FUTURE_ONLY.test(current)||DECLINE.test(current)||
      COMMENT_ONLY.test(current)||RESET.test(current)||
      /(?:\b(?:bulan depan|minggu depan|nanti|kelak|akan datang|last month|previous|expired|past|next|tomorrow|not|no|never|tak nak|tidak mahu|jangan)\b|上个月|上個月|之前|过期|過期|去年|明年|没有兴趣|沒有興趣)/iu.test(current)||
-     !OFFER.test(current)||!isCurrentOfferEnquiry(current))return false;
-  const genericChinese=/(?:这个月|這個月|本月|这一次|這一次|这次|這次|现在|現在|目前|近期|最近|今天|今日|还有|還有|有没有|有沒有|有什么|有什麼|什么|什麼|哪些|哪种|哪種|哪项|哪項|请问|請問|想了解|想知道|想问|想問|可以|能否|麻烦|麻煩|发给我|發給我|发我|發我|给我|給我|看看|看下|了解|最新|新的|优惠|優惠|促销|促銷|特价|特價|折扣|体验价|體驗價|配套|套餐|活动|活動|福利|您好|你好|我们|我們|你们|你們|店里|店裡|有|的|呢|吗|嗎|呀|啊|哦|啦|哈)/gu;
-  const genericWords=/\b(?:hi|hello|hey|please|what|which|are|is|there|any|do|does|you|have|has|got|can|could|i|we|see|know|ask|about|show|send|tell|me|us|the|your|our|current|latest|new|special|available|now|this|month|currently|today|at|moment|promo|promos|promotion|promotions|offer|offers|discount|discounts|deal|deals|packages?|for|hai|boleh|tahu|nak|mahu|apa|ada|promosi|tawaran|diskaun|semasa|terkini|sekarang|bulan|ini|hari|tak|ke|ya|yang|lain|lagi|saya|kami|anda|pakej|masih)\b/giu;
+     !OFFER.test(current)||!isCurrentOfferEnquiry(current,{modelOfferQuery:true}))return false;
+  const genericChinese=/(?:这个月|這個月|本月|这一次|這一次|这次|這次|现在|現在|目前|近期|最近|今天|今日|还有|還有|有没有|有沒有|有什么|有什麼|什么|什麼|哪些|哪种|哪種|哪项|哪項|请问|請問|想了解|想知道|想问|想問|可以|能否|麻烦|麻煩|发给我|發給我|发我|發我|给我|給我|看看|看下|了解|最新|新的|优惠|優惠|促销|促銷|特价|特價|折扣|体验价|體驗價|配套|套餐|活动|活動|福利|好康|亲|親|您好|你好|我们|我們|你们|你們|店里|店裡|有|的|呢|吗|嗎|呀|啊|哦|啦|哈)/gu;
+  const genericWords=/\b(?:hi|hello|hey|please|what|which|are|is|there|any|do|does|you|have|has|got|can|could|i|we|see|know|ask|about|show|send|tell|me|us|the|your|our|current|latest|new|special|available|now|this|month|currently|today|at|moment|promo|promos|promotion|promotions|offer|offers|discount|discounts|deal|deals|packages?|for|hai|boleh|tahu|nak|mahu|apa|ada|promosi|tawaran|diskaun|semasa|terkini|sekarang|bulan|ini|hari|tak|ke|ya|yang|lain|lagi|saya|kami|anda|pakej|masih|pic|pics|picture|pictures|image|images|photo|photos|poster|graphic|graphics|flyer|pls|plz)\b/giu;
   return !current.replace(genericChinese,"").replace(genericWords,"")
     .replace(/[\s\p{P}\p{Extended_Pictographic}\uFE0F\u200D]+/gu,"");
+}
+// A bounded, subject-free current amount question can reopen verified
+// treatment context. Never infer a treatment from a bare quantity, a
+// repeat-session price question, a budget, or a different fee.
+function isGenericCurrentPriceQuestion(value){
+  const text=String(value||"").normalize("NFKC").trim()
+    .replace(/\s+(?:ah|ar|lah|leh|lor|ya|pls|plz)(?=[\s?？.!！]*$)/iu,"");
+  if(!text||text.length>115||FUTURE_ONLY.test(text)||DECLINE.test(text)||RESET.test(text)||
+    hasClinicalMediaRisk(text)||hasFuturePromotionPermissionWithoutPrice(text)||
+    !hasExplicitPriceRequest(text)||
+    /(?:之后|之後|过后|過後|下次|第二次|续费|續費|原价|原價|订金|訂金|押金|预算|預算|免费|免費|\b(?:after|subsequent|repeat|normal|regular|deposit|budget|free|previous|last|next|no|not|never|refund|consultation|assessment)\b)/iu.test(text))return false;
+  // Generic amount helpers already enforce question scope. The additional
+  // reference forms are deliberately whole-message matches.
+  return isGenericEnglishAmountQuestion(text)||isGenericChineseFeeQuestion(text)||
+    isStandalonePriceQuestion(text)||
+    /^(?:(?:请问|請問|想问|想問|想了解|现在|現在|目前|之前那个|之前那個|这个|這個|那个|那個)\s*){0,3}(?:多少钱|多少錢|几多钱|幾多錢|几钱|幾錢|什么价|什麼價|价钱|價錢|价格|價格|收费|收費|费用|費用)(?:\s*(?:多少|如何|怎么|怎麼|呢|呀|啊|哦|吗|嗎|一下|看看))*[\s?？.!！。]*$/iu.test(text)||
+    /^(?:(?:hi|hello|please|pls)\s+)?(?:how much(?:\s+(?:is|for)\s+(?:this|that|it))?|(?:can|could)\s+(?:you\s+)?(?:send|share|show)(?:\s+me)?\s+(?:the\s+)?(?:pricing|price)(?:\s+(?:pic|picture|image|graphic|poster))?|(?:price|pricing)\s+(?:pic|picture|image|graphic|poster)|(?:berapa|brp|brapa)\s+(?:harga|rm|kos|ringgit)(?:\s+(?:ini|itu))?|harga\s+(?:berapa|brp|brapa))[\s?？.!！]*$/iu.test(text);
+}
+// Clinic-wide lists, relative affordability questions and seasonal offers
+// need selection/clarification, not an automatic quote for an old topic.
+function isBroadCommercialQuestion(value){
+  const text=String(value||"").normalize("NFKC").trim();
+  if(!text||text.length>450||FUTURE_ONLY.test(text)||DECLINE.test(text)||COMMENT_ONLY.test(text)||
+     hasClinicalMediaRisk(text)||hasFuturePromotionPermissionWithoutPrice(text)||
+     /(?:不要|不用|不需要|拒绝|拒絕|退款|取消|\b(?:stop|unsubscribe|no|not|don't|do not|refund|cancel|deposit)\b)/iu.test(text))return false;
+  return /(?:价目表|價目表|收费表|收費表|(?:全部|所有|其他|其它)(?:疗程|療程|护理|護理|优惠|優惠|促销|促銷).{0,25}(?:收费|收費|价格|價格|价钱|價錢|多少|优惠|優惠)|(?:有|有没有|有沒有).{0,12}(?:便宜|实惠|實惠).{0,12}(?:吗|嗎|配套|套餐|的)|(?:圣诞|聖誕|新年|农历新年|農曆新年).{0,12}(?:优惠|優惠|促销|促銷)|\b(?:price|pricing|rate)\s*list\b|\b(?:all|other)\s+(?:your\s+)?(?:promotions?|promos?|offers?|prices?|deals?)\b|\b(?:any|have|got|is there|do you have)\b.{0,25}\b(?:cheaper|more affordable|budget-friendly)\b|\b(?:any|have|got|what)\b.{0,25}\b(?:xmas|christmas|cny|new year)\b.{0,20}\b(?:deals?|promos?|promotions?|offers?)\b|\b(?:senarai\s+harga|semua\s+(?:promosi|harga)|ada\s+(?:pakej\s+)?(?:lebih\s+)?murah)\b)/iu.test(text);
+}
+function isGenericCurrentCommercialQuestion(text){
+  return isGenericCurrentPromotionQuestion(text)||isGenericCurrentPriceQuestion(text);
 }
 // Only a focused promotion selection question can bridge a bare service
 // answer. This is also used by the text guard to retain valid AI wording.
@@ -160,7 +193,7 @@ function resolveClarifiedCurrentOfferService({customerText,conversationHistory=[
   const current=String(customerText||"").normalize("NFKC").trim();
   if(earlier?.role!=="user"||question?.role!=="assistant"||last?.role!=="user"||
      String(last.content||"").normalize("NFKC").trim()!==current||
-     !isGenericCurrentPromotionQuestion(earlier.content)||!isCurrentPromotionClarification(question.content)||
+     !(isGenericCurrentCommercialQuestion(earlier.content)||isBroadCommercialQuestion(earlier.content))||!isCurrentPromotionClarification(question.content)||
      question.pricingDeliveredBotMessage!==true||question.verifiedOutboundImageUrl||
      isVerifiedStaffTurn(question)||hasClinicalMediaRisk(current))return null;
   const times=[earlier,question,last].map(t=>t.pricingCreatedAtMs);
@@ -185,7 +218,7 @@ function resolveClarifiedCurrentOfferService({customerText,conversationHistory=[
 }
 function resolveReturningCurrentOfferService({customerText,conversationHistory=[],services=[],serviceAliases=[],now=Date.now()}={}){
   const current=String(customerText||"").normalize("NFKC").trim();
-  if(!Number.isFinite(now)||!isGenericCurrentPromotionQuestion(current))return null;
+  if(!Number.isFinite(now)||!isGenericCurrentCommercialQuestion(current))return null;
   const turns=Array.isArray(conversationHistory)?conversationHistory:[];
   if(turns.length<3||turns.length>100||turns.at(-1)?.role!=="user"||
      String(turns.at(-1).content||"").normalize("NFKC").trim()!==current)return null;
@@ -210,7 +243,7 @@ function resolveReturningCurrentOfferService({customerText,conversationHistory=[
     const t=before[i],raw=pricingMessageText(t).trim();
     if(isVerifiedStaffTurn(t)||!raw)return null;
     if(t.role!=="user")continue;
-    if(++userCount>8||hasClinicalMediaRisk(raw)||isExplicitStaffRequest(raw)||isActiveSafetyConcern(raw)||checkKeywordTriggers(raw))return null;
+    if(++userCount>100||hasClinicalMediaRisk(raw)||isExplicitStaffRequest(raw)||isActiveSafetyConcern(raw)||checkKeywordTriggers(raw))return null;
     const request=stripFutureFollowUpPermission(raw).text.trim();
     const names=[...new Set(findServicesInText(request,candidates))];
     if(names.length>1)return null;
@@ -231,15 +264,14 @@ function resolveReturningCurrentOfferService({customerText,conversationHistory=[
        /(?:按摩|皮肤|皮膚|胸部|乳房|其他|另外|疗程以外|\b(?:massage|breast|different|another|other treatment)\b)/iu.test(raw))return null;
   }
   if(!selected)return null;
-  // This extended recovery is for customers actually re-engaged by a
-  // delivered follow-up. Only a delivered non-follow-up explanation can
-  // establish the original selection; a CRM label or ad cannot.
+  // A customer can reopen their own discussion without receiving a
+  // scheduled follow-up. Require the original delivered explanation;
+  // neither the old CRM label nor an advertisement can establish selection.
   const between=before.slice(anchor+1),firstUser=between.findIndex(t=>t.role==="user");
   const initial=between.slice(0,firstUser<0?between.length:firstUser);
   if(!initial.some(t=>t.role==="assistant"&&t.pricingDeliveredBotMessage===true&&
        !t.verifiedOutboundImageUrl&&findServicesInText(pricingMessageText(t),candidates).includes(selected.name)))return null;
-  const lastCustomer=before.findLastIndex(t=>t.role==="user");
-  if(!before.slice(lastCustomer+1).some(t=>t.role==="assistant"&&t.pricingDeliveredAssessmentFollowUp===true))return null;
+  // Follow-ups are useful evidence but not a prerequisite for a new enquiry.
   for(const t of between){
     if(isVerifiedStaffTurn(t))return null;
     if(t.role==="assistant"&&assistantIntroducesCompetingPaidService(t,selected.name,candidates))return null;
@@ -263,4 +295,4 @@ function resolveReturningCurrentOfferDecision({customerText,conversationHistory=
 }
 
 module.exports = { isCurrentOfferEnquiry, currentOfferRequestText, resolveCurrentOfferService,
-  isGenericCurrentPromotionQuestion, isCurrentPromotionClarification, resolveClarifiedCurrentOfferService, resolveReturningCurrentOfferService, resolveReturningCurrentOfferDecision, RETURNING_OFFER_DAYS };
+  isGenericCurrentPromotionQuestion, isGenericCurrentPriceQuestion, isGenericCurrentCommercialQuestion, isBroadCommercialQuestion, isCurrentPromotionClarification, resolveClarifiedCurrentOfferService, resolveReturningCurrentOfferService, resolveReturningCurrentOfferDecision, RETURNING_OFFER_DAYS };
