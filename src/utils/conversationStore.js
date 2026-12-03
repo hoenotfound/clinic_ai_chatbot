@@ -243,7 +243,7 @@ async function getHistoryForContact(contactId, { throughMessageId = null } = {})
 // One bounded page and a seven-day cut-off. If the relevant window is
 // truncated, reject the recovery rather than overlooking older staff/topic
 // messages. This does not authorize or send a message by itself.
-async function getPricingHistoryForContact(contactId, { throughMessageId } = {}) {
+async function getPricingHistoryForContact(contactId, { throughMessageId, currentPromotionEnquiry = false } = {}) {
   const boundary = Number(throughMessageId);
   if (!Number.isSafeInteger(boundary) || boundary < 1) return null;
   const page = await messagesRepo.getMessagePageForContact(contactId, {
@@ -251,7 +251,8 @@ async function getPricingHistoryForContact(contactId, { throughMessageId } = {})
   });
   const rows = page.rows || [];
   if (!rows.length || Number(rows.at(-1).id) !== boundary) return null;
-  const earliest = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  // Only an explicit current promotion enquiry opts into the longer window.
+  const earliest = Date.now() - (currentPromotionEnquiry===true?30:7) * 24 * 60 * 60 * 1000;
   const oldestAt = new Date(rows[0].created_at).getTime();
   if (!Number.isFinite(oldestAt) || (page.hasMore && oldestAt >= earliest))
     return null;

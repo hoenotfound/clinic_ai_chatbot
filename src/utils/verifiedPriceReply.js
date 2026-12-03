@@ -669,6 +669,7 @@ function ensureVerifiedPriceReply({
   allowContinuedPriceContext = false, preserveNaturalReply = false,
   verifiedTwoTreatmentQuote = null, aiFirstReplyAuthority = false, now = Date.now(),
   complimentaryAssessmentExperienceEnabled = clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled === true,
+  allowOfferEnquiries = false,
 } = {}) {
   const original = String(reply || "").trim();
   // The clinic explicitly offers the introductory assessment + experience
@@ -730,8 +731,10 @@ function ensureVerifiedPriceReply({
     // Do not retain unsupported complimentary claims in the fallback prose.
     // A standalone price question needs a price or a focused clarification,
     // not an unrelated booking invitation salvaged from the AI draft.
-    const standalonePrice = priceRequested && isStandalonePriceQuestion(customerText) &&
-      hasExplicitPriceRequest(customerText);
+    const promotionQuestion=allowOfferEnquiries===true&&priceRequested&&
+      require("./currentOfferEnquiry").isGenericCurrentPromotionQuestion(customerText);
+    const standalonePrice = promotionQuestion || (priceRequested && isStandalonePriceQuestion(customerText) &&
+      hasExplicitPriceRequest(customerText));
     // Preserve a bounded, already relevant clarification in AI-first mode.
     // Do not classify a booking invitation or a mixed sales pitch as optional.
     const focusedClarification = standalonePrice && /^(?:请问|請問|想问|想問|想了解|你想|您想|which|what|harga|rawatan|pakej)[^\n。！？!?]{0,100}[?？](?:\s*(?:我(?:可以)?帮你确认|我(?:可以)?幫你確認|I can help (?:you )?check|Saya boleh bantu semak))?[\s😊☺️。.!！]*$/iu.test(original) &&
@@ -754,7 +757,10 @@ function ensureVerifiedPriceReply({
         acknowledgementAfterCommercialCleanup(customerText,language);
       return { reply: safeText || acknowledgement || fallback, restored: true, verifiedNonPriceGuidance };
     }
-    const question = locale.startsWith("ms")
+    const question = promotionQuestion ? (locale.startsWith("ms")
+      ? "Promosi rawatan yang mana satu anda ingin tahu ya? 😊"
+      : locale.startsWith("en") ? "Which treatment would you like to know the current promotion for? 😊"
+      : "你想了解哪项护理目前的优惠呢？😊") : locale.startsWith("ms")
       ? "Harga untuk rawatan yang mana satu ya? Saya boleh bantu semak 😊"
       : locale.startsWith("en")
         ? "Which treatment would you like the price for? I can help check 😊"

@@ -117,4 +117,92 @@ function resolveCurrentOfferService({
   return null;
 }
 
-module.exports = { isCurrentOfferEnquiry, currentOfferRequestText, resolveCurrentOfferService };
+// Reopening a dormant lead with a NEW current promotion question is not
+// permission to repeat an old quote. Only the customer's topic may carry
+// forward, and only across bounded, complete, trusted conversation evidence.
+const RETURNING_OFFER_DAYS=30;
+const GENERIC_CURRENT_PROMOTION = /^(?:(?:请问|請問|想问|想問|想了解|你好|您好)\s*[,，]?\s*)?(?:(?:这个月|這個月|本月|现在|現在|目前|近期|最近|今天|这次|這次)\s*)?(?:(?:有(?:什么|什麼|哪些|哪种|哪種|没有|沒有)?|有什么|有什麼|什么|什麼|哪些)\s*)?(?:优惠|優惠|促销|促銷|特价|特價|折扣|promo|promotion)(?:活动|活動|吗|嗎|呢|呀|啊|哦)?[\s?？。.!！]*$|^(?:(?:hi|hello|please)\s*[,!]?\s*)?(?:(?:what(?:'s| are| is)?|any|are there any|do you have any|do you have|have any|have|show me|send me|can i see)\s+)?(?:(?:the|your|current|latest|new|any)\s+)*(?:promos?|promotions?|offers?|discounts?|deals?)(?:\s+are)?(?:\s+available)?(?:\s+(?:now|this month|currently|today|at the moment))?[\s?？.!！]*$|^(?:(?:hai|hi|boleh tahu|nak tahu|apa|ada|ada apa)\s+)*(?:promosi|promo|tawaran|diskaun)(?:\s+(?:apa|semasa|terkini|sekarang|bulan ini|hari ini|tak|ke|ya))*[\s?？.!！]*$/iu;
+function isGenericCurrentPromotionQuestion(text){
+  const current=String(text||"").normalize("NFKC").trim();
+  return current.length<=115&&GENERIC_CURRENT_PROMOTION.test(current)&&isCurrentOfferEnquiry(current);
+}
+function resolveReturningCurrentOfferService({customerText,conversationHistory=[],services=[],serviceAliases=[],now=Date.now()}={}){
+  const current=String(customerText||"").normalize("NFKC").trim();
+  if(!Number.isFinite(now)||!isGenericCurrentPromotionQuestion(current))return null;
+  const turns=Array.isArray(conversationHistory)?conversationHistory:[];
+  if(turns.length<3||turns.length>100||turns.at(-1)?.role!=="user"||
+     String(turns.at(-1).content||"").normalize("NFKC").trim()!==current)return null;
+  const candidates=serviceCandidates(services,serviceAliases);
+  if(findServicesInText(current,candidates).length)return null;
+  let later=now+60000;
+  for(let i=turns.length-1;i>=0;i--){
+    const t=turns[i],at=t?.pricingCreatedAtMs;
+    if(!["user","assistant"].includes(t?.role)||!Number.isFinite(at)||at>later||
+       at<now-RETURNING_OFFER_DAYS*86400000)return null;
+    later=at;
+  }
+  if(now-turns.at(-1).pricingCreatedAtMs>MAX_AGE_MS)return null;
+  const {pricingMessageText,assistantIntroducesCompetingPaidService}=require("./priceFollowUpContext");
+  const {hasExplicitPriceRequest}=require("./customerEnquiryEvidence");
+  const {checkKeywordTriggers,isExplicitStaffRequest,isActiveSafetyConcern}=require("./attentionTriggers");
+  const before=turns.slice(0,-1);
+  const genericConcernAnswer=/^(?:(?:针对|針對)(?:全部|全脸|全臉|整脸|整臉)|(?:全部|全脸|全臉|整脸|整臉)|(?:想)?了解(?:过程|過程|流程|效果|时间|時間|详情|詳情)|不确定|不確定|好的?|谢谢|謝謝|明白了|收到|not sure|all (?:areas|of them)|whole face|(?:the )?(?:process|duration|details)|ok(?:ay)?|thanks?|thank you|baik|terima kasih)[\s.!！。😊]*$/iu;
+  const concernPrompt=/(?:哪一|哪块|哪塊|哪方面|部位|针对|針對|过程|過程|流程|效果|了解|which area|concern|process|details|bahagian|proses)/iu;
+  let selected=null,anchor=-1,userCount=0;
+  for(let i=before.length-1;i>=0;i--){
+    const t=before[i],raw=pricingMessageText(t).trim();
+    if(isVerifiedStaffTurn(t)||!raw)return null;
+    if(t.role!=="user")continue;
+    if(++userCount>8||hasClinicalMediaRisk(raw)||isExplicitStaffRequest(raw)||isActiveSafetyConcern(raw)||checkKeywordTriggers(raw))return null;
+    const request=stripFutureFollowUpPermission(raw).text.trim();
+    const names=[...new Set(findServicesInText(request,candidates))];
+    if(names.length>1)return null;
+    if(names.length===1){
+      const named=safeServiceFromCustomer(request,services,serviceAliases);
+      if(!named||named.name!==names[0]||named.name==="1对1体态评估"||RESET.test(request)||DECLINE.test(request))return null;
+      selected=named;anchor=i;break;
+    }
+    // Allow the customer's actual short response to an explained concern,
+    // or earlier price question without a new topic. Never carry a new
+    // unconfigured treatment, administrative fee or explicit refusal.
+    const bot=before[i-1];
+    if(genericConcernAnswer.test(raw)&&bot?.role==="assistant"&&
+       (bot.pricingDeliveredBotMessage===true||bot.pricingDeliveredAssessmentFollowUp===true)&&concernPrompt.test(pricingMessageText(bot)))continue;
+    if(RESET.test(raw)||DECLINE.test(raw)||
+       /(?:不要|不想|不用|退订|退訂|取消|退款|订金|訂金|押金|评估费|評估費|咨询费|諮詢費|\b(?:cancel|refund|deposit|consultation fee|assessment fee|stop|unsubscribe|not interested)\b)/iu.test(raw))return null;
+    if(!hasExplicitPriceRequest(raw)||
+       /(?:按摩|皮肤|皮膚|胸部|乳房|其他|另外|疗程以外|\b(?:massage|breast|different|another|other treatment)\b)/iu.test(raw))return null;
+  }
+  if(!selected)return null;
+  // This extended recovery is for customers actually re-engaged by a
+  // delivered follow-up. Only a delivered non-follow-up explanation can
+  // establish the original selection; a CRM label or ad cannot.
+  const between=before.slice(anchor+1),firstUser=between.findIndex(t=>t.role==="user");
+  const initial=between.slice(0,firstUser<0?between.length:firstUser);
+  if(!initial.some(t=>t.role==="assistant"&&t.pricingDeliveredBotMessage===true&&
+       !t.verifiedOutboundImageUrl&&findServicesInText(pricingMessageText(t),candidates).includes(selected.name)))return null;
+  const lastCustomer=before.findLastIndex(t=>t.role==="user");
+  if(!before.slice(lastCustomer+1).some(t=>t.role==="assistant"&&t.pricingDeliveredAssessmentFollowUp===true))return null;
+  for(const t of between){
+    if(isVerifiedStaffTurn(t))return null;
+    if(t.role==="assistant"&&assistantIntroducesCompetingPaidService(t,selected.name,candidates))return null;
+  }
+  return selected;
+}
+function resolveReturningCurrentOfferDecision({customerText,conversationHistory=[],services=[],serviceAliases=[],promotions=[],allowOfferEnquiries=false,now=Date.now()}={}){
+  if(allowOfferEnquiries!==true)return null;
+  const selected=resolveReturningCurrentOfferService({customerText,conversationHistory,services,serviceAliases,now});
+  if(!selected)return null;
+  const {verifiedPricesForService,hasSharedFacialOfferMarker,verifiedSharedFacialOffer}=require("./verifiedPriceReply");
+  const {getActivePromotions}=require("./activePromotion");
+  const active=getActivePromotions(promotions,new Date(now)).filter(p=>p.linkedService===selected.name&&p.sendOnPriceQuery===true);
+  if(active.length!==1||active[0].automaticMediaHold===true)return null;
+  // Use only the live campaign; never re-use old package names or amounts.
+  if(active[0].sharedOfferKey&&(!hasSharedFacialOfferMarker(promotions,now)||!verifiedSharedFacialOffer(promotions,now)))return null;
+  const prices=verifiedPricesForService(selected.name,promotions,customerText,[],{now});
+  if(!prices?.length)return null;
+  return Object.freeze({source:"customer_returning_current_offer",type:"price",treatment:selected.name,prices,clarifiedPriceService:null,servicePrice:null});
+}
+
+module.exports = { isCurrentOfferEnquiry, currentOfferRequestText, resolveCurrentOfferService,
+  isGenericCurrentPromotionQuestion, resolveReturningCurrentOfferService, resolveReturningCurrentOfferDecision, RETURNING_OFFER_DAYS };

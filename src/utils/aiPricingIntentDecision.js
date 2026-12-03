@@ -21,7 +21,7 @@ const { matchingMetaAdCreativeServices } = require("../services/metaAdReplyConte
 const { resolveIndependentRefusalPriceRequest, hasCustomerRefusedPriceQuote, hasScopedServiceCorrection } = require("./independentRefusalPriceRequest");
 const { resolveEstablishedTreatmentPrice } = require("./priceConversationRecovery");
 const { resolveStaffResultPriceContext } = require("./neutroStaffResultPriceContext");
-const { resolveCurrentOfferService, isCurrentOfferEnquiry, currentOfferRequestText } = require("./currentOfferEnquiry");
+const { resolveCurrentOfferService, isCurrentOfferEnquiry, currentOfferRequestText, isGenericCurrentPromotionQuestion } = require("./currentOfferEnquiry");
 
 const RESET = /(?:换个|換個|改聊|另外想|先不聊|不聊这个|不聊這個|其他话题|其他話題|不要这个|不要這個|不想了解|\b(?:instead|rather|switch|different treatment|another treatment|not interested|stop|unsubscribe)\b)/iu;
 const REFUSAL = /(?:不要(?:报价|報價|价格|價格|價錢|价钱|优惠|優惠|促销|促銷)|不想(?:了解|知道|问|問|看)?(?:一下)?(?:报价|報價|价格|價格|價錢|价钱|优惠|優惠)|不用(?:报价|報價|价格|價格)|不需要(?:报价|報價|价格|價格|價錢|价钱)|别(?:报|報)价|\b(?:do not|don't|no)\s+(?:send|want|need)\b.{0,35}\b(?:price|promo|offer)\b)/iu;
@@ -1421,7 +1421,7 @@ function shouldApplyModelLedPricing({mode,legacyCandidate,
 // at the optional promotion decision. Never ask for pricing clarification just
 // because a model wrongly returned priceQuery=true on a service question.
 function hasCustomerRequestedPriceReply({
-  customerText, pricingDecision = null,
+  customerText, pricingDecision = null, allowOfferEnquiries = false,
 } = {}) {
   const current = String(customerText || "").trim();
   // Bare Malay quantity words are not a general commercial signal. Only
@@ -1430,7 +1430,7 @@ function hasCustomerRequestedPriceReply({
   return Boolean(current) &&
     !hasFuturePromotionPermissionWithoutPrice(current) &&
     !isPurePriceObjection(current) &&
-    (hasCurrentPriceAmountRequest(current) || isDeliveredResultAmountQuestion(current) ||
+    ((allowOfferEnquiries===true && isGenericCurrentPromotionQuestion(current)) || hasCurrentPriceAmountRequest(current) || isDeliveredResultAmountQuestion(current) ||
       (isContinuedTreatmentPriceQuestion(current) && hasExplicitPriceRequest(current)) ||
       Boolean(pricingDecision?.clarifiedPriceService) ||
       pricingDecision?.source === "customer_current_offer" ||
