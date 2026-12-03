@@ -3175,8 +3175,20 @@ async function processIncomingMessage(
       if (repeated.changed && (resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" ||
           !suppressConversationalRewrite(clinicConfig,replyOverrideAudit,"improveRepeatedPriceClarification"))) {
         console.warn("[Reply guard] Avoided repeated pricing clarification.");
-        replyOverrideAudit.change("improveRepeatedPriceClarification",reply,repeated.reply);
-        reply = repeated.reply;
+        let repairedPriceReply=repeated.reply;
+        if(resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" && !languageReviewRequired &&
+            !reviewRequired && !bookingReady && !keywordReason && !urgentSafety &&
+            !reviewCorrectionInput?.options?.reviewReplyCorrection){
+          // Only the independently recovered context is exposed as factual
+          // reference. The correction cannot quote money or choose a service.
+          const selected=await personalizeVerifiedCopy({config:clinicConfig,kind:"price_clarification",
+            reference:repeated.reply,history:commercialHistory,customerText:text,language:mediaLanguage,
+            channel,contactId:contact.id,getReply:ai.getReply,parseReply:parseAiReplyResult,priorClinicalContext});
+          repairedPriceReply=selected.reply;
+          if(selected.source==="model")replyOverrideAudit.note("model_verified_price_clarification");
+        }
+        replyOverrideAudit.change("improveRepeatedPriceClarification",reply,repairedPriceReply);
+        reply = repairedPriceReply;
         if(resolveAiReplyAuthorityMode(clinicConfig)!=="legacy"){
           // The unresolved quote fallback cannot carry stale model media flags.
           // Independent result enquiries never enter this correction above.
