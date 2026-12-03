@@ -284,6 +284,42 @@ test("Postgres: fresh non-ad messages qualify without replay; old ad sequences s
     assert.equal(await isSecondaryAutomationEligible(direct.id,{
       database:db,env,inboundMessageId:fresh}),false,"customer opt-out blocks");
 
+    // Exercise the real anchored sender eligibility query, not a mocked
+    // result. A failed NEWER reply is not permission to replay an old turn.
+    const {isSecondaryAiReplyEligible}=require("../src/services/whatsappSecondaryAdsOnlyEligibility");
+    const {preserveBlockedRecoveredSecondaryReply}=require("../src/services/inboundProcessingService");
+    const recoveryContact=await contact();
+    const older=await inbound(recoveryContact,{at:new Date(now-22000).toISOString()});
+    await db.query("UPDATE messages SET content='3D 多少钱' WHERE id=$1",[older]);
+    const failed=(await db.query(
+      "INSERT INTO messages(contact_id,role,content,delivery_status,created_at) VALUES($1,'assistant','Unsent reply','failed',$2) RETURNING id",
+      [recoveryContact.id,new Date(now-12000).toISOString()])).rows[0].id;
+    await db.query("UPDATE contacts SET mode='ai',needs_attention=TRUE,attention_reason='Delivery failed: provider rejected',delivery_attention_message_id=$2 WHERE id=$1",[recoveryContact.id,failed]);
+    const later=await inbound(recoveryContact,{at:new Date(now-5000).toISOString()});
+    const deliveryEnv={...env,WHATSAPP_SECONDARY_DELIVERY_ONLY:"true",
+      WHATSAPP_SECONDARY_PHONE_NUMBER_ID:"100000000000023",WHATSAPP_SECONDARY_WABA_ID:"200000000000023"};
+    const allowed=id=>isSecondaryAiReplyEligible(recoveryContact.id,{database:db,env:deliveryEnv,
+      inboundMessageId:id,allowAutomaticFreshReply:true,allowReviewContinuation:true,throwOnUnavailable:true});
+    assert.equal(await allowed(older),false,"older unanswered turn must not bypass delivery attention");
+    assert.equal(await allowed(later),true,"genuine fresh inbound can receive its normal AI reply");
+    const owner=(await db.query("SELECT * FROM contacts WHERE id=$1",[recoveryContact.id])).rows[0];
+    const context={isRecovery:true,contact:owner,inbound:{id:older},text:"3D 多少钱",jobId:123,eligible:await allowed(older)};
+    const reviews={async setAiReviewAttention(cid,mid,summary,category,options){
+      assert.deepEqual(options,{unansweredOnly:true});
+      await db.query("INSERT INTO ai_review_items(contact_id,inbound_message_id,summary,category) VALUES($1,$2,$3,$4) ON CONFLICT(contact_id,inbound_message_id) DO NOTHING",[cid,mid,summary,category]);
+    }};
+    assert.equal(await preserveBlockedRecoveredSecondaryReply(context,reviews),true);
+    assert.equal(await preserveBlockedRecoveredSecondaryReply(context,reviews),true,"retry stays idempotent");
+    const reviewRows=(await db.query("SELECT category,inbound_message_id FROM ai_review_items WHERE contact_id=$1",[owner.id])).rows;
+    assert.equal(reviewRows.length,1);assert.equal(Number(reviewRows[0].inbound_message_id),Number(older));
+    assert.equal(reviewRows[0].category,"information");
+    assert.equal((await db.query("SELECT attention_reason FROM contacts WHERE id=$1",[owner.id])).rows[0].attention_reason,"Delivery failed: provider rejected");
+    assert.equal(await allowed(later),true,"information review does not block newer eligible text");
+    assert.equal(await preserveBlockedRecoveredSecondaryReply({...context,eligible:true},reviews),false);
+    assert.equal(await preserveBlockedRecoveredSecondaryReply({...context,isRecovery:false},reviews),false);
+    assert.equal(await preserveBlockedRecoveredSecondaryReply({...context,contact:{...owner,mode:"human"}},reviews),false);
+    await assert.rejects(preserveBlockedRecoveredSecondaryReply(context,{setAiReviewAttention:async()=>{throw Error("database unavailable");}}),/database unavailable/);
+
     // Parse all candidate and recheck selectors against real PostgreSQL types
     // with BOTH immutable timestamps. A test database has no enabled rules or
     // media jobs, so these queries cannot send anything.
