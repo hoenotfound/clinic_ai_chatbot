@@ -201,4 +201,17 @@ test("only current promotion lookups retain the bounded 30-day history",async t=
  assert.equal(count,2);
  truncated=true;
  assert.equal(await conversationStore.getPricingHistoryForContact(11,{throughMessageId:3,currentPromotionEnquiry:true}),null);
+ const before=count;
+ const split=await conversationStore.getPricingHistoryForContact(11,{throughMessageId:3,currentPromotionEnquiry:true,includeOrdinaryHistory:true});
+ assert.equal(count,before+1);
+ assert.equal(split.currentPromotionHistory,null);
+ assert.equal(split.ordinaryHistory.length,1);
+ truncated=false;
+ const complete=await conversationStore.getPricingHistoryForContact(11,{throughMessageId:3,currentPromotionEnquiry:true,includeOrdinaryHistory:true});
+ assert.equal(complete.ordinaryHistory.length,1);
+ assert.equal(complete.currentPromotionHistory.length,3);
+ rows[0].whatsapp_customer_mutation="revoke";
+ const mutated=await conversationStore.getPricingHistoryForContact(11,{throughMessageId:3,currentPromotionEnquiry:true,includeOrdinaryHistory:true});
+ assert.equal(mutated.currentPromotionHistory,null);
+ assert.equal(mutated.ordinaryHistory.length,1);
 });
