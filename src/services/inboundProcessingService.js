@@ -551,7 +551,15 @@ async function runInboundProcessingRecovery({
         try {
           const outboundAttempt = outboundAttempts.get(job.id) || null;
 
-          if (outboundAttempt) {
+          // A proven unsent, reconciled attempt cannot cover another inbound.
+          // Keep the fence for accepted/uncertain sends, active exact-message
+          // retries, and failed reconciliation (handled in the catch below).
+          const provenUnsent = outboundAttempt &&
+            ["cancelled","rejected"].includes(String(outboundAttempt.outcome || "").toLowerCase()) &&
+            !outboundAttempt.provider_message_id && !outboundAttempt.whatsapp_message_id &&
+            !["pending","sent","delivered","read"].includes(String(outboundAttempt.delivery_status || "").toLowerCase()) &&
+            !["scheduled","processing","attention_pending"].includes(String(outboundAttempt.whatsapp_retry_status || "").toLowerCase());
+          if (outboundAttempt && !provenUnsent) {
             const messageId = Number(job.message_id);
             if (Number.isSafeInteger(messageId)) {
               coveredThroughMessageId = coveredThroughMessageId == null
@@ -570,6 +578,13 @@ async function runInboundProcessingRecovery({
             handledJobIds.add(job.id);
           }
         } catch (err) {
+          // Do not replay an older enquiry if newer delivery reconciliation
+          // failed; its delivery/staff attention state is not yet reliable.
+          if (outboundAttempts.get(job.id)) {
+            const messageId=Number(job.message_id);
+            if(Number.isSafeInteger(messageId)) coveredThroughMessageId=coveredThroughMessageId==null
+              ? messageId : Math.max(coveredThroughMessageId,messageId);
+          }
           console.error(`Failed to reconcile recovered outbound job ${job.id}:`, err);
           const failed = await repository.markFailed(job.id, err).catch(() => null);
           await flagTerminalFailure(failed || job, contacts, repository);
