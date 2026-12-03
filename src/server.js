@@ -102,7 +102,7 @@ const recoveryContinuationQueue = require("./services/whatsapp131060Continuation
 const { campaignContextReply, guardCampaignPriceConflicts, screeningAcknowledgement, alternativeDateRequest, campaignDateScope, campaignDay,
   recoveryBreastOfferInvitation, recoveryBreastCampaignOpening,
   configuredFirstReplyImage, isCampaignAvailabilityQuestion,
-  hasCampaignConversation,stillDiscussingCampaign,campaignContinuationPolicy,campaignHasVerifiedNewService } =
+  hasCampaignConversation,stillDiscussingCampaign,campaignContinuationPolicy,campaignHasVerifiedNewService,refreshCampaignOpening } =
   require("./utils/neutroBreastRm68Campaign");
 const firstAdProofRepo = require("./db/whatsapp131060FirstAdRepo");
 const { parseAiReplyResult } = require("./utils/aiReplyResult");
@@ -4113,7 +4113,6 @@ async function processIncomingMessage(
           priceQuery=false;packageQuery=false;
         }
       }
-      const {refreshCampaignOpening}=require("./utils/neutroBreastRm68Campaign");
       const previousEventCopy=fixedAdFirstReply?.campaignKey==="neutro_breast_rm68_2026"
         ?fixedAdFirstReply.reply:rm68RecoveredEventCopy;
       if(previousEventCopy){
