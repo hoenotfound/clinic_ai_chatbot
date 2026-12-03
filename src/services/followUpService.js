@@ -1,6 +1,7 @@
 const clinicConfig = require("../config/clinicConfig");
 const { hasTreatmentPriceContent, assessmentFirstInvitation } = require("../utils/initialOfferReplyGuard");
 const { adaptNeutroAppointmentInvitation } = require("../utils/appointmentInviteContinuity");
+const {resolveAiReplyAuthorityMode}=require("../utils/neutroAiReplyAuthority");
 const { guardAppointmentReply } = require("../utils/appointmentHoursGuard");
 const messagesRepo = require("../db/messagesRepo");
 const followUpRepo = require("../db/followUpRepo");
@@ -1669,6 +1670,7 @@ async function sendCandidate(candidate) {
       message: followUpMessage,
       customerTexts: [...(candidate.recent_inbound_messages || [])].reverse(),
       language, businessConfig: clinicConfig,
+      preserveNaturalReply:followUpMessageMode==="ai_personalized"&&resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
     });
   }
   const safeFollowUp = rm68FollowUp

@@ -145,13 +145,23 @@ function preserveOriginalIntroFacts(configuredIntro, generatedReply, {language=n
   };
 }
 
+// An identity-only welcome is conversational, not a clinic fact or offer.
+// Never omit a richer staff-configured introduction, including qualifications,
+// instructions, prices, phone numbers, free inclusions or other conditions.
+function isOptionalNeutroWelcome(configuredIntro,businessName){
+  const plain=value=>String(value||"").normalize("NFKC").toLowerCase().replace(/[\p{P}\p{S}\s\uFE0F\u200D]/gu,"");
+  const name=plain(businessName);
+  if(!/^neutrosensetcm(?:centre|center)?$/u.test(name))return false;
+  return /^(?:(?:hi|hello|hai|helo|你好|您好))*(?:欢迎来到|歡迎來到|welcometo|selamatdatangke)neutrosensetcm(?:centre|center)?$/u.test(plain(configuredIntro));
+}
 // A saved welcome containing only the clinic name is not a commercial
 // offer. Avoid greeting twice if the draft already welcomes the customer
 // to the same clinic. Richer introductions require the complete literal.
-function selectConfiguredIntroduction({configuredIntro,reply,businessName,preserveNaturalReply=false}={}){
+function selectConfiguredIntroduction({configuredIntro,reply,businessName,preserveNaturalReply=false,allowOmitSimpleWelcome=false}={}){
   const intro=String(configuredIntro||"").trim();
   const draft=String(reply||"");
   if(!intro)return draft;
+  if(allowOmitSimpleWelcome && isOptionalNeutroWelcome(intro,businessName) && draft.trim())return draft;
   if(!preserveNaturalReply)return intro+"\n\n"+draft;
   const start=draft.trimStart();
   if(start.startsWith(intro)&&(!start.slice(intro.length)||/^\s/u.test(start.slice(intro.length))))return draft;
@@ -163,4 +173,4 @@ function selectConfiguredIntroduction({configuredIntro,reply,businessName,preser
   return simple.test(plain(intro)) && opening.test(draft) ? draft : intro+"\n\n"+draft;
 }
 
-module.exports = { missingProtectedIntroFacts, preserveOriginalIntroFacts, selectConfiguredIntroduction };
+module.exports = { missingProtectedIntroFacts, preserveOriginalIntroFacts, selectConfiguredIntroduction, isOptionalNeutroWelcome };

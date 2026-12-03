@@ -6,6 +6,7 @@ const { getActivePromotions } = require("./activePromotion");
 const { verifiedPricesForService } = require("./verifiedPriceReply");
 const { hasExplicitPriceRequest } = require("./customerEnquiryEvidence");
 const { resolveAiReplyAuthorityMode } = require("./neutroAiReplyAuthority");
+const { isOptionalNeutroWelcome } = require("./localizedIntroGuard");
 const { relatedMediaTargets } = require("./relatedServicePolicy");
 const { resolveCompactConversationPolicy, selectCompactFAQs, resolveProductionCompactPolicy } = require("./compactConversationPolicy");
 
@@ -45,6 +46,7 @@ function normalizeOptions(optionsOrFirstMessage = false) {
     ...(Array.isArray(optionsOrFirstMessage?.priorClinicalContext) ? {priorClinicalContext:optionsOrFirstMessage.priorClinicalContext.filter(v=>typeof v==="string").slice(-8).map(v=>v.slice(0,600))} : {}),
     replyLanguage: ["en", "ms", "zh"].includes(optionsOrFirstMessage?.replyLanguage)
       ? optionsOrFirstMessage.replyLanguage : null,
+    ...(["recovery_other","language_preference","greeting"].includes(optionsOrFirstMessage?.neutralReplyKind) ? {neutralReplyKind:optionsOrFirstMessage.neutralReplyKind} : {}),
     rm68CampaignDay: ["both","dec6","expired"].includes(optionsOrFirstMessage?.rm68CampaignDay) ? optionsOrFirstMessage.rm68CampaignDay : null,
     ...( ["en","ms","zh"].includes(optionsOrFirstMessage?.languageRequestCandidate) ? {languageRequestCandidate:optionsOrFirstMessage.languageRequestCandidate} : {}),
     ...( ["clinical","information"].includes(optionsOrFirstMessage?.reviewReplyCorrection) ? {reviewReplyCorrection:optionsOrFirstMessage.reviewReplyCorrection} : {}),
@@ -1476,6 +1478,7 @@ function buildSystemPrompt(optionsOrFirstMessage = false) {
       ].filter(Boolean).join("\n")
     : "- Detailed contact/social handles omitted because the current conversation is not asking for contact information.";
   const introMessage = String(config.introMessage || "").trim();
+  const optionalWelcome = resolveAiReplyAuthorityMode(config)!=="legacy" && isOptionalNeutroWelcome(introMessage,config.businessName||config.clinicName);
   const serviceAreasSection = config.businessType === "home_renovation"
     ? `- Project service areas / coverage:\n${serviceAreasList}\n`
     : "";
@@ -1688,7 +1691,9 @@ ${compactPolicy ? "- For booking_ready, staffSummary is 1–3 factual internal s
 CURRENT TURN CONTEXT:
 - You are currently replying on ${channelLabel(channel)}.
 - ${isFirstMessage
-    ? generateFirstIntro
+    ? optionalWelcome
+      ? `This is the first AI reply. Greet the customer naturally if useful and answer their current enquiry directly. Do not repeat a welcome or introduce the business when it adds nothing. The configured clinic name is ${context.businessName}; never invent qualifications or offers.`
+      : generateFirstIntro
       ? `This is the first AI reply. The application is NOT appending the configured business intro because its language differs from the customer's selected language. Your reply MUST begin with a faithful translation of this entire configured intro: "${introMessage}". Preserve ALL factual details and calls to action, including clinic/business name, qualifications, service names, prices, promotion conditions, free inclusions, locations, hours, contact information, and booking instructions if present. Keep phone numbers, amounts, URLs, codes, and named brands exactly unchanged. Never shorten, silently omit, change, or invent claims, prices or offer conditions. Translate naturally into the customer's selected language, then respond to the question about the relevant service without repeating the translated greeting. This is the only first-message introduction; do not add another greeting.`
       : `This is the first AI reply. The business intro ("${introMessage}") is added automatically by the application before your reply is sent. Do not introduce yourself again or repeat the business name in a greeting. Go straight into answering what the ${terms.customerSingular} asked.`
     : `This is an ongoing conversation. Do not re-introduce yourself or repeat the business name; continue the chat naturally.`}
@@ -1698,6 +1703,7 @@ LANGUAGE:
 ${requiredLanguageInstruction}
 ${normalizedOptions.rm68CampaignDay ? "VERIFIED RM68 CAMPAIGN CONTEXT: " + rm68CampaignPromptFacts(normalizedOptions.rm68CampaignDay,config) + " Answer the latest customer question naturally in the required language. Only disclose prices in response to explicit current price enquiries; for ordinary-date care confirm charges separately and never quote the event price. If they reject the event dates or ask for another date, acknowledge that and explain that availability and ordinary charges must be confirmed; never ask them to choose the rejected dates again. Do not offer RM68 outside the event, use unrelated RM388 pricing, assert ultrasound availability, or give medical diagnosis. Preserve all review and booking rules." : ""}
 ${correctionInstruction}
+${resolveAiReplyAuthorityMode(config)!=="legacy" && normalizedOptions.neutralReplyKind ? `CURRENT TURN: The backend verified a neutral ${normalizedOptions.neutralReplyKind} turn, not a treatment selection or sales enquiry. Reply briefly and naturally in the required language. For recovery_other, the customer selected Other in a recovery menu, so ask what they would like help with. For language_preference, acknowledge their requested language and optionally ask how you can help. For greeting, respond to their greeting. Do not introduce treatment, business facts, medical advice, prices, booking, offers, or media. Return outcome normal, all action flags false, all treatment and appointment fields null.` : ""}
 Write the "reply" in whichever language the ${terms.customerSingular} writes in — English, Bahasa Malaysia, or Chinese (Simplified). An explicit language request such as "English" or "BM" overrides the language of service names and previous conversation turns. A short English sales term such as "price", "trial price", "package" or "First Trial" inside an otherwise Chinese or Malay conversation does not by itself request a language switch. Follow the latest substantive customer language, unless they explicitly ask to switch. If they explicitly request information or an explanation in another language, answer the substantive question in that language using the established treatment context and verified current facts. Do not merely acknowledge the language change, repeat the welcome, ask which treatment when already clear, or treat the request as new pricing, booking or promotion consent. Ask a focused clarification only when the topic is genuinely unclear. If they mix languages (common in Malaysia), mirror that mix naturally unless a specific reply language is requested. Keep it short and appropriate to ${channelLabel(channel)} chat — a few sentences, not an email.
 
 Answer accurately and guide genuinely interested ${terms.customerPlural} toward ${conversion.label} using the configured playbook; do not imply unconfirmed staff or system approval.`;
