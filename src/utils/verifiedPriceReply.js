@@ -735,7 +735,8 @@ function ensureVerifiedPriceReply({
       require("./currentOfferEnquiry").isGenericCurrentPromotionQuestion(customerText);
     const commercialClarification=allowOfferEnquiries===true&&priceRequested&&
       (require("./currentOfferEnquiry").isGenericCurrentCommercialQuestion(customerText)||
-       require("./currentOfferEnquiry").isBroadCommercialQuestion(customerText));
+       require("./currentOfferEnquiry").isBroadCommercialQuestion(customerText)||
+       require("./currentOfferEnquiry").isMultipleTreatmentCommercialQuestion({customerText,services,serviceAliases}));
     const standalonePrice = commercialClarification || (priceRequested && isStandalonePriceQuestion(customerText) &&
       hasExplicitPriceRequest(customerText));
     // Preserve a bounded, already relevant clarification in AI-first mode.
