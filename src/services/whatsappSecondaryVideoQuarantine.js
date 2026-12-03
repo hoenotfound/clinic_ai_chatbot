@@ -39,5 +39,18 @@ const TEXT=Object.freeze({
  en:"Hi 😊 If you'd like to know more about the treatment you asked about, I can explain the process or how to arrange an assessment. Which would you prefer?",
  ms:"Hai 😊 Jika masih berminat dengan rawatan yang ditanya tadi, kami boleh terangkan proses rawatan atau cara mengatur penilaian. Yang mana anda nak tahu dulu?",
 });
-function textWithoutVideo(language){return TEXT[language]||null;}
+function textWithoutVideo(language, treatment=null){
+ const generic=TEXT[language]||null;
+ if(!generic || !treatment)return generic;
+ // Caller has already verified the in-window topic and ruled out stale,
+ // ambiguous and unsafe context. Reuse the existing reviewed localization;
+ // do not introduce a treatment name for unknown or untranslated services.
+ const {localizedPriceServiceName}=require("../utils/verifiedPriceReply");
+ const name=localizedPriceServiceName(treatment,language);
+ if(!name || (language!=="zh" && name===treatment && /\p{Script=Han}/u.test(name)))return generic;
+ if(language==="zh")return generic.replace("之前咨询的护理",()=>name);
+ if(language==="en")return generic.replace("the treatment you asked about",()=>name);
+ if(language==="ms")return generic.replace("rawatan yang ditanya tadi",()=>name);
+ return generic;
+}
 module.exports={SQL,isVerifiedFailedVideo,textWithoutVideo};
