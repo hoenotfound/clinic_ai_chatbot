@@ -1643,55 +1643,65 @@ async function processIncomingMessage(
         aiReply = priceCheckingReply("latest_package", mediaLanguage);
         priceQuery = true;
         details = { treatment: numberedPricingSelection.treatment };
-        if(resolveAiReplyAuthorityMode(clinicConfig)!=="legacy"){
+        if(resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" &&
+           (!canSendAutomatedReply||canSendAutomatedReply())){
           const selectedTreatment=numberedPricingSelection.treatment;
           const currentPrices=verifiedPricesForService(selectedTreatment,clinicConfig.promotions,text,commercialHistory,
             {clarifiedPriceService:selectedTreatment});
-          if(currentPrices?.length){
-            const decision={type:"price",source:"numbered_price_menu",treatment:selectedTreatment,
+          // The quote validator cannot paraphrase arbitrary package titles,
+          // voucher conditions or explicit session counts. Avoid spending an
+          // AI call where the deterministic formatter is required anyway.
+          if(currentPrices?.length && currentPrices.every(p=>!p.title&&!p.afterVoucher&&p.sessionsIncluded==null)){
+            const candidate={type:"price",source:"numbered_price_menu",treatment:selectedTreatment,
               clarifiedPriceService:selectedTreatment,prices:currentPrices,servicePrice:null};
-            const quoteInput={customerText:text,treatment:selectedTreatment,clarifiedPriceService:selectedTreatment,
-              verifiedNumberedSelection:selectedTreatment,pricingDecision:decision,priceRequested:true,
-              services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
-              conversationHistory:commercialHistory,language:mediaLanguage,preserveNaturalReply:true,aiFirstReplyAuthority:true};
-            const reference=ensureVerifiedPriceReply({...quoteInput,reply:aiReply}).reply;
-            const selected=await personalizeVerifiedCopy({config:clinicConfig,kind:"numbered_price",
-              reference,history:replyHistory,customerText:text,language:mediaLanguage,channel,contactId:contact.id,
-              getReply:ai.getReply,parseReply:parseAiReplyResult,priorClinicalContext,
-              validate:draft=>{
-                const checked=ensureVerifiedPriceReply({...quoteInput,reply:draft});
-                return checked.verifiedQuote===true&&checked.restored===false;
-              }});
-            // Later live pricing validation still recomputes the active offer.
-            // Neither the reference nor the model can grant media permission.
-            aiReply=selected.reply;
-            if(selected.source==="model"){
-              originalModelReply=aiReply;languageCheckedModelReply=aiReply;
-              replyOverrideAudit.note("model_numbered_price_wording");
+            const decision=resolveApprovedPricingAssessment({mode:aiPricingMode,numberedMenuDecision:candidate,
+              customerText:text,conversationHistory:commercialHistory,services:clinicConfig.services,
+              serviceAliases:clinicConfig.serviceAliases,resultMedia:clinicConfig.resultMedia,promotions:clinicConfig.promotions,
+              flagged,bookingReady,keywordReason,marketingStopQuestion}).decision;
+            if(decision && !decision.sharedOfferKey){
+              const quoteInput={customerText:text,treatment:selectedTreatment,clarifiedPriceService:selectedTreatment,
+                verifiedNumberedSelection:selectedTreatment,pricingDecision:decision,priceRequested:true,
+                services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
+                conversationHistory:commercialHistory,language:mediaLanguage,preserveNaturalReply:true,aiFirstReplyAuthority:true};
+              const reference=ensureVerifiedPriceReply({...quoteInput,reply:aiReply}).reply;
+              const selected=await personalizeVerifiedCopy({config:clinicConfig,kind:"numbered_price",
+                reference,history:replyHistory,customerText:text,language:mediaLanguage,channel,contactId:contact.id,
+                getReply:ai.getReply,parseReply:parseAiReplyResult,priorClinicalContext,canSend:canSendAutomatedReply,
+                isCurrent:()=>approvedPackagePricesCurrent(decision,clinicConfig.promotions,Date.now()),
+                validate:draft=>{
+                  const checked=ensureVerifiedPriceReply({...quoteInput,reply:draft});
+                  return checked.verifiedQuote===true&&checked.restored===false&&
+                    finalApprovedQuoteStatus(draft,decision,{promotions:clinicConfig.promotions,
+                      services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases})==="quoted";
+                }});
+              // Only a validated changed model draft replaces the placeholder.
+              // The later independent approval and live formatter still run.
+              if(selected.source==="model"){
+                aiReply=selected.reply;
+                originalModelReply=aiReply;languageCheckedModelReply=aiReply;
+                replyOverrideAudit.note("model_numbered_price_wording");
+              }else if(selected.source==="unchanged")replyOverrideAudit.note("numbered_price_wording_unchanged");
             }
           }
         }
       } else if (fixedAdFirstReply) {
         replyOverrideAudit.note("configuredAdOpening");
         aiReply = fixedAdFirstReply.reply;
-        if(resolveAiReplyAuthorityMode(clinicConfig)!=="legacy"){
-          const eventOpening=fixedAdFirstReply.campaignKey==="neutro_breast_rm68_2026";
-          const initialDay=eventOpening?campaignDay():null;
-          const selected=await personalizeVerifiedCopy({config:clinicConfig,
-            kind:eventOpening?"campaign_opening":"ad_opening",reference:fixedAdFirstReply.reply,
+        // Exact dated event copy is an operator-approved offer. Do not pay
+        // for generation that cannot materially improve those fixed facts.
+        if(resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" && !fixedAdFirstReply.campaignKey){
+          const reference=fixedAdFirstReply.reply;
+          const selected=await personalizeVerifiedCopy({config:clinicConfig,kind:"ad_opening",reference,
             history:replyHistory,customerText:text,language:mediaLanguage,channel,contactId:contact.id,
-            getReply:ai.getReply,parseReply:parseAiReplyResult,priorClinicalContext});
-          // Keep the existing dated campaign decision and independent media
-          // evidence; if its window changed while generating, refresh it.
-          if(eventOpening&&campaignDay()!==initialDay){
-            aiReply=require("./utils/neutroBreastRm68Campaign").firstReply(Date.now(),mediaLanguage);
-            fixedAdFirstReply={...fixedAdFirstReply,reply:aiReply};
-          }else if(selected.source==="model"){
+            getReply:ai.getReply,parseReply:parseAiReplyResult,priorClinicalContext,canSend:canSendAutomatedReply,
+            isCurrent:()=>clinicConfig.adFirstReply?.enabled===true &&
+              (clinicConfig.adFirstReply?.replies||[]).some(item=>item.service===fixedAdFirstReply.treatment&&
+                String(item.translations?.[mediaLanguage]||"").trim()===reference)});
+          if(selected.source==="model"){
             aiReply=selected.reply;
-            fixedAdFirstReply={...fixedAdFirstReply,reply:aiReply};
             originalModelReply=aiReply;languageCheckedModelReply=aiReply;
             replyOverrideAudit.note("model_verified_ad_wording");
-          }
+          }else if(selected.source==="unchanged")replyOverrideAudit.note("verified_ad_wording_unchanged");
         }
         serviceQuery = fixedAdFirstReply.serviceQuery;
         serviceQuerySource = fixedAdFirstReply.serviceQuerySource;
@@ -3175,20 +3185,8 @@ async function processIncomingMessage(
       if (repeated.changed && (resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" ||
           !suppressConversationalRewrite(clinicConfig,replyOverrideAudit,"improveRepeatedPriceClarification"))) {
         console.warn("[Reply guard] Avoided repeated pricing clarification.");
-        let repairedPriceReply=repeated.reply;
-        if(resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" && !languageReviewRequired &&
-            !reviewRequired && !bookingReady && !keywordReason && !urgentSafety &&
-            !reviewCorrectionInput?.options?.reviewReplyCorrection){
-          // Only the independently recovered context is exposed as factual
-          // reference. The correction cannot quote money or choose a service.
-          const selected=await personalizeVerifiedCopy({config:clinicConfig,kind:"price_clarification",
-            reference:repeated.reply,history:commercialHistory,customerText:text,language:mediaLanguage,
-            channel,contactId:contact.id,getReply:ai.getReply,parseReply:parseAiReplyResult,priorClinicalContext});
-          repairedPriceReply=selected.reply;
-          if(selected.source==="model")replyOverrideAudit.note("model_verified_price_clarification");
-        }
-        replyOverrideAudit.change("improveRepeatedPriceClarification",reply,repairedPriceReply);
-        reply = repairedPriceReply;
+        replyOverrideAudit.change("improveRepeatedPriceClarification",reply,repeated.reply);
+        reply = repeated.reply;
         if(resolveAiReplyAuthorityMode(clinicConfig)!=="legacy"){
           // The unresolved quote fallback cannot carry stale model media flags.
           // Independent result enquiries never enter this correction above.
@@ -4076,6 +4074,13 @@ async function processIncomingMessage(
         try{await persistSalesFollowUpIntent({contactId:contact.id,inboundId:savedInbound.id,customerText:text,intent:"reopened"});}
         catch(error){console.warn("[Sales follow-up] unable to reopen customer preference contact="+contact.id,error?.code||"unknown");}
       }
+    }
+    if(!flagged&&!bookingReady&&!urgentSafety&&!keywordReason&&!marketingStopQuestion &&
+        fixedAdFirstReply?.campaignKey==="neutro_breast_rm68_2026" &&
+        reply===fixedAdFirstReply.reply){
+      const currentEventCopy=require("./utils/neutroBreastRm68Campaign").firstReply(Date.now(),mediaLanguage);
+      reply=replyOverrideAudit.change("currentCampaignOpening",reply,currentEventCopy);
+      fixedAdFirstReply={...fixedAdFirstReply,reply};
     }
     replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,
       original:originalModelReply,final:reply,outcome:flagged?"needs_human":bookingReady?"booking_ready":"normal"});
