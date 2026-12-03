@@ -1034,6 +1034,7 @@ async function getAiFollowUpContext({ contactId, limit = 20 }) {
        m.is_automated_follow_up,
        m.automated_follow_up_step,
        m.automated_follow_up_for_message_id,
+       m.delivery_status,
        m.created_at
      FROM messages m
      WHERE m.contact_id = $1
