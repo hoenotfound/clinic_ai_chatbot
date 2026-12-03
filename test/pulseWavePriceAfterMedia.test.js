@@ -669,3 +669,89 @@ test("Winnie-style anonymized Pulse Wave enquiry retains customer context after 
     pricingStaffAuthored:true,pricingVerifiedStaffText:true};
   assert.equal(resolveModelLedPricingDecision({...base,conversationHistory:withTurn(clinicalStaff)}),null);
 });
+
+
+test("English charge questions in a long Pulse Wave conversation retain the selected treatment",async()=>{
+ const {hasExplicitPriceRequest,isStandalonePriceQuestion}=require("../src/utils/customerEnquiryEvidence");
+ const {hasCurrentPriceAmountRequest,isolatedVerifiedAmountQuestion}=require("../src/utils/aiPricingIntentDecision");
+ const {unresolvedIntroAssessmentPriceReference}=require("../src/utils/complimentaryAssessmentExperience");
+ const treatment="脉冲波调理",now=Date.now();
+ const serviceAliases=[...fixture.aliases,{alias:"黄金脉冲技术",officialService:treatment}];
+ const services=fixture.services,promotions=fixture.promotions;
+ const turn=(role,content,age,extra={})=>({role,content,pricingCreatedAtMs:now-age,
+   pricingStaffAuthored:false,...(role==="assistant"?{pricingDeliveredBotMessage:true}:{}),...extra});
+ const images=["https://example.test/pulse-1.jpg","https://example.test/pulse-2.jpg"];
+ const resultMedia=[{enabled:true,service:treatment,items:images.map(imageUrl=>({imageUrl}))}];
+ const history=[
+  turn("user","Hi～我对 Neutro Sense TCM 黄金脉冲技术有兴趣，可以跟进我，有优惠也发我看看 😊",2330000),
+  turn("assistant","Neutro Sense TCM 的脉冲波调理属于全身护理。可咨询身体线条及体态管理、肌肉紧绷、僵硬及疲劳放松、产后体态护理及日常养生。你目前最想了解的是身体线条、肌肉放松，还是产后体态护理呢？",2329000),
+  turn("user","English please",2328000),
+  ...images.map((verifiedOutboundImageUrl,i)=>turn("assistant","Here is a customer Before & After example from Neutro Sense's Pulse Wave treatment 😊",2327000-i*1000,{verifiedOutboundImageUrl})),
+  turn("assistant","Hi! Our Pulse Wave conditioning is a whole-body treatment. It is commonly explored for body-contouring and line management, relieving muscle tension, stiffness, and fatigue, and postpartum body care. May I ask what you are currently most hoping to address: body contouring, muscle stiffness, or postpartum conditioning?",2324000),
+  turn("user","Postpartum weight and body contouring",2230000),
+  turn("assistant","I understand! For postpartum body care, our TCM practitioner looks at overall recovery, posture, and body lines rather than just a general weight-loss number. Pulse Wave can help with targeted body-contouring and tension relief once your body is ready 😊\n\nMay I ask roughly how long ago you gave birth?",2225000),
+  turn("user","2 years +",2170000),
+  turn("assistant","At 2+ years postpartum, your body is well settled, so we can focus nicely on targeted body contouring and posture lines 😊 Pulse Wave is a whole-body conditioning session where our TCM practitioner gives extra attention to specific areas like the tummy or waist.\n\nAre you mainly looking to target the tummy area, or other parts as well?",2165000),
+  turn("user","I am not sure",300000),
+  turn("assistant","No worries at all! That's very normal 😊 Many moms notice changes around the tummy, waist, or hips after giving birth, or feel overall body stiffness.\n\nOur TCM practitioner will first do a 1-to-1 posture assessment + intro experience to see your body lines and see what fits best. Would you prefer dropping by on a weekday or weekend to have a check?",295000),
+ ];
+ const q1="What are the charges like?",q2="Can I know about the charges please?";
+ const base={now,services,serviceAliases,promotions,resultMedia,complimentaryAssessmentExperienceEnabled:true,allowOfferEnquiries:true,priceQuery:true};
+ for(const [customerText,conversationHistory] of [
+  [q1,[...history,turn("user",q1,0)]],
+  [q2,[...history,turn("user",q1,120000),turn("assistant","Hi!\nWould you prefer checking availability for a weekday or weekend?",115000),turn("user",q2,0)]],
+ ]){
+  const input={...base,customerText,conversationHistory};
+  assert.equal(hasExplicitPriceRequest(customerText),true);
+  assert.equal(isStandalonePriceQuestion(customerText),true);
+  assert.equal(hasCurrentPriceAmountRequest(customerText),true);
+  assert.equal(isolatedVerifiedAmountQuestion(customerText),true);
+  assert.equal(unresolvedIntroAssessmentPriceReference({...input,enabled:true}),false);
+  assert.equal(resolveEstablishedTreatmentPrice({...input,session:conversationHistory})?.name,treatment);
+  const candidate=resolveAiPricingDecision(input);
+  assert.equal(candidate?.treatment,treatment);
+  assert.deepEqual(candidate?.prices?.map(p=>p.price),["RM388"]);
+  const approved=resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate});
+  assert.equal(approved.reason,"approved");
+  const reply=ensureVerifiedPriceReply({...input,treatment,pricingDecision:approved.decision,
+    reply:"Would a weekday or weekend suit you better?",priceRequested:true,priceOnlyResponse:true,
+    language:"en",aiFirstReplyAuthority:true,preserveNaturalReply:true}).reply;
+  assert.match(reply,/RM388/u);
+  assert.match(reply,/first trial/i);
+  for(const modelTreatment of [null,treatment]){
+   const decision=resolveModelLedPricingDecision({...input,modelIntent:{structured:true,outcome:"normal",
+     priceQuery:true,packageQuery:false,treatment:modelTreatment,pricingStage:null,promotionOption:null}});
+   assert.equal(decision?.treatment,treatment,"model treatment="+modelTreatment);
+   assert.deepEqual(decision?.prices?.map(p=>p.price),["RM388"]);
+  }
+  const oldTrust=clinicConfig.trustAdminConfiguredContent;
+  clinicConfig.trustAdminConfiguredContent=true;
+  try{
+   const selection=await resolvePricePromotionForReply({...input,now:new Date(now),treatment,
+    aiPricingEnabled:true,pricingDecision:approved.decision,verifiedServiceFromText:treatment,
+    textSendSucceeded:true,contactId:1,language:"en",wasPromoRecentlySent:async()=>false,
+    hasUnconfirmedMediaDelivery:async()=>false});
+   assert.equal(selection?.packages?.[0]?.imageUrl,promotions[0].imageUrl);
+  }finally{clinicConfig.trustAdminConfiguredContent=oldTrust;}
+ }
+ const standalone={...base,customerText:q1,conversationHistory:[turn("user","Hi",3000),turn("assistant","Our 1-to-1 posture assessment + intro experience is free. Full treatment is priced separately.",2000),turn("user",q1,0)]};
+ assert.equal(unresolvedIntroAssessmentPriceReference({...standalone,enabled:true}),true);
+ assert.equal(resolveModelLedPricingDecision({...standalone,modelIntent:{structured:true,outcome:"normal",priceQuery:true,treatment,pricingStage:null,promotionOption:null}}),null);
+ for(const bad of ["What are the booking charges?","What is the consultation fee?","How much time?","The charges are expensive","Do not send charges","What are the charges for all treatments?"]){
+  assert.equal(isStandalonePriceQuestion(bad),false,bad);
+ }
+ const rejected=ensureVerifiedPriceReply({...base,customerText:q1,reply:"Hi!\nWould you prefer checking availability for a weekday or weekend?",pricingDecision:null,priceRequested:true,language:"en",aiFirstReplyAuthority:true});
+ assert.match(rejected.reply,/which treatment/i);
+ assert.doesNotMatch(rejected.reply,/weekday|weekend/i);
+ assert.equal(rejected.optionalClarification,false);
+ for(const changed of [
+  turn("user","I'm pregnant",1000),
+  turn("user","I want to switch to a different treatment",1000),
+  turn("assistant","We also offer pelvic adjustment as a separate treatment.",1000),
+  turn("assistant","[Verified STAFF message] Our practitioner must review this first.",1000,{pricingStaffAuthored:true,pricingDeliveredBotMessage:false}),
+ ]){
+  const conversationHistory=[...history,changed,turn("user",q1,0)];
+  const input={...base,customerText:q1,conversationHistory};
+  assert.equal(resolveEstablishedTreatmentPrice({...input,session:conversationHistory}),null,changed.content);
+ }
+});
