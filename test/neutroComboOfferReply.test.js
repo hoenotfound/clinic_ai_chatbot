@@ -387,3 +387,51 @@ test("returning customer requests current monthly promotion after delivered foll
   assert.equal(isGenericCurrentPromotionQuestion(text),false,text);
  }
 });
+
+
+test("generic current promotions use the shared request detector without assuming an unknown treatment",()=>{
+ const {isGenericCurrentPromotionQuestion}=require("../src/utils/currentOfferEnquiry");
+ for(const q of ["现在有什么优惠配套","还有什么优惠","What promotions do you have this month?","What promotions are there this month?","Bulan ini ada promo apa?","Any current promotions?","Ada promo bulan ini?"]){
+   assert.equal(isGenericCurrentPromotionQuestion(q),true,q);
+ }
+ for(const q of ["Any massage promotion?","9D这个月有什么优惠","其他疗程有什么优惠","有没有按摩优惠","Any promo for December?","Ada promosi bulan depan?","以后有优惠发我","No promotions please","I already received the promo","Any deposit promotion?"]){
+   assert.equal(isGenericCurrentPromotionQuestion(q),false,q);
+ }
+});
+test("a delivered current promotion clarification completes the original request with one verified graphic",async()=>{
+ const {resolveAiPricingDecision,hasCustomerRequestedPriceReply,shouldBlockRejectedModelPricing}=require("../src/utils/aiPricingIntentDecision");
+ const {resolveApprovedPricingAssessment}=require("../src/utils/approvedPricingDecision");
+ const {finalizePricingMediaAuthority}=require("../src/utils/finalPricingMediaAuthority");
+ const {resolveClarifiedCurrentOfferService}=require("../src/utils/currentOfferEnquiry");
+ for(const [q,language] of [["这个月有什么优惠","zh"],["What promotions do you have this month?","en"],["Bulan ini ada promo apa?","ms"]]){
+   const base={services,serviceAliases,promotions:sharedCampaign,allowOfferEnquiries:true,now,language,aiFirstReplyAuthority:true};
+   const clarification=ensureVerifiedPriceReply({...base,customerText:q,pricingDecision:null,priceRequested:true,reply:"Would you prefer coming on a weekday or weekend?"}).reply;
+   const prompt={...turn("assistant",clarification,20),pricingDeliveredBotMessage:true};
+   const history=[turn("user",q,30),prompt,turn("user","9D",0)];
+   const input={...base,customerText:"9D",conversationHistory:history};
+   assert.equal(resolveClarifiedCurrentOfferService(input)?.name,"9D 逆龄抗衰");
+   const candidate=resolveAiPricingDecision({...input,priceQuery:false,packageQuery:false,treatment:null});
+   assert.equal(candidate?.source,"customer_current_offer_clarification");
+   const approval=resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate});
+   assert.equal(approval.reason,"approved");
+   assert.equal(hasCustomerRequestedPriceReply({...input,pricingDecision:approval.decision}),true);
+   assert.equal(shouldBlockRejectedModelPricing({mode:"enabled",modelIntent:{structured:true,outcome:"normal",packageQuery:true,treatment:"3D 小颜术"},legacyApproval:approval,semanticApproval:{decision:null},hasSpecialDecision:true,customerText:"9D"}),false);
+   const reply=ensureVerifiedPriceReply({...input,treatment:candidate.treatment,pricingDecision:approval.decision,priceRequested:true,preserveNaturalReply:true,reply:"Let me explain the treatment."}).reply;
+   assert.match(reply,/RM488/);
+   const plan=finalizePricingMediaAuthority({...input,authorityRequired:true,approvedDecision:approval.decision,reply});
+   assert.equal(plan.reason,null);
+   const media=await resolvePricePromotionForReply({...input,now:new Date(now),treatment:candidate.treatment,
+     aiPricingEnabled:true,pricingDecision:plan.decision,verifiedServiceFromText:candidate.treatment,textSendSucceeded:true,
+     contactId:1,wasPromoRecentlySent:async()=>false,hasUnconfirmedMediaDelivery:async()=>false});
+   assert.equal(media?.packages?.[0]?.imageUrl,sharedCampaign[0].imageUrl);
+   for(const changed of [{...prompt,pricingDeliveredBotMessage:false},{...prompt,pricingStaffAuthored:true},{...prompt,content:"Which treatment would you like to book?"},{...prompt,content:"Which treatment promotion would you like? RM488"}]){
+     assert.equal(resolveClarifiedCurrentOfferService({...input,conversationHistory:[history[0],changed,history[2]]}),null,changed.content);
+   }
+   for(const customerText of ["9D 适合孕妇吗？","9D和3D","9D多久","不要9D"]){
+     assert.equal(resolveClarifiedCurrentOfferService({...input,customerText,conversationHistory:[...history.slice(0,-1),turn("user",customerText,0)]}),null,customerText);
+   }
+   assert.equal(resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate,allowOfferEnquiries:false}).decision,null);
+   assert.equal(resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate,marketingStopQuestion:true}).decision,null);
+   assert.equal(resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate,conversationHistory:[history[2]]}).decision,null);
+ }
+});

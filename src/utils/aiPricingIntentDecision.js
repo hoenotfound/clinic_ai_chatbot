@@ -21,7 +21,7 @@ const { matchingMetaAdCreativeServices } = require("../services/metaAdReplyConte
 const { resolveIndependentRefusalPriceRequest, hasCustomerRefusedPriceQuote, hasScopedServiceCorrection } = require("./independentRefusalPriceRequest");
 const { resolveEstablishedTreatmentPrice } = require("./priceConversationRecovery");
 const { resolveStaffResultPriceContext } = require("./neutroStaffResultPriceContext");
-const { resolveCurrentOfferService, isCurrentOfferEnquiry, currentOfferRequestText, isGenericCurrentPromotionQuestion } = require("./currentOfferEnquiry");
+const { resolveCurrentOfferService, isCurrentOfferEnquiry, currentOfferRequestText, isGenericCurrentPromotionQuestion, resolveClarifiedCurrentOfferService, resolveReturningCurrentOfferDecision } = require("./currentOfferEnquiry");
 
 const RESET = /(?:换个|換個|改聊|另外想|先不聊|不聊这个|不聊這個|其他话题|其他話題|不要这个|不要這個|不想了解|\b(?:instead|rather|switch|different treatment|another treatment|not interested|stop|unsubscribe)\b)/iu;
 const REFUSAL = /(?:不要(?:报价|報價|价格|價格|價錢|价钱|优惠|優惠|促销|促銷)|不想(?:了解|知道|问|問|看)?(?:一下)?(?:报价|報價|价格|價格|價錢|价钱|优惠|優惠)|不用(?:报价|報價|价格|價格)|不需要(?:报价|報價|价格|價格|價錢|价钱)|别(?:报|報)价|\b(?:do not|don't|no)\s+(?:send|want|need)\b.{0,35}\b(?:price|promo|offer)\b)/iu;
@@ -422,6 +422,13 @@ function resolveAiPricingDecision({
       )) return null;
 
   if(isGenericEnglishAmountQuestion(current) && unresolvedIntroAssessmentPriceReference({customerText:current,conversationHistory,services,serviceAliases,enabled:complimentaryAssessmentExperienceEnabled,now}))return null;
+
+  // A delivered promotion clarification followed by the customer's exact
+  // treatment selection is an independent continuation of the current request.
+  // Its price is selected from the current campaign, not the earlier draft.
+  if(allowOfferEnquiries===true&&resolveClarifiedCurrentOfferService({customerText:current,conversationHistory,services,serviceAliases,now})){
+    return resolveReturningCurrentOfferDecision({customerText:current,conversationHistory,services,serviceAliases,promotions,allowOfferEnquiries,now});
+  }
 
   // Same independently verified customer-selection rule in Enabled and
   // Shadow. Neither a model flag nor the human image alone grants authority.

@@ -102,7 +102,7 @@ test("actual server result recovery corrects model-only flags and preserves genu
  const fragment=source.slice(start,end)+"\nreturn {deliveredResultPriceCandidate,flagged,bookingReady,priceQuery,modelPricingStage};";
  async function run(extra={}){
   const a=fixture(),context={text:a.customerText,commercialHistory:a.conversationHistory,clinicConfig:a,
-   aiPricingEnabled:true,returningPricingHistory:null,flagged:true,reviewRequired:true,reviewType:"information",bookingReady:false,
+   aiPricingEnabled:true,currentPromotionEnquiry:false,returningPricingHistory:null,flagged:true,reviewRequired:true,reviewType:"information",bookingReady:false,
    languageReviewRequired:false,clinicalAcknowledgement:null,urgentSafety:false,keywordReason:null,
    marketingStopQuestion:false,fixedAdFirstReply:null,verifiedFirstReadableAd:false,twoTreatmentQuote:null,
    numberedPricingSelection:null,scopedPackagePrice:null,modelPricingStage:null,acceptedStaffOffer:null,
@@ -164,7 +164,7 @@ test("actual cancelled send branch records once and never enters optional media"
  const writes=[],a=fixture(),d=resolveDeliveredResultPrice(a);
  const approval=resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:d});
  const ctx={sendOutcome:{sendResult:{cancelled:true,success:false}},channel:"whatsapp",from:"test",
-  wasFirstMessage:false,keywordReason:null,hasCustomerRequestedPriceReply,text:a.customerText,
+  wasFirstMessage:false,keywordReason:null,hasCustomerRequestedPriceReply,text:a.customerText,clinicConfig:{aiPricingOfferEnquiriesEnabled:true},
   staleModelPricing:false,priceQuery:true,packageQuery:false,pricingDecision:d,approvedPricingDecision:approval.decision,
   twoTreatmentQuote:null,comboOfferDecision:null,shadowPriceException:null,scopedPackagePrice:null,numberedPricingSelection:null,
   finalPricingPlan:{quoteStatus:"quoted"},pricingDecisionAuditRepo:{recordDecision:async x=>writes.push(x)},

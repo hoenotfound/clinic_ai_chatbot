@@ -9,7 +9,7 @@ const { serviceCandidates, findServicesInText } = require("./conversationPromptC
 const { isVerifiedStaffTurn } = require("./priceFollowUpContext");
 const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 
-const OFFER = /(?:优惠|優惠|促销|促銷|特价|特價|折扣|体验价|體驗價|\b(?:promo|promosi|promotions?|offers?|discounts?|deals?|first[\s-]*(?:try|trial)|trial[\s-]*(?:offer|price))\b)/iu;
+const OFFER = /(?:优惠|優惠|促销|促銷|特价|特價|折扣|体验价|體驗價|\b(?:promos?|promosi|tawaran|diskaun|promotions?|offers?|discounts?|deals?|first[\s-]*(?:try|trial)|trial[\s-]*(?:offer|price))\b)/iu;
 const SHORT_OFFER = /^(?:优惠|優惠|促销|促銷|特价|特價|first[\s-]*(?:try|trial)|promo|promosi|promotion|offer|discount)[\s?？!！。~]*$/iu;
 const DIRECT_REQUEST = /(?:[?？]|吗|嗎|呢|(?:有|有什么|有什麼|有没有|有沒有|想|请问|請問|麻烦|麻煩|发我|發我|给我|給我).{0,65}(?:优惠|優惠|促销|促銷|特价|特價|折扣|first[\s-]*(?:try|trial))|\b(?:any|have|has|available|what|which|show|send|can|could|do|does|ada|boleh|nak|mahu)\b)/iu;
 const FUTURE_ONLY = /(?:以后|以後|之后|之後|将来|將來|未来|未來|下个月|下個月|下次有|有优惠再|有優惠再|到时候|到時候|\b(?:next\s+(?:month|time)|later|in\s+the\s+future|when\s+(?:there(?:'s| is)|available))\b)/iu;
@@ -121,10 +121,63 @@ function resolveCurrentOfferService({
 // permission to repeat an old quote. Only the customer's topic may carry
 // forward, and only across bounded, complete, trusted conversation evidence.
 const RETURNING_OFFER_DAYS=30;
-const GENERIC_CURRENT_PROMOTION = /^(?:(?:请问|請問|想问|想問|想了解|你好|您好)\s*[,，]?\s*)?(?:(?:这个月|這個月|本月|现在|現在|目前|近期|最近|今天|这次|這次)\s*)?(?:(?:有(?:什么|什麼|哪些|哪种|哪種|没有|沒有)?|有什么|有什麼|什么|什麼|哪些)\s*)?(?:优惠|優惠|促销|促銷|特价|特價|折扣|promo|promotion)(?:活动|活動|吗|嗎|呢|呀|啊|哦)?[\s?？。.!！]*$|^(?:(?:hi|hello|please)\s*[,!]?\s*)?(?:(?:what(?:'s| are| is)?|any|are there any|do you have any|do you have|have any|have|show me|send me|can i see)\s+)?(?:(?:the|your|current|latest|new|any)\s+)*(?:promos?|promotions?|offers?|discounts?|deals?)(?:\s+are)?(?:\s+available)?(?:\s+(?:now|this month|currently|today|at the moment))?[\s?？.!！]*$|^(?:(?:hai|hi|boleh tahu|nak tahu|apa|ada|ada apa)\s+)*(?:promosi|promo|tawaran|diskaun)(?:\s+(?:apa|semasa|terkini|sekarang|bulan ini|hari ini|tak|ke|ya))*[\s?？.!！]*$/iu;
+// This is a scope check, not another independent promotion classifier.
+// Reuse the shared intent detector; only generic enquiry words may remain.
+// Unknown subjects (e.g. a massage promotion), quantities, future dates,
+// specific fees and explicit topic changes must not revive an older topic.
 function isGenericCurrentPromotionQuestion(text){
   const current=String(text||"").normalize("NFKC").trim();
-  return current.length<=115&&GENERIC_CURRENT_PROMOTION.test(current)&&isCurrentOfferEnquiry(current);
+  if(!current||current.length>115||FUTURE_ONLY.test(current)||DECLINE.test(current)||
+     COMMENT_ONLY.test(current)||RESET.test(current)||
+     /(?:\b(?:bulan depan|minggu depan|nanti|kelak|akan datang|last month|previous|expired|past|next|tomorrow|not|no|never|tak nak|tidak mahu|jangan)\b|上个月|上個月|之前|过期|過期|去年|明年|没有兴趣|沒有興趣)/iu.test(current)||
+     !OFFER.test(current)||!isCurrentOfferEnquiry(current))return false;
+  const genericChinese=/(?:这个月|這個月|本月|这一次|這一次|这次|這次|现在|現在|目前|近期|最近|今天|今日|还有|還有|有没有|有沒有|有什么|有什麼|什么|什麼|哪些|哪种|哪種|哪项|哪項|请问|請問|想了解|想知道|想问|想問|可以|能否|麻烦|麻煩|发给我|發給我|发我|發我|给我|給我|看看|看下|了解|最新|新的|优惠|優惠|促销|促銷|特价|特價|折扣|体验价|體驗價|配套|套餐|活动|活動|福利|您好|你好|我们|我們|你们|你們|店里|店裡|有|的|呢|吗|嗎|呀|啊|哦|啦|哈)/gu;
+  const genericWords=/\b(?:hi|hello|hey|please|what|which|are|is|there|any|do|does|you|have|has|got|can|could|i|we|see|know|ask|about|show|send|tell|me|us|the|your|our|current|latest|new|special|available|now|this|month|currently|today|at|moment|promo|promos|promotion|promotions|offer|offers|discount|discounts|deal|deals|packages?|for|hai|boleh|tahu|nak|mahu|apa|ada|promosi|tawaran|diskaun|semasa|terkini|sekarang|bulan|ini|hari|tak|ke|ya|yang|lain|lagi|saya|kami|anda|pakej|masih)\b/giu;
+  return !current.replace(genericChinese,"").replace(genericWords,"")
+    .replace(/[\s\p{P}\p{Extended_Pictographic}\uFE0F\u200D]+/gu,"");
+}
+// Only a focused promotion selection question can bridge a bare service
+// answer. This is also used by the text guard to retain valid AI wording.
+function isCurrentPromotionClarification(value){
+  const text=String(value||"").normalize("NFKC").trim();
+  if(!text||text.length>160||
+     !/[?？]\s*[\p{Extended_Pictographic}\uFE0F\s]*$/u.test(text)||
+     /(?:\p{N}|RM|MYR|免费|免費|赠送|贈送|预约|預約|安排时间|安排時間|周末|週末|平日|过来|過來|星期|几时|幾時|押金|订金|訂金|\b(?:free|complimentary|gift|booking|appointment|book|weekday|weekend|deposit|tempah|temujanji|percuma)\b)/iu.test(text)||
+     hasClinicalMediaRisk(text))return false;
+  return /^(?:请问|請問|想问|想問|想了解|你想|您想|请告诉|請告訴|which|what|may i know|could you tell me|promosi|pakej|rawatan|anda|nak|boleh)/iu.test(text)&&
+    /(?:哪(?:一)?(?:项|項|种|種|个|個)?|什么|什麼|\b(?:which|what|mana|apa)\b)/iu.test(text)&&
+    /(?:护理|護理|疗程|療程|配套|套餐|项目|項目|\b(?:treatments?|packages?|services?|rawatan|pakej)\b)/iu.test(text)&&
+    OFFER.test(text)&&!require("./initialOfferReplyGuard").hasTreatmentPriceContent(text);
+}
+function resolveClarifiedCurrentOfferService({customerText,conversationHistory=[],services=[],serviceAliases=[],now=Date.now()}={}){
+  const turns=Array.isArray(conversationHistory)?conversationHistory:[];
+  if(turns.length<3||!Number.isFinite(now))return null;
+  const [earlier,question,last]=turns.slice(-3);
+  const current=String(customerText||"").normalize("NFKC").trim();
+  if(earlier?.role!=="user"||question?.role!=="assistant"||last?.role!=="user"||
+     String(last.content||"").normalize("NFKC").trim()!==current||
+     !isGenericCurrentPromotionQuestion(earlier.content)||!isCurrentPromotionClarification(question.content)||
+     question.pricingDeliveredBotMessage!==true||question.verifiedOutboundImageUrl||
+     isVerifiedStaffTurn(question)||hasClinicalMediaRisk(current))return null;
+  const times=[earlier,question,last].map(t=>t.pricingCreatedAtMs);
+  if(times.some(t=>!Number.isFinite(t)||t>now+60000||t<now-MAX_AGE_MS)||
+     times[0]>times[1]||times[1]>times[2]||times[2]-times[0]>MAX_AGE_MS)return null;
+  // Do not bridge an active staff conversation, including one immediately
+  // preceding the promotion enquiry. Older independent sessions are separate.
+  for(let i=turns.length-4;i>=0;i--){
+    const t=turns[i],at=t?.pricingCreatedAtMs;
+    if(!Number.isFinite(at)||at>times[0])return null;
+    if(at<now-MAX_AGE_MS)break;
+    if(isVerifiedStaffTurn(t))return null;
+  }
+  const candidates=serviceCandidates(services,serviceAliases);
+  const selected=safeServiceFromCustomer(current,services,serviceAliases);
+  if(!selected||selected.name==="1对1体态评估"||findServicesInText(current,candidates).length!==1)return null;
+  // Only a whole configured name/alias, not a clinical or new service
+  // question that happens to contain a treatment name.
+  const key=v=>String(v||"").normalize("NFKC").toLowerCase().replace(/[\s?？.!！。]+/gu,"");
+  const named=candidates.find(c=>c.name===selected.name);
+  return named?.terms.some(term=>key(term.value)===key(current))?selected:null;
 }
 function resolveReturningCurrentOfferService({customerText,conversationHistory=[],services=[],serviceAliases=[],now=Date.now()}={}){
   const current=String(customerText||"").normalize("NFKC").trim();
@@ -191,7 +244,8 @@ function resolveReturningCurrentOfferService({customerText,conversationHistory=[
 }
 function resolveReturningCurrentOfferDecision({customerText,conversationHistory=[],services=[],serviceAliases=[],promotions=[],allowOfferEnquiries=false,now=Date.now()}={}){
   if(allowOfferEnquiries!==true)return null;
-  const selected=resolveReturningCurrentOfferService({customerText,conversationHistory,services,serviceAliases,now});
+  const clarified=resolveClarifiedCurrentOfferService({customerText,conversationHistory,services,serviceAliases,now});
+  const selected=clarified||resolveReturningCurrentOfferService({customerText,conversationHistory,services,serviceAliases,now});
   if(!selected)return null;
   const {verifiedPricesForService,hasSharedFacialOfferMarker,verifiedSharedFacialOffer}=require("./verifiedPriceReply");
   const {getActivePromotions}=require("./activePromotion");
@@ -201,8 +255,8 @@ function resolveReturningCurrentOfferDecision({customerText,conversationHistory=
   if(active[0].sharedOfferKey&&(!hasSharedFacialOfferMarker(promotions,now)||!verifiedSharedFacialOffer(promotions,now)))return null;
   const prices=verifiedPricesForService(selected.name,promotions,customerText,[],{now});
   if(!prices?.length)return null;
-  return Object.freeze({source:"customer_returning_current_offer",type:"price",treatment:selected.name,prices,clarifiedPriceService:null,servicePrice:null});
+  return Object.freeze({source:clarified?"customer_current_offer_clarification":"customer_returning_current_offer",type:"price",treatment:selected.name,prices,clarifiedPriceService:clarified?selected.name:null,servicePrice:null});
 }
 
 module.exports = { isCurrentOfferEnquiry, currentOfferRequestText, resolveCurrentOfferService,
-  isGenericCurrentPromotionQuestion, resolveReturningCurrentOfferService, resolveReturningCurrentOfferDecision, RETURNING_OFFER_DAYS };
+  isGenericCurrentPromotionQuestion, isCurrentPromotionClarification, resolveClarifiedCurrentOfferService, resolveReturningCurrentOfferService, resolveReturningCurrentOfferDecision, RETURNING_OFFER_DAYS };

@@ -2637,6 +2637,7 @@ async function processIncomingMessage(
     const protectedEngagedPrice = legacyPricingCandidate?.source==="customer_engaged_single_offer";
     const protectedDeliveredResultPrice = legacyPricingCandidate?.source==="customer_delivered_result_price";
     const protectedReturningOffer=legacyPricingCandidate?.source==="customer_returning_current_offer";
+    const protectedOfferClarification=legacyPricingCandidate?.source==="customer_current_offer_clarification";
     const legacyPricingApproval = resolveApprovedPricingAssessment({
       mode: aiPricingMode, aiDecision: legacyPricingCandidate,
       shadowException: shadowPriceException,
@@ -2696,7 +2697,7 @@ async function processIncomingMessage(
         const apply = shouldApplyModelLedPricing({
           mode:aiPricingMode,legacyCandidate:legacyPricingCandidate,
           legacyApproval:legacyPricingApproval,semanticApproval,
-          hasSpecialDecision:protectedLegacyPrice || protectedEngagedPrice || protectedDeliveredResultPrice || protectedReturningOffer,
+          hasSpecialDecision:protectedLegacyPrice || protectedEngagedPrice || protectedDeliveredResultPrice || protectedReturningOffer || protectedOfferClarification,
         });
         console.info("[Semantic pricing] "+JSON.stringify({
           contact:contact.id,inbound:savedInbound.id,mode:aiPricingMode,
@@ -2713,7 +2714,7 @@ async function processIncomingMessage(
         rejectedModelPricing = !staleModelPricing && shouldBlockRejectedModelPricing({
           mode:aiPricingMode,modelIntent:modelPricingIntent,semanticCandidate,
           semanticApproval,legacyApproval:legacyPricingApproval,
-          hasSpecialDecision:protectedLegacyPrice || protectedEngagedPrice || protectedDeliveredResultPrice || protectedReturningOffer,customerText:text,
+          hasSpecialDecision:protectedLegacyPrice || protectedEngagedPrice || protectedDeliveredResultPrice || protectedReturningOffer || protectedOfferClarification,customerText:text,
           promotions:clinicConfig.promotions,
         });
       } catch (error) {
@@ -2763,7 +2764,7 @@ async function processIncomingMessage(
     // Only a fully approved recovery may correct the turn's treatment.
     // Downstream duration, booking guard and result-media selection consume
     // the same verified identity; no new booking or service intent is created.
-    if (aiPricingEnabled && (approvedPricingDecision?.directDeliveredPriceReference === true || approvedPricingDecision?.source === "customer_engaged_single_offer" || approvedPricingDecision?.source === "customer_returning_current_offer")) {
+    if (aiPricingEnabled && (approvedPricingDecision?.directDeliveredPriceReference === true || approvedPricingDecision?.source === "customer_engaged_single_offer" || approvedPricingDecision?.source === "customer_returning_current_offer" || approvedPricingDecision?.source === "customer_current_offer_clarification")) {
       details = {...details,treatment:approvedPricingDecision.treatment};
       priceQuery = true;
       packageQuery = false;

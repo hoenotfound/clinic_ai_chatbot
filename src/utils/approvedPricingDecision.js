@@ -144,10 +144,10 @@ function resolveApprovedPricingAssessment({
         confirmed.some((option,i)=>option.name!==prices[i]?.name || option.price!==prices[i]?.price))
       return rejected("staff_result_price_context_unverified");
   }
-  if(candidate.source==="customer_returning_current_offer"){
+  if(["customer_returning_current_offer","customer_current_offer_clarification"].includes(candidate.source)){
     const proof=mode==="enabled"&&resolveReturningCurrentOfferDecision({customerText,conversationHistory,
       services,serviceAliases,promotions,allowOfferEnquiries,now});
-    if(!proof||candidate.type!==proof.type||candidate.treatment!==proof.treatment||
+    if(!proof||candidate.source!==proof.source||candidate.clarifiedPriceService!==proof.clarifiedPriceService||candidate.type!==proof.type||candidate.treatment!==proof.treatment||
        JSON.stringify(prices)!==JSON.stringify(proof.prices))return rejected("returning_current_offer_unverified");
   }
   if (candidate.source === "customer_delivered_result_price") {

@@ -186,3 +186,19 @@ test("AI history preserves same-thread quoted message metadata without changing 
  rows[0].whatsapp_customer_mutation="revoke";
  assert.equal((await conversationStore.getHistoryForContact(42,{throughMessageId:3})).at(-1).verifiedQuotedMessage,undefined);
 });
+
+
+test("only current promotion lookups retain the bounded 30-day history",async t=>{
+ const original=messagesRepo.getMessagePageForContact;
+ t.after(()=>{messagesRepo.getMessagePageForContact=original;});
+ const old=new Date(Date.now()-17*86400000).toISOString(),fresh=new Date(Date.now()-1000).toISOString();
+ const rows=[{id:1,role:"user",content:"9D",created_at:old},{id:2,role:"assistant",content:"9D 护理",created_at:old,delivery_status:"read"},{id:3,role:"user",content:"这个月有什么优惠",created_at:fresh}];
+ let count=0,truncated=false;
+ messagesRepo.getMessagePageForContact=async(id,opts)=>{count++;assert.equal(opts.limit,100);assert.equal(opts.beforeId,4);assert.equal(opts.includeMedia,false);return {rows,hasMore:truncated};};
+ assert.equal((await conversationStore.getPricingHistoryForContact(11,{throughMessageId:3})).length,1);
+ const extended=await conversationStore.getPricingHistoryForContact(11,{throughMessageId:3,currentPromotionEnquiry:true});
+ assert.equal(extended.length,3);assert.equal(extended[1].pricingDeliveredBotMessage,true);
+ assert.equal(count,2);
+ truncated=true;
+ assert.equal(await conversationStore.getPricingHistoryForContact(11,{throughMessageId:3,currentPromotionEnquiry:true}),null);
+});

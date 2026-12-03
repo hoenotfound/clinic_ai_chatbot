@@ -741,6 +741,9 @@ function ensureVerifiedPriceReply({
       /(?:哪(?:一)?(?:项|項|种|種|个|個)?|什么|什麼|which|what|mana|apa)/iu.test(original) &&
       /(?:护理|護理|疗程|療程|配套|套餐|treatment|package|rawatan|pakej)/iu.test(original) &&
       !/(?:预约|預約|周末|週末|平时|平時|过来|過來|几时|幾時|booking|appointment|weekdays?|weekends?|book|temujanji|hujung minggu|tempah)/iu.test(original);
+    if(promotionQuestion&&aiFirstReplyAuthority&&!needsFactualCorrection&&!unverifiedFree&&!mediaPromise&&!unsolicitedAmount&&
+      require("./currentOfferEnquiry").isCurrentPromotionClarification(original)&&isSafeUnquotedReply(original))
+      return {reply:original,restored:false};
     const safeText = safeNonPriceExplanation(customerText, standalonePrice ? "" : original, language,null,[],aiFirstReplyAuthority);
     // Only independently generated recovery/session guidance may survive a
     // later rejected-price fallback. Never reinsert arbitrary model prose.
