@@ -110,6 +110,7 @@ function resolveApprovedPricingAssessment({
   // final commercial boundary before excluding the negated topic from conflict
   // checks. The clinical, booking, human takeover and opt-out gates above
   // continue to examine the full original message.
+  let verifiedAdEchoServices = [];
   let effectiveText = customerText;
   let effectiveHistory = pricingConflictHistory({
     candidate, conversationHistory, services, serviceAliases, now,
@@ -167,6 +168,7 @@ function resolveApprovedPricingAssessment({
     if (!ad || ad.treatment !== candidate.treatment)
       return rejected("meta_ad_price_context_unverified");
     const generic = new Set(ad.creativeEchoServices || []);
+    verifiedAdEchoServices = [...generic];
     if (generic.size) {
       effectiveHistory = effectiveHistory.filter(turn =>
         turn?.role !== "user" ||
@@ -195,6 +197,7 @@ function resolveApprovedPricingAssessment({
   return {
     decision: Object.freeze({
       ...candidate,
+      verifiedAdEchoServices: Object.freeze(verifiedAdEchoServices),
       ...(packageTermsSnapshot?{packageTermsSnapshot}:{}),
       ...(shared?{sharedOfferKey:shared.key}:{}),
       prices: Object.freeze(prices.map(p=>Object.freeze({...p}))),
