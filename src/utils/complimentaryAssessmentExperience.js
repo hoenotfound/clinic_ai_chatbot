@@ -89,7 +89,7 @@ function complimentaryAssessmentFeeReply(language = "zh") {
 // routine assessment before an established paid treatment as a new offer.
 const BARE_ASSESSMENT_PRICE = /^(?:(?:请问|請問|nak\s+tahu)\s*)?(?:how\s+much|price|cost|harga|berapa|brapa|brp|berapa\s+ya|多少钱|多少錢|几多钱|幾多錢|几钱|幾錢|价钱|價錢|价格|價格|价位|價位)[\s?？。.!！]*$/iu;
 const EXTENDED_ASSESSMENT_PRICE = /^(?:(?:那样|那樣|那么|那麼|那|所以|请问|請問|想问|想問)\s*){0,3}(?:价钱|價錢|价格|價格|价位|價位|收费|收費|费用|費用)(?:\s*(?:方面|是|要|大概|多少|几多|幾多|如何|怎么|怎麼|算|呢|吗|嗎|呀|啊)){0,6}[\s?？。.!！]*$|^(?:(?:and|so|may i ask|please)\s+)?(?:what(?:'s| is)\s+(?:the\s+)?(?:price|cost|fee)|how much (?:is it|does it cost)|(?:price|cost|fee)\s+(?:please|then)|berapa\s+(?:harga|kos|bayaran)(?:nya)?|harga(?:nya)?\s+berapa)[\s?？。.!！]*$/iu;
-const DISTINCT_INTRO_OFFER = /(?:免费|免費|complimentary|\bfree\b|percuma|(?:评估|評估|assessment|penilaian)\s*(?:\+|＋|加|和|与|與|及|and|bersama)\s*(?:体验|體驗|(?:introductory\s+)?experience|sesi\s+(?:pengalaman|pengenalan))|正式(?:疗程|療程|护理|護理|调理|調理)|full\s+treatment|rawatan\s+penuh|另(?:外)?收[费費]|priced separately|harga berasingan)/iu;
+const DISTINCT_INTRO_OFFER = /(?:免费|免費|complimentary|\bfree\b|percuma|(?:评估|評估|assessment|penilaian)\s*(?:\+|＋|加|和|与|與|及|and|bersama)\s*(?:体验|體驗|(?:(?:introductory|intro)\s+)?experience|sesi\s+(?:pengalaman|pengenalan))|正式(?:疗程|療程|护理|護理|调理|調理)|full\s+treatment|rawatan\s+penuh|另(?:外)?收[费費]|priced separately|harga berasingan)/iu;
 function extendedFeeQuestion(current){return EXTENDED_ASSESSMENT_PRICE.test(current)||isGenericChineseFeeQuestion(current)||isGenericEnglishAmountQuestion(current);}
 function genericIntroPriceReference(current,answer){
   return BARE_ASSESSMENT_PRICE.test(current) ||
@@ -100,11 +100,30 @@ function genericIntroPriceReference(current,answer){
 // can refer to the assessment rather than to an earlier paid treatment.
 // A generic automated reminder may bridge an explicitly customer-selected
 // paid topic, as before; it cannot independently establish a paid topic.
+// A repeated amount question after an unanswered price enquiry is still
+// about the same assessment offer. Only cross delivered, neutral booking
+// nudges; never cross a new service, actual quote, staff turn or topic change.
+function assessmentPriceReferenceTurns(current,conversationHistory,now){
+  const turns=Array.isArray(conversationHistory)?conversationHistory:[];
+  if(!isGenericEnglishAmountQuestion(current))return turns;
+  const {isRecentPricingThread,isVerifiedStaffTurn,pricingMessageText}=require("./priceFollowUpContext");
+  let end=turns.length-1;
+  for(let count=0;count<2&&end>=3;count++){
+    const bot=turns[end-1],prior=turns[end-2];
+    if(bot?.role!=="assistant"||bot.pricingDeliveredBotMessage!==true||
+       bot.verifiedOutboundImageUrl||isVerifiedStaffTurn(bot)||
+       prior?.role!=="user"||!isGenericEnglishAmountQuestion(pricingMessageText(prior))||
+       !isRecentPricingThread(turns,end-2,now)||
+       !/^(?:hi[!.,\s]*)?(?:would you prefer (?:checking availability for|coming on|a)|would (?:a )?(?:weekday|weekend)|which (?:day|time)|(?:are|is) (?:weekdays?|weekends?))[^.!?\n]{0,90}\?[😊\s]*$/iu.test(pricingMessageText(bot).trim()))break;
+    end-=2;
+  }
+  return end===turns.length-1?turns:[...turns.slice(0,end),turns.at(-1)];
+}
 function unresolvedIntroAssessmentPriceReference({customerText,conversationHistory=[],services=[],serviceAliases=[],enabled=false,now=Date.now()}={}){
   if(!enabled)return false;
   const current=String(customerText||"").normalize("NFKC").trim();
   if(!BARE_ASSESSMENT_PRICE.test(current) && !extendedFeeQuestion(current))return false;
-  const turns=Array.isArray(conversationHistory)?conversationHistory:[];
+  const turns=assessmentPriceReferenceTurns(current,conversationHistory,now);
   const last=turns.at(-1), preceding=turns.at(-2);
   if(last?.role!=="user" || String(last.content||"").normalize("NFKC").trim()!==current ||
      preceding?.role!=="assistant" || preceding.pricingStaffAuthored===true ||
@@ -112,8 +131,9 @@ function unresolvedIntroAssessmentPriceReference({customerText,conversationHisto
      !(preceding.pricingDeliveredBotMessage===true || preceding.pricingDeliveredAssessmentFollowUp===true))return false;
   const answer=String(preceding.content||"");
   if(!ASSESSMENT.test(answer)||!INTRO_EXPERIENCE.test(answer)||!genericIntroPriceReference(current,answer))return false;
-  const {isRecentPricingThread}=require("./priceFollowUpContext");
+  const {isRecentPricingThread,isSeparateAssessmentOffer}=require("./priceFollowUpContext");
   if(!isRecentPricingThread(turns,turns.length-2,now))return false;
+  if(isSeparateAssessmentOffer(answer))return true;
   // A practitioner explaining the first assessment step during an already
   // established paid-treatment conversation has not offered a different paid
   // service. Keep true standalone introductory offers ambiguous. Require

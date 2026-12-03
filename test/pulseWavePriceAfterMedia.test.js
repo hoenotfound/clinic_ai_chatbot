@@ -677,7 +677,7 @@ test("English charge questions in a long Pulse Wave conversation retain the sele
  const {unresolvedIntroAssessmentPriceReference}=require("../src/utils/complimentaryAssessmentExperience");
  const treatment="脉冲波调理",now=Date.now();
  const serviceAliases=[...fixture.aliases,{alias:"黄金脉冲技术",officialService:treatment}];
- const services=fixture.services,promotions=fixture.promotions;
+ const services=fixture.services,promotions=fixture.promotions.map(p=>({...p,name:"脉冲波调理 First Trial"}));
  const turn=(role,content,age,extra={})=>({role,content,pricingCreatedAtMs:now-age,
    pricingStaffAuthored:false,...(role==="assistant"?{pricingDeliveredBotMessage:true}:{}),...extra});
  const images=["https://example.test/pulse-1.jpg","https://example.test/pulse-2.jpg"];
@@ -718,6 +718,11 @@ test("English charge questions in a long Pulse Wave conversation retain the sele
     language:"en",aiFirstReplyAuthority:true,preserveNaturalReply:true}).reply;
   assert.match(reply,/RM388/u);
   assert.match(reply,/first trial/i);
+  const legacyNamedOffer=ensureVerifiedPriceReply({...input,promotions:fixture.promotions,treatment,
+    pricingDecision:approved.decision,reply:"Would a weekday or weekend suit you better?",priceRequested:true,
+    priceOnlyResponse:true,language:"en",aiFirstReplyAuthority:true,preserveNaturalReply:true}).reply;
+  assert.match(legacyNamedOffer,/first trial/i,"verified caption proves the trial despite a generic campaign name");
+  assert.match(legacyNamedOffer,/RM388/u);
   for(const modelTreatment of [null,treatment]){
    const decision=resolveModelLedPricingDecision({...input,modelIntent:{structured:true,outcome:"normal",
      priceQuery:true,packageQuery:false,treatment:modelTreatment,pricingStage:null,promotionOption:null}});
@@ -737,6 +742,31 @@ test("English charge questions in a long Pulse Wave conversation retain the sele
  const standalone={...base,customerText:q1,conversationHistory:[turn("user","Hi",3000),turn("assistant","Our 1-to-1 posture assessment + intro experience is free. Full treatment is priced separately.",2000),turn("user",q1,0)]};
  assert.equal(unresolvedIntroAssessmentPriceReference({...standalone,enabled:true}),true);
  assert.equal(resolveModelLedPricingDecision({...standalone,modelIntent:{structured:true,outcome:"normal",priceQuery:true,treatment,pricingStage:null,promotionOption:null}}),null);
+ const {isVerifiedRoutineAssessmentStep}=require("../src/utils/priceFollowUpContext");
+ const candidates=serviceCandidates(services,serviceAliases);
+ for(const copy of [
+  "Our practitioner will first do a posture assessment + intro experience to understand your concerns. You can book the assessment only.",
+  "Our practitioner will first do a posture assessment to understand your concerns. You can choose just this experience.",
+  "Our practitioner will first do a posture assessment + introductory experience to see your body lines. This is a standalone assessment.",
+ ]){
+  const bot=turn("assistant",copy,295000);
+  assert.equal(isVerifiedRoutineAssessmentStep(bot,candidates),false,copy);
+  for(const repeated of [false,true]){
+   const prior=[...history.slice(0,-1),bot];
+   const customerText=repeated?q2:q1;
+   const conversationHistory=repeated?[...prior,turn("user",q1,120000),turn("assistant","Hi!\nWould you prefer checking availability for a weekday or weekend?",115000),turn("user",q2,0)]:[...prior,turn("user",q1,0)];
+   const input={...base,customerText,conversationHistory};
+   if(/intro(?:ductory)? experience/i.test(copy)){
+    assert.equal(unresolvedIntroAssessmentPriceReference({...input,enabled:true}),true,copy);
+    assert.equal(resolveAiPricingDecision(input),null);
+   }
+   assert.equal(resolveModelLedPricingDecision({...input,modelIntent:{structured:true,outcome:"normal",priceQuery:true,treatment,pricingStage:null,promotionOption:null}}),null,copy);
+  }
+ }
+ for(const wording of ["experience","intro experience","introductory experience"]){
+  const customerText=q1,conversationHistory=[turn("user","Hi",3000),turn("assistant","Our 1-to-1 posture assessment + "+wording+" is available.",2000),turn("user",q1,0)];
+  assert.equal(unresolvedIntroAssessmentPriceReference({...base,customerText,conversationHistory,enabled:true}),true,wording);
+ }
  for(const bad of ["What are the booking charges?","What is the consultation fee?","How much time?","The charges are expensive","Do not send charges","What are the charges for all treatments?"]){
   assert.equal(isStandalonePriceQuestion(bad),false,bad);
  }

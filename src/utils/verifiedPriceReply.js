@@ -852,10 +852,22 @@ function ensureVerifiedPriceReply({
   // The active configuration, not the AI draft, names Neutro's 3D/9D
   // promotional price as a First Trial. A one-off trial must not be labelled
   // as a recurring package or a subsequent-session rate.
-  const firstTrialQuote = prices.length === 1 && getActivePromotions(promotions,new Date(now)).some(p =>
-    p?.linkedService === treatment && p?.sendOnPriceQuery === true &&
-    /\bfirst[\s-]*trial\b/iu.test(String(p.name || ""))
-  );
+  const firstTrialQuote = prices.length === 1 && getActivePromotions(promotions,new Date(now)).some(p => {
+    if(p?.linkedService!==treatment||p?.sendOnPriceQuery!==true)return false;
+    // Preserve the existing explicit campaign name authority. Otherwise
+    // require the selected offer's own configured caption to label the exact
+    // approved amount as First Trial, not an unrelated mention of a trial.
+    if(/\bfirst[\s-]*trial\b/iu.test(String(p.name||"")))return true;
+    const option=promotionPackages(p).find(o=>o.name===prices[0].name);
+    if(!option)return false;
+    const copy=[option.caption,...Object.values(option.mediaTranslations||{}).map(t=>typeof t==="string"?t:t?.caption)];
+    return copy.some(value=>{
+      const normalized=normalizeMoneyText(String(value||""));
+      return [...normalized.matchAll(/(?:\bfirst[\s-]*trial(?:\s+(?:promotional\s+)?price)?|首次[体验體驗]+|初次[体验體驗]+|percubaan pertama)\s*(?:优惠价|優惠價|[:：])?\s*(?:RM|MYR)\s*([1-9]\d{0,5})(?!\d)/giu)]
+        .some(match=>"RM"+match[1]===prices[0].price)&&
+        (configuredOfferPrice(value)===prices[0].price||ambiguousCopyMatchesStructuredPrice(value,option.pricing));
+    });
+  });
   // "RM488 for one time?" follows a previously sent, verified offer.
   // Answer the customer's session-price confirmation directly instead of
   // producing another generic price menu or promising to resend an image.

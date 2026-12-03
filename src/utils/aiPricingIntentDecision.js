@@ -421,6 +421,8 @@ function resolveAiPricingDecision({
         current, complimentaryAssessmentExperienceEnabled, conversationHistory
       )) return null;
 
+  if(isGenericEnglishAmountQuestion(current) && unresolvedIntroAssessmentPriceReference({customerText:current,conversationHistory,services,serviceAliases,enabled:complimentaryAssessmentExperienceEnabled,now}))return null;
+
   // Same independently verified customer-selection rule in Enabled and
   // Shadow. Neither a model flag nor the human image alone grants authority.
   if (allowStaffResultPriceContext === true && !independentRequest) {

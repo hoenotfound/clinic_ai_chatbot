@@ -81,12 +81,16 @@ function isVerifiedStaffTurn(turn) {
 // A delivered explanation of the practitioner's initial assessment is not
 // a new paid-service recommendation. Do not treat an actual standalone
 // introductory offer, quoted fee, different treatment or staff text this way.
+// A separate assessment-only offer is not a step in the paid treatment.
+function isSeparateAssessmentOffer(copy){
+  return /(?:\b(?:assessment|experience|consultation)\s+(?:only|alone|on its own|by itself|separately)\b|\b(?:only|just)\s+(?:(?:the|this|that|an?|your|our)\s+)?(?:(?:introductory|intro|posture|body|complimentary)\s+)*(?:assessment|experience|consultation)\b|\b(?:without|no obligation to|not required to|need not|don't have to|do not have to)\s+(?:book|purchase|buy|choose|take|pay for|have|undergo|commit to)?\s*(?:(?:a|the|any|full|paid)\s+)*(?:treatment|session|package)\b|\b(?:standalone|stand-alone|separate|independent)\s+(?:introductory\s+|posture\s+)?(?:assessment|experience|consultation)\b)/iu.test(String(copy||""));
+}
 function isVerifiedRoutineAssessmentStep(turn,candidates){
   if(turn?.role!=="assistant"||turn.pricingDeliveredBotMessage!==true||
      turn.verifiedOutboundImageUrl||isVerifiedStaffTurn(turn))return false;
   const copy=pricingMessageText(turn);
   const names=[...new Set(findServicesInText(copy,candidates))];
-  return names.length===1&&names[0]==="1对1体态评估"&&
+  return !isSeparateAssessmentOffer(copy)&&names.length===1&&names[0]==="1对1体态评估"&&
     /\b(?:practitioner|therapist)\s+will\s+first\s+(?:do|carry out|conduct|perform|provide)\b[^.!?]{0,100}\b(?:posture|body)\s+assessment\b/iu.test(copy)&&
     /\b(?:to\s+(?:see|understand|assess|evaluate|identify|determine)|so\s+(?:we|they)\s+can)\b/iu.test(copy)&&
     !/(?:\b(?:RM|MYR)\s*\d|\b(?:free|complimentary|fee|fees|charges?|price|cost|separate|different treatment|another treatment|also offer|package)\b|免费|免費|收费|收費|另外|配套)/iu.test(copy);
@@ -537,7 +541,7 @@ function resolveVerifiedPriceFollowUpService({
 module.exports = {
   isContextualPriceReference, isContinuedTreatmentPriceQuestion,
   pricingMessageText, isVerifiedStaffTurn, isRecentPricingThread,
-  assistantIntroducesCompetingPaidService, isVerifiedRoutineAssessmentStep,
+  assistantIntroducesCompetingPaidService, isVerifiedRoutineAssessmentStep, isSeparateAssessmentOffer,
   resolveContinuedTreatmentPriceService, resolveVerifiedPriceFollowUpService,
   resolveRecentFirstTreatmentPriceService, resolveBookingResponsePriceService,
   resolveAnsweredConcernPriceService, resolveAnsweredConcernBothContinuation,
