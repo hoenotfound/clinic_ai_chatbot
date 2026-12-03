@@ -1,5 +1,5 @@
 "use strict";
-const {rejectsPreference,isBareTimePreference,compactAppointmentClock,parseClockPreference,isVerifiedSchedulingPrompt}=require("./appointmentHoursGuard");
+const {rejectsPreference,isBareTimePreference,compactAppointmentClock,parseClockPreference,isVerifiedSchedulingPrompt,daypartInText}=require("./appointmentHoursGuard");
 
 // Only refine an actual Neutro booking invitation. This is conversational
 // continuity, not appointment readiness or confirmation authority.
@@ -17,7 +17,6 @@ const WEEK_MS = /\bminggu\s+(?:depan|ini|hadapan)\b/iu;
 const GENERAL_DAY_ZH = /(?:周末|週末|平日|工作日)/u;
 const GENERAL_DAY_EN = /\b(?:weekday|weekend)s?\b/iu;
 const GENERAL_DAY_MS = /\b(?:hari biasa|hujung minggu)\b/iu;
-const CLOCK = /(?:\b(?:[01]?\d|2[0-3])(?:[:.][0-5]\d)?\s*(?:am|pm)\b|(?:早上|上午|下午|晚上|中午|凌晨|傍晚|pagi|petang|malam|tengah hari|morning|afternoon|evening)\b|(?:[01]?\d|2[0-3])\s*(?:点|點|时|時))/iu;
 const QUALIFIED_AVAILABILITY = /(?:方便|有空|得空|可以|想|预约|預約|安排|来|來|去|available|free|book|appointment|visit|come|prefer|suits?|works?|boleh|lapang|sesuai|nak|datang|jumpa)/iu;
 
 // Existing loaded history may establish that a bare number answers a
@@ -53,7 +52,7 @@ function customerTiming(customerTexts = [], {conversation=[]} = {}) {
       const normalized=compact||text, clock=parseClockPreference(normalized);
       // An isolated HHMM is not a time without a verified preceding question.
       if(unrelatedPrompt||(compact&&!trusted)||clock.invalid||clock.rejected||
-        (!clock.times.length&&!CLOCK.test(normalized)))return null;
+        (!clock.times.length&&(!daypartInText(normalized)||clock.hasClock)))return null;
       laterTime=true;continue;
     }
     // Past/hypothetical dates and generic questions are not a booking choice.
@@ -66,7 +65,7 @@ function customerTiming(customerTexts = [], {conversation=[]} = {}) {
         /(?:上星期|上周|上週|last\s+week|minggu\s+lepas|之前那天)/iu.test(text)) { laterTime=false; continue; }
     const day = DAY_ZH.test(text) || DAY_EN.test(text) || DAY_MS.test(text);
     const clock=parseClockPreference(compact||text);
-    const time = !clock.invalid&&!clock.rejected&&(clock.times.length>0||CLOCK.test(text)||laterTime);
+    const time = !clock.invalid&&!clock.rejected&&(clock.times.length>0||(!clock.hasClock&&Boolean(daypartInText(text)))||laterTime);
     const week = !day && (WEEK_ZH.test(text) || WEEK_EN.test(text) || WEEK_MS.test(text));
     const generalDay = !day && !week &&
       (GENERAL_DAY_ZH.test(text) || GENERAL_DAY_EN.test(text) || GENERAL_DAY_MS.test(text));
@@ -131,8 +130,8 @@ function adaptNeutroAppointmentInvitation({
        ((timing.week||timing.generalDay)&&!timing.time&&asksDay&&!asksTime))return original;
   }
   const bookingMatch = FINAL_BOOKING_LINE.exec(line) ||
-    (timing.day&&timing.time ? /^(?:请问|請問)?\s*(?:您|你)?\s*(?:大概)?\s*(?:几点|幾點|什么时间|甚麼時間)(?:比较|比較)?(?:方便|合适|合適)[^。！？?]*[？?]/u.exec(line) ||
-      /^(?:what time|which time|pukul berapa|masa apa)\b[^.?!]*[?]/iu.exec(line) : null);
+    (timing.day&&timing.time ? /^(?:请问|請問)?\s*(?:您|你)?\s*(?:大概)?\s*(?:几点|幾點|什么时间|甚麼時間)(?:比较|比較)?(?:方便|合适|合適)(?:呢|呀|吗|嗎)?[？?]\s*$/u.exec(line) ||
+      /^(?:what time|which time|masa apa)\b[^.?!]*[?]\s*$/iu.exec(line) : null);
   if (!bookingMatch || !/(?:[?？]|确认|確認|check|semak)/iu.test(line)) {
     return original;
   }
