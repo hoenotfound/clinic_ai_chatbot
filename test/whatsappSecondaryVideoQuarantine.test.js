@@ -38,3 +38,22 @@ test("only a verified truthy signed match quarantines a video",async()=>{
    assert.doesNotMatch(textWithoutVideo(language),/video|视频|影片|lihat video/i);
  }
 });
+
+test("quarantined follow-up retains the verified treatment without promising video",()=>{
+  assert.match(textWithoutVideo("en","脉冲波调理"),/Pulse Wave treatment/);
+  assert.match(textWithoutVideo("zh","脉冲波调理"),/脉冲波调理/);
+  assert.match(textWithoutVideo("ms","脉冲波调理"),/rawatan Pulse Wave/);
+  assert.equal(textWithoutVideo("en",null),textWithoutVideo("en"));
+  assert.equal(textWithoutVideo("en","未翻译疗程"),textWithoutVideo("en"));
+  for(const language of ["zh","en","ms"])
+    assert.doesNotMatch(textWithoutVideo(language,"脉冲波调理"),/video|视频|影片|lihat video/i);
+});
+
+test("staff discussion fallback does not imply the customer requested a treatment",()=>{
+  for(const language of ["zh","en","ms"]){
+    const reply=textWithoutVideo(language,"脉冲波调理",{staffDiscussed:true,slot:6});
+    assert.doesNotMatch(reply,/you asked|yang ditanya|您咨询|你咨询|video|视频|影片/i);
+    assert.match(reply,language==="zh"?/之前介绍的脉冲波调理/:language==="en"?/Pulse Wave treatment.*our team discussed/:/rawatan Pulse Wave.*kami terangkan/);
+  }
+  assert.equal(textWithoutVideo("en",null,{staffDiscussed:true}),textWithoutVideo("en"));
+});

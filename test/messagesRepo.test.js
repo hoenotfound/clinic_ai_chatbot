@@ -1183,3 +1183,27 @@ test("automated social MP3 follow-up Retry keeps R2 key without downloading audi
   assert.equal(row.media_mime_type, "audio/mpeg");
   assert.equal(row.media_base64, null);
 });
+
+
+test("secondary follow-up targeting and mode are persisted in a single existing insert", async(t)=>{
+  const originalQuery=pool.query;
+  t.after(()=>{pool.query=originalQuery;});
+  let calls=0;
+  pool.query=async(sql,params)=>{
+    calls++;
+    assert.match(sql,/INSERT INTO messages/);
+    assert.match(sql,/automated_follow_up_target_service, automated_follow_up_targeting_recorded, automated_follow_up_message_mode/);
+    assert.match(sql,/\$16, TRUE, \$17/);
+    assert.equal(params.length,17);
+    assert.equal(params[14],true);
+    assert.deepEqual(params.slice(15),calls===1?["脉冲波调理","fixed"]:[null,"ai_fallback"]);
+    return {rows:[{id:42}]};
+  };
+  const options={whatsappTemplate:{automatedSecondaryFollowup:true},isAutomatedFollowUp:true,
+    followUpTargetingRecorded:true};
+  await messagesRepo.saveMessage(7,"assistant","Pulse Wave follow-up",null,null,null,null,null,
+    {...options,followUpTargetService:"脉冲波调理",followUpMessageMode:"fixed"});
+  await messagesRepo.saveMessage(7,"assistant","General follow-up",null,null,null,null,null,
+    {...options,followUpTargetService:null,followUpMessageMode:"ai_fallback"});
+  assert.equal(calls,2);
+});

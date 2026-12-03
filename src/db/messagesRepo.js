@@ -175,6 +175,13 @@ async function saveMessage(
     return result.rows[0];
   }
 
+  // Only the internal automated secondary service follow-up path opts into
+  // recording targeting. Keep ordinary template writes and callers unchanged.
+  const recordFollowUp = role === "assistant" && options?.isAutomatedFollowUp === true &&
+    whatsappTemplate.automatedSecondaryFollowup === true && options?.followUpTargetingRecorded === true;
+  const targetService = recordFollowUp ? String(options?.followUpTargetService || "").trim() || null : null;
+  const messageMode = ["fixed", "ai_personalized", "ai_fallback"].includes(options?.followUpMessageMode)
+    ? options.followUpMessageMode : null;
   const result = await pool.query(
     `WITH conversation_lock AS MATERIALIZED (
        SELECT pg_advisory_xact_lock(${CONVERSATION_LOCK_NAMESPACE}, $1::integer)
@@ -183,9 +190,10 @@ async function saveMessage(
        contact_id, role, content, whatsapp_message_id, sent_by_username,
        media_url, media_key, media_mime_type, whatsapp_template,
        delivery_status, delivery_error, reply_to_provider_message_id, is_forwarded,
-       media_filename, is_automated_follow_up
+       media_filename, is_automated_follow_up${recordFollowUp ?
+         ", automated_follow_up_target_service, automated_follow_up_targeting_recorded, automated_follow_up_message_mode" : ""}
      )
-     SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15
+     SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15${recordFollowUp ? ", $16, TRUE, $17" : ""}
      FROM conversation_lock
      RETURNING ${LIGHTWEIGHT_MESSAGE_COLUMNS}, whatsapp_template`,
     [
@@ -204,6 +212,7 @@ async function saveMessage(
       isForwarded,
       mediaFilename,
       options?.isAutomatedFollowUp === true,
+      ...(recordFollowUp ? [targetService, messageMode] : []),
     ]
   );
   return result.rows[0];
