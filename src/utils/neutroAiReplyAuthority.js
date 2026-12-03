@@ -147,6 +147,35 @@ function selectReviewDraft(category, language, context={}) {
   if(context.contextOnly===true)return contextualSentences.length?contextualSentences.join(lang==="zh"?"。":". ")+(lang==="zh"?"。":"."):null;
   return draft;
 }
+// For independently endorsed wording, allow a neutral professional-review
+// sentence without requiring a particular sentence template. Restrict this
+// path to general process/assessment language; medical attribution, even if
+// the model endorses it, must still pass the stricter contextual validator.
+function independentlyCheckedNeutralReview(category,language,context={}){
+  if(context.persisted!==true||context.structuredReview!==true||context.verifiedParaphrase!==true)return null;
+  const draft=String(context.draft||"").trim();
+  if(!draft||draft.length>350||/[0-9<>{}\[\]"“”「」『』]/u.test(draft)||
+    require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language))return null;
+  if(/(?:\b(?:of course|certainly|absolutely|guarantee|cure|safe|harmless|diagnos\w*|medicin\w*|drug|price|discount|promotion|book|appointment|confirmed|approved|no risk|no need|will improve|will help|can proceed|can treat|can do|can avoid|won't affect|pregnan\w*|diabet\w*|fibroids?|adenomyosis|pacemaker|surgery|pain|bleeding|tumou?rs?)\b|(?:当然|當然|没问题|沒問題|可以做|可以进行|可以進行|不会影响|不會影響|保证|保證|安全|有效|无需|無需|不用|价格|價格|收费|收費|优惠|優惠|预约|預約|确诊|確診|患有|怀孕|懷孕|糖尿病|肌瘤|肌腺瘤|血瘤|肿瘤|腫瘤|手术|手術|出血|疼痛)|\b(?:dijamin|selamat|sembuh|ubat|harga|promosi|tempahan|temujanji|hamil|kanser|boleh teruskan)\b)/iu.test(draft))return null;
+  const lang=String(language||"zh").slice(0,2);
+  const hasReview=category==="clinical"
+    ? /(?:\b(?:doctor|practitioner|medical team|healthcare professional|doktor|pengamal|profesional kesihatan)\b.{0,90}\b(?:assess\w*|review\w*|evaluat\w*|confirm|menilai|semak|mengesahkan)\b|(?:医生|醫生|医师|醫師|专业人员|專業人員).{0,22}(?:评估|評估|确认|確認)|(?:评估|評估|确认|確認).{0,22}(?:医生|醫生|医师|醫師|专业人员|專業人員))/iu.test(draft)
+    : /(?:\b(?:clinic|team|staff|pusat|staf)\b.{0,70}\b(?:confirm|check|verify|semak|sahkan|mengesahkan)\b|\b(?:confirm|check|verify|semak|sahkan)\b.{0,70}\b(?:clinic|team|staff|pusat|staf)\b|(?:门店|門店|同事|工作人员|工作人員).{0,25}(?:确认|確認|核实|核實)|(?:确认|確認|核实|核實).{0,25}(?:门店|門店|同事))/iu.test(draft);
+  // A clinical acknowledgement may not contain an affirmative opener,
+  // clinical recommendation, or a separate unsupported factual sentence.
+  if(!hasReview||/^(?:yes|sure|ya|boleh|可以|当然|當然)[\s,，。!！:：]/iu.test(draft))return null;
+  if(lang==="zh"&&/(?:你|您)(?:有|患|得了|适合|適合|应该|應該|必须|必須|需要做)/u.test(draft))return null;
+  if(/\b(?:you (?:have|had|are|should|must|need to)|your (?:condition|symptoms?) (?:is|are)|anda (?:menghidap|mempunyai|sesuai|perlu menjalani))\b/iu.test(draft))return null;
+  return draft;
+}
+// Only used after a durable review and failed safe generation/validation.
+// Never the old repetitive sales-chat script.
+function safeReviewFailureReply(category,language="zh"){
+  const l=String(language).toLowerCase().slice(0,2);
+  if(category==="clinical")return l==="en"?"A healthcare professional should assess whether this care is appropriate before you proceed.":l==="ms"?"Kesesuaian rawatan ini perlu dinilai oleh profesional kesihatan terlebih dahulu.":"这项护理是否适合你，需要先由专业人员评估哦。";
+  return l==="en"?"Our clinic team needs to confirm this detail for you.":l==="ms"?"Pihak pusat perlu mengesahkan butiran ini dahulu.":"这个细节需要请门店同事确认一下哦。";
+}
+
 // Only one additional generation is requested by the caller; the correction
 // never changes outcome, review category, appointment, or media authority.
 async function resolveReviewAcknowledgement({category,language,context,fallback,
@@ -175,7 +204,8 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
         const sameDraft=proof.structuredReview===true&&typeof proof.draft==="string"&&
           corrected.text.trim()===proof.draft.trim();
         const correctedProof={...proof,structuredReview:true,draft:corrected.text,verifiedParaphrase:sameDraft};
-        const reply=selectReviewDraft(category,language,correctedProof);
+        const reply=selectReviewDraft(category,language,correctedProof)||
+          (!allowGenericFallback&&!requiredSafetyText&&sameDraft?independentlyCheckedNeutralReview(category,language,correctedProof):null);
         if(reply){const result=finish(reply,sameDraft?"verified_model":"corrected_model",correctedProof);if(result)return result;}
       }
     }catch(error){/* Fall back without clearing the durable review. */}
@@ -184,7 +214,7 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
   if(!allowGenericFallback){
     const neutral=selectReviewDraft(category,language,{...proof,requireContext:false});
     if(neutral&&!requiredSafetyText)return {reply:neutral,source:"neutral_model"};
-    return {reply:requiredSafetyText||fallback||null,source:requiredSafetyText||fallback?"specialty_fallback":"staff_review_only"};
+    return {reply:requiredSafetyText||fallback||safeReviewFailureReply(category,language),source:requiredSafetyText||fallback?"specialty_fallback":"safe_failure_fallback"};
   }
   return {reply:fallback||recordedReviewAcknowledgement(category,language),source:"fallback"};
 }
@@ -410,4 +440,4 @@ async function persistSalesFollowUpIntent({contactId,inboundId,customerText,inte
     throw error;
   }finally{client.release();}
 }
-module.exports={recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,selectReviewDraft,resolveReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};
+module.exports={recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,selectReviewDraft,resolveReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};
