@@ -3,8 +3,8 @@ const {hasClinicalMediaRisk}=require("./aiReviewPolicy");
 const {isActiveSafetyConcern,isExplicitStaffRequest,checkKeywordTriggers}=require("./attentionTriggers");
 const {isDefiniteAppointmentCancellation}=require("./appointmentCancellationSafety");
 const {hasExplicitPriceRequest}=require("./customerEnquiryEvidence");
-const {pricingMessageText,isVerifiedStaffTurn}=require("./priceFollowUpContext");
-const {isBusinessLocationQuestion,confirmedSingleBranchLocationAnswer,confirmedBusinessHoursAnswer}=require("./verifiedPricingBusinessFacts");
+const {pricingMessageText,isVerifiedStaffTurn,assistantIntroducesCompetingPaidService}=require("./priceFollowUpContext");
+const {isBusinessLocationQuestion,standaloneBusinessHoursQuestion,confirmedSingleBranchLocationAnswer,confirmedBusinessHoursAnswer,verifyLocationDraft,verifyBusinessHoursDraft}=require("./verifiedPricingBusinessFacts");
 const {serviceCandidates,findServicesInText}=require("./conversationPromptContext");
 const {verifiedPricesForService}=require("./verifiedPriceReply");
 const {verifiedRoutineEquivalent}=require("./verifiedSpecialReply");
@@ -37,8 +37,9 @@ function routineReviewTurnKind({customerText,history,now=Date.now()}={}){
   if(!current||current.length>150||CONDITION.test(current)||hasClinicalMediaRisk(current)||
     checkKeywordTriggers(current)||isActiveSafetyConcern(current)||isExplicitStaffRequest(current)||
     isDefiniteAppointmentCancellation(current))return null;
+  if(/(?:\b(?:hz|khz|mhz|intensity|wavelength|device frequency)\b|赫兹|赫茲|波长|波長|能量|仪器频率|儀器頻率|治疗参数|治療參數)/iu.test(current))return null;
   if(FREQUENCY.test(current)||/(?:多久.{0,12}(?:做|护理|護理|调理|調理|保养|保養).{0,8}(?:次|回)|(?:每|一|几|幾|多少).{0,12}(?:周|週|星期|月).{0,12}(?:次|回)|(?:几|幾|多少)次.{0,12}(?:间隔|間隔|频率|頻率)|频率|頻率|\b(?:how often|how frequently|how many sessions per|frequency of (?:sessions|visits)|berapa kerap|berapa kali seminggu|berapa kali sebulan)\b)/iu.test(current))return "frequency";
-  if(HOURS.test(current)||isBusinessLocationQuestion(current)||confirmedBusinessHoursAnswer({customerText:current,hours:{}}))return "administrative";
+  if(HOURS.test(current)||isBusinessLocationQuestion(current)||standaloneBusinessHoursQuestion(current))return "administrative";
   const amount=AMOUNT_CONFIRM.exec(current);
   if(amount||AFTER.test(current)){
     if(!amount){
@@ -84,13 +85,18 @@ function selectedRoutineService(config,history,current){
  const names=value=>[...new Set(findServicesInText(value,candidates))];
  const direct=names(current);
  if(direct.length)return direct.length===1?services.find(s=>s.name===direct[0]):null;
- for(const turn of (Array.isArray(history)?history:[]).slice(-30).reverse()){
+ const newerAssistants=[];
+ for(const turn of (Array.isArray(history)?history:[]).slice(-16).reverse()){
    if(isVerifiedStaffTurn(turn))return null;
+   if(turn?.role==="assistant"){newerAssistants.push(turn);continue;}
    if(turn?.role!=="user")continue;
    const text=pricingMessageText(turn);
    if(/(?:换个|換個|改聊|另外想|不聊|不要做|\b(?:another treatment|different treatment|switch treatment|unsubscribe)\b)/iu.test(text))return null;
    const matched=names(text);
-   if(matched.length)return matched.length===1?services.find(s=>s.name===matched[0]):null;
+   if(matched.length){
+     if(matched.length!==1||newerAssistants.some(turn=>assistantIntroducesCompetingPaidService(turn,matched[0],candidates)))return null;
+     return services.find(s=>s.name===matched[0]);
+   }
  }
  return null;
 }
@@ -105,7 +111,8 @@ function configuredRoutineCadence(service){
  }).map(m=>{
    const count=m[3]||m[4]||m[6]||m[9];
    const unit=m[1]||m[2]||m[5]||m[7]||m[8];
-   return {count:({一:1,二:2,两:2,兩:2,三:3,once:1,twice:2,"three times":3,sekali:1,"dua kali":2,"tiga kali":3})[count?.toLowerCase()]||Number.parseInt(count,10),unit:/月|month|sebulan/iu.test(unit)?"month":"week"};
+   const stage=/(?:初期|前期|开始时|開始時|initially|initial stage|at first|peringkat awal)/iu.test(raw.slice(Math.max(0,m.index-35),m.index))?"initial":null;
+   return {stage,count:({一:1,二:2,两:2,兩:2,三:3,once:1,twice:2,"three times":3,sekali:1,"dua kali":2,"tiga kali":3})[count?.toLowerCase()]||Number.parseInt(count,10),unit:/月|month|sebulan/iu.test(unit)?"month":"week"};
  });
  const distinct=[...new Set(values.map(v=>JSON.stringify(v)))];
  // If the source contains multiple or qualified stages, do not choose one.
@@ -120,17 +127,17 @@ function routineReviewFactPlan({kind,config,customerText,history,language="zh",n
    const cadence=configuredRoutineCadence(service);
    const caution=wording(language,"具体护理频率仍需根据个人情况由专业人员评估后确认。","Your individual treatment frequency still needs to be assessed by a healthcare professional.","Kekerapan rawatan individu masih perlu dinilai oleh profesional kesihatan.");
    if(!cadence)return {kind,reply:caution,needsInformationReview:false};
-   const {count,unit}=cadence;
+   const {count,unit,stage}=cadence;
    const zh=unit==="week"?"每周":"每月";
    const en=unit==="week"?"week":"month";
    const ms=unit==="week"?"seminggu":"sebulan";
-   const frequency=wording(language,"一般护理频率为"+zh+count+"次。","The general clinic schedule is "+count+" session"+(count===1?"":"s")+" per "+en+".","Kekerapan umum rawatan ialah "+count+" kali "+ms+".");
+   const frequency=wording(language,(stage==="initial"?"一般初期护理频率为":"一般护理频率为")+zh+count+"次。",(stage==="initial"?"The general initial schedule is ":"The general clinic schedule is ")+count+" session"+(count===1?"":"s")+" per "+en+".",(stage==="initial"?"Kekerapan umum pada peringkat awal ialah ":"Kekerapan umum rawatan ialah ")+count+" kali "+ms+".");
    return {kind,reply:frequency+" "+caution,needsInformationReview:false};
  }
  if(kind==="administrative"){
    const answer=confirmedSingleBranchLocationAnswer({customerText,branches:config?.branches,language,resolvedLanguage:language,omitInvitation:true})||
      confirmedBusinessHoursAnswer({customerText,hours:config?.hours,language});
-   return answer?{...answer,kind,needsInformationReview:false}:null;
+   return answer?{...answer,factKind:answer.kind,kind,needsInformationReview:false}:null;
  }
  if(kind==="price"||kind==="price_confirmation"){
    const prices=service&&verifiedPricesForService(service.name,config?.promotions||[],customerText,history,{allowTextOnlyOffers:true,now});
@@ -148,16 +155,49 @@ function routineReviewFactPlan({kind,config,customerText,history,language="zh",n
  return null;
 }
 function routineDraftMatches(parsed,plan,language){
- return Boolean(plan&&acceptRoutineReviewCorrection(parsed,plan.kind)&&
-   !clearReplyLanguageMismatch(parsed.text,language)&&verifiedRoutineEquivalent(parsed.text,plan.reply,language));
+ if(!plan||!acceptRoutineReviewCorrection(parsed,plan.kind)||clearReplyLanguageMismatch(parsed.text,language))return false;
+ if(plan.factKind==="verified_location")return verifyLocationDraft(parsed.text,plan,{allowNeutralCourtesy:true})==="verified_address_only";
+ if(plan.factKind==="verified_hours")return verifyBusinessHoursDraft(parsed.text,plan,{allowNeutralCourtesy:true});
+ return verifiedRoutineEquivalent(parsed.text,plan.reply,language);
+}
+// An independent check can preserve natural paraphrases without opening a new
+// pricing, clinical, or action authority. Keep all numeric facts exact and
+// reject additional per-session/medical/availability claims locally.
+function canIndependentlyCheckDraft(parsed,plan,language){
+ if(!plan||!acceptRoutineReviewCorrection(parsed,plan.kind)||clearReplyLanguageMismatch(parsed.text,language))return false;
+ if(plan.factKind)return false;
+ const draft=String(parsed.text).normalize("NFKC"),reference=String(plan.reply).normalize("NFKC");
+ const numbers=value=>[...(value.match(/\d+(?:\.\d+)?/gu)||[])].sort();
+ if(JSON.stringify(numbers(draft))!==JSON.stringify(numbers(reference)))return false;
+ if(/https?:|\b(?:book now|available slot|confirmed booking|free treatment|no need to|safe for|harmless|won't affect|will improve|will reduce|can treat|can proceed)\b|(?:预约成功|已帮你预约|保证|肯定有效|不会影响|不會影響|无需评估|無需評估|不需要评估|不用评估|无需医生|可以治疗|可以放心做|可以直接做|免费护理|免費護理)/iu.test(draft))return false;
+ if(plan.kind==="price"||plan.kind==="price_confirmation"){
+   if(/(?:每次|一次只需|单次只需|單次只需|\b(?:per session|per visit|each session|a session|setiap sesi)\b)/iu.test(draft))return false;
+ }
+ if(plan.kind==="subsequent_price"&&/\b(?:RM|MYR)\s*\d|\d+\s*(?:令吉|马币|馬幣)/iu.test(draft))return false;
+ if(plan.kind==="frequency"){
+   const expected=configuredRoutineCadence({frequency:reference});
+   const actual=configuredRoutineCadence({frequency:draft});
+   if(JSON.stringify(actual)!==JSON.stringify(expected))return false;
+   if(/(?:建议(?:您|你)|建議(?:您|你)|(?:您|你)(?:应该|應該|必须|必須|需要)\s*每|\byou (?:should|must|need to) (?:come|have|do|receive)|\banda perlu menjalani)/iu.test(draft))return false;
+ }
+ return true;
 }
 async function resolveRoutineReviewReply({plan,parsed,language,regenerate}={}){
  if(!plan)return null;
  if(routineDraftMatches(parsed,plan,language))return {...plan,reply:parsed.text,source:"model"};
  if(typeof regenerate==="function"){
-   try{const draft=await regenerate(plan);if(routineDraftMatches(draft,plan,language))return {...plan,reply:draft.text,source:"corrected_model"};}catch(error){/* verified factual reference is still available */}
+   try{
+     const draft=await regenerate(plan);
+     if(routineDraftMatches(draft,plan,language))return {...plan,reply:draft.text,source:"corrected_model"};
+     if(canIndependentlyCheckDraft(draft,plan,language)){
+       const checked=await regenerate(plan,draft.text);
+       if(canIndependentlyCheckDraft(checked,plan,language)&&checked.text.trim()===draft.text.trim())
+         return {...plan,reply:draft.text,source:"independently_checked_model"};
+       if(routineDraftMatches(checked,plan,language))return {...plan,reply:checked.text,source:"corrected_model"};
+     }
+   }catch(error){/* verified factual reference is still available */}
  }
  return {...plan,source:"verified_facts"};
 }
 
-module.exports={routineReviewTurnKind,acceptRoutineReviewCorrection,configuredRoutineCadence,routineReviewFactPlan,resolveRoutineReviewReply,routineDraftMatches};
+module.exports={routineReviewTurnKind,acceptRoutineReviewCorrection,configuredRoutineCadence,routineReviewFactPlan,resolveRoutineReviewReply,routineDraftMatches,canIndependentlyCheckDraft};
