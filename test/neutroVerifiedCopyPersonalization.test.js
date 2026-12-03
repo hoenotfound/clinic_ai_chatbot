@@ -3,8 +3,8 @@ const test=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs");
 const path=require("node:path");
-const {personalizeVerifiedCopy,verifiedCopyWithNaturalFraming,factualAdCopy,validTextOnlyCopy}=require("../src/utils/verifiedCopyPersonalization");
-const {firstReply,PREFILL,hasCampaignConversation}=require("../src/utils/neutroBreastRm68Campaign");
+const {personalizeVerifiedCopy,verifiedCopyWithNaturalFraming,verifiedAdRephrase,supportsMeaningfulAdRephrase,factualAdCopy,validTextOnlyCopy}=require("../src/utils/verifiedCopyPersonalization");
+const {firstReply,PREFILL,hasCampaignConversation,selectCampaignReply,campaignContextReply}=require("../src/utils/neutroBreastRm68Campaign");
 const {ensureVerifiedPriceReply}=require("../src/utils/verifiedPriceReply");
 const config={businessName:"Neutro Sense TCM Centre",businessType:"tcm_clinic",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:"enabled"};
 const good={structured:true,outcome:"normal",details:{}};
@@ -22,7 +22,7 @@ test("ordinary approved ad can replace a neutral greeting without removing factu
 test("RM68 personalized opener preserves campaign recognition",()=>{
  const date=Date.parse("2026-11-15T01:00:00Z");
  const copy=firstReply(date,"zh");
- const personalized="您好！\n\n"+copy+"\n\n有什么可以帮到您？";
+ const personalized="您好！\n\n"+copy+"\n\n谢谢您！";
  assert.equal(verifiedCopyWithNaturalFraming(personalized,copy,"zh"),true);
  assert.equal(hasCampaignConversation([{role:"user",content:PREFILL},{role:"assistant",content:personalized}]),true);
  assert.equal(verifiedCopyWithNaturalFraming(personalized.replace("RM68","RM388"),copy,"zh"),false);
@@ -31,7 +31,7 @@ test("optional wording generation never adopts model action metadata and falls b
  const reference="Our practitioner begins with an assessment.";
  const args={config,kind:"ad_opening",reference,customerText:"Hello",language:"en",channel:"whatsapp",history:[{role:"user",content:"Hello"}],parseReply:JSON.parse};
  let calls=0;
- const draft="Hi there!\n\n"+reference;
+ const draft="An assessment is first with our practitioner.";
  const selected=await personalizeVerifiedCopy({...args,getReply:async(history,options)=>{
    calls++;assert.deepEqual(history,[{role:"user",content:"Hello"}]);
    assert.equal(options.verifiedCopyContext.reference,reference);
@@ -62,13 +62,74 @@ test("a numbered price choice can retain a correct natural quote; swapped amount
  const voucher=ensureVerifiedPriceReply({...args,pricingDecision:{...args.pricingDecision,prices:[{...prices[0],afterVoucher:true},prices[1]]},reply:draft});
  assert.equal(voucher.restored,true);
  assert.match(voucher.reply,/优惠券/);
+ const titled=ensureVerifiedPriceReply({...args,pricingDecision:{...args.pricingDecision,prices:[{...prices[0],title:"2小时30分钟"},{...prices[1],title:"90分钟"}]},reply:draft});
+ assert.equal(titled.restored,true);assert.match(titled.reply,/2小时30分钟/);assert.match(titled.reply,/90分钟/);
 });
 test("server retains independent menu, campaign and clarification authority",()=>{
  const source=fs.readFileSync(path.join(__dirname,"../src/server.js"),"utf8");
  assert.match(source,/kind:"numbered_price"/);
- assert.match(source,/kind:eventOpening\?"campaign_opening":"ad_opening"/);
- assert.match(source,/kind:"price_clarification"/);
+ assert.match(source,/kind:"ad_opening"/);
+ assert.doesNotMatch(source,/kind:"price_clarification"/);
+ assert.match(source,/currentCampaignOpening/);
  assert.match(source,/const numberedPricingDecision = numberedPrices\?\.length/);
  assert.match(source,/fixedAdFirstReply\?\.campaignKey === "neutro_breast_rm68_2026"/);
  assert.match(source,/priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;/);
+});
+
+test("meaningful ad rephrasing accepts equivalent assessment facts but rejects new claims or questions",()=>{
+ const ref="Our practitioner begins with an assessment.\nThe offer requires a separate consultation.";
+ const improved="Our practitioner's first step is an assessment.\nThe offer requires a separate consultation.";
+ assert.equal(supportsMeaningfulAdRephrase(ref,"en"),true);
+ assert.equal(verifiedAdRephrase(improved,ref,"en"),true);
+ for(const draft of [improved+"\nWhich treatment would you like to know about?", "Hi, of course!\n"+improved,
+ improved.replace("separate ",""),improved.replace("an assessment","a free assessment"),
+ improved.replace("first step","last step")])assert.equal(verifiedAdRephrase(draft,ref,"en"),false,draft);
+ for(const prefix of ["Hi, of course!","您好，可以的！","Hai, boleh!"]){
+  assert.equal(verifiedCopyWithNaturalFraming(prefix+"\n\n"+ref,ref,"en"),false);
+ }
+ assert.equal(verifiedCopyWithNaturalFraming(ref+"\n\nWhich treatment would you like to know about?",ref,"en"),false);
+});
+test("both sender routes discard optional model wording on ownership or price change, unchanged copy is not model success",async()=>{
+ const reference="Our practitioner begins with an assessment.";
+ const draft="Our practitioner's first step is an assessment.";
+ for(const sender of [1,2]){
+  let owned=true,current=true,calls=0;
+  const args={config,kind:"ad_opening",reference,customerText:"Hello",language:"en",channel:"whatsapp",contactId:sender,
+   parseReply:JSON.parse,canSend:()=>owned,isCurrent:()=>current};
+  for(const change of ["ownership","price"]){
+   owned=true;current=true;
+   const result=await personalizeVerifiedCopy({...args,getReply:async()=>{
+    calls++;if(change==="ownership")owned=false;else current=false;
+    return JSON.stringify({...good,text:draft});
+   }});
+   assert.equal(result.source,"fallback");assert.equal(result.reply,reference);
+  }
+  owned=true;current=true;
+  const unchanged=await personalizeVerifiedCopy({...args,getReply:async()=>{calls++;return JSON.stringify({...good,text:reference});}});
+  assert.equal(unchanged.source,"unchanged");
+  const blocked=await personalizeVerifiedCopy({...args,kind:"campaign_opening",getReply:async()=>{calls++;return JSON.stringify({...good,text:draft});}});
+  assert.equal(blocked.source,"fallback");assert.equal(calls,3);
+  const fixed=await personalizeVerifiedCopy({...args,reference:"Our offer has a separate consultation.",getReply:async()=>{calls++;return JSON.stringify({...good,text:draft});}});
+  assert.equal(fixed.source,"fallback");assert.equal(calls,3);
+ }
+});
+test("ordinary date campaign replies do not accept an affirmative prefix",()=>{
+ const now=Date.parse("2026-12-03T01:00:00Z");
+ const history=[{role:"user",content:PREFILL},{role:"assistant",content:firstReply(now,"en")}];
+ const customerText="Can I come on December 10?";
+ const fallback=campaignContextReply({history,customerText,now,language:"en",preserveNaturalReply:true});
+ assert.ok(fallback);
+ for(const prefix of ["Hi, of course!","Sure!","Certainly!","Absolutely!"]){
+   const reply=prefix+"\n\n"+fallback;
+   assert.equal(selectCampaignReply({reply,fallback,history,customerText,language:"en",now,preserveNaturalReply:true}),fallback);
+ }
+});
+test("runtime refreshes event copy before send and retains existing final price checks",()=>{
+ const source=fs.readFileSync(path.join(__dirname,"../src/server.js"),"utf8");
+ const start=source.indexOf('replyOverrideAudit.change("currentCampaignOpening"');
+ const end=source.indexOf("const sendOutcome = await sendTrackedText(",start);
+ assert.ok(start>=0&&end>start);
+ assert.match(source.slice(start,end),/finalizePricingMediaAuthority/);
+ assert.match(source,/isCurrent:\(\)=>approvedPackagePricesCurrent/);
+ assert.match(source,/canSend:canSendAutomatedReply/);
 });
