@@ -26,6 +26,7 @@ const {resolveAdFollowUpTreatment,neutralMixedAdFollowUp}=
 const {detectConversationLanguage}=require("../utils/chatLanguage");
 const {secondaryCampaignServiceReminder}=require("../utils/neutroBreastRm68Campaign");
 const {adaptNeutroAppointmentInvitation}=require("../utils/appointmentInviteContinuity");
+const {resolveAiReplyAuthorityMode}=require("../utils/neutroAiReplyAuthority");
 const {resolveStaffDiscussedFollowUpTopic,assessFollowUpTopicSafety,staffTopicFeatureEnabled}=
   require("../utils/followUpCurrentTopic");
 const {sendSecondaryStaffText}=require("./whatsappSecondaryStaffDispatch");
@@ -1231,6 +1232,7 @@ async function runOnce({
           // Appointment continuity uses the full recent timing history, not the pricing topic.
           message:outboundText,customerTexts:[...(candidate.customer_texts||[])].reverse(),
           language:replyLanguage,businessConfig:clinicConfig,
+          preserveNaturalReply:aiMode!==null&&aiMode!=="neutral_20h_fallback"&&resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
         });
       }
       // Keep service-window reminders focused on the customer's enquiry.

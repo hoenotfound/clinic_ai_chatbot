@@ -71,7 +71,7 @@ function adaptedBookingLine({ language, timing }) {
 }
 
 function adaptNeutroAppointmentInvitation({
-  message, customerTexts = [], language = "zh", businessConfig = {},
+  message, customerTexts = [], language = "zh", businessConfig = {}, preserveNaturalReply = false,
 } = {}) {
   const original = String(message || "");
   if (!isNeutroBusiness(businessConfig) || !ASSESSMENT_CONTEXT.test(original)) return original;
@@ -84,6 +84,18 @@ function adaptNeutroAppointmentInvitation({
   // consultation facts, links, or a question that is not about booking.
   const lastIndex = lines.length - 1;
   const line = lines[lastIndex].trim();
+  // A personalized AI message that already asks for the missing detail
+  // needs no rewrite. Keep the conservative legacy adapter for fixed copy,
+  // mismatched timing, explicit dates and unverified scheduling claims.
+  if(preserveNaturalReply && /[?？]/u.test(line) &&
+      !DAY_ZH.test(line)&&!DAY_EN.test(line)&&!DAY_MS.test(line)&&
+      !WEEK_ZH.test(line)&&!WEEK_EN.test(line)&&!WEEK_MS.test(line)&&
+      !GENERAL_DAY_ZH.test(line)&&!GENERAL_DAY_EN.test(line)&&!GENERAL_DAY_MS.test(line)){
+    const asksTime=/(?:几点|幾點|什么时间|甚麼時間|大概什么时间|what time|which time|pukul berapa|masa apa)/iu.test(line);
+    const asksDay=/(?:哪(?:一)?天|那天|which day|what day|hari apa|hari berapa)/iu.test(line);
+    if((timing.day&&!timing.time&&asksTime&&!asksDay)||
+       ((timing.week||timing.generalDay)&&!timing.time&&asksDay&&!asksTime))return original;
+  }
   const bookingMatch = FINAL_BOOKING_LINE.exec(line);
   if (!bookingMatch || !/(?:[?？]|确认|確認|check|semak)/iu.test(line)) {
     return original;
