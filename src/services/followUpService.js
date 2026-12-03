@@ -1,6 +1,6 @@
 const clinicConfig = require("../config/clinicConfig");
-const { hasTreatmentPriceContent, assessmentFirstInvitation } = require("../utils/initialOfferReplyGuard");
-const { adaptNeutroAppointmentInvitation } = require("../utils/appointmentInviteContinuity");
+const { hasTreatmentPriceContent, assessmentFirstInvitation, safeServiceFromCustomer } = require("../utils/initialOfferReplyGuard");
+const { adaptNeutroAppointmentInvitation, isNeutroBusiness } = require("../utils/appointmentInviteContinuity");
 const {resolveAiReplyAuthorityMode}=require("../utils/neutroAiReplyAuthority");
 const { guardAppointmentReply } = require("../utils/appointmentHoursGuard");
 const messagesRepo = require("../db/messagesRepo");
@@ -1179,18 +1179,36 @@ function isConfiguredPromotionPriceGraphic(url, promotions = clinicConfig.promot
 }
 
 function enforceAssessmentFirstFollowUpCopy({
-  message, candidate = {}, targetedService = null, language = "en",
+  message, candidate = {}, targetedService = null, language = "en", staffDiscussedTreatment = null,
 } = {}) {
   const original = String(message || "");
   if (clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled !== true ||
       !hasTreatmentPriceContent(original)) {
     return { message: original, suppressMedia: false };
   }
+  let treatment=targetedService || candidate.treatment_interest;
+  let customerText=(candidate.recent_inbound_messages || [])[0] || candidate.trigger_message_content || "";
+  if(isNeutroBusiness(clinicConfig)){
+    // Use the newest customer-named service even if no override is configured.
+    // An ambiguous or rejected selection must not revive the old CRM topic.
+    const recent=[...(candidate.recent_inbound_messages||[]),...(candidate.recent_service_messages||[])];
+    const named=recent.find(text=>configuredServicesMentionedInText(text).length>0);
+    const current= named===undefined ? followUpServiceContext(candidate) :
+      {mentioned:true,serviceName:safeServiceFromCustomer(named,clinicConfig.services,clinicConfig.serviceAliases)?.name||null};
+    if(staffDiscussedTreatment){
+      treatment=staffDiscussedTreatment;
+    }else if(current.mentioned){
+      treatment=current.serviceName;
+      customerText="";
+    }else if(candidate.adFollowUpPolicy){
+      treatment=candidate.adFollowUpPolicy.ambiguous?null:candidate.adFollowUpPolicy.treatment||null;
+      customerText="";
+    }
+  }
   return {
     message: assessmentFirstInvitation({
-      treatment: targetedService || candidate.treatment_interest,
-      customerText: (candidate.recent_inbound_messages || [])[0] ||
-        candidate.trigger_message_content || "",
+      treatment,
+      customerText,
       language,
       services: clinicConfig.services,
       serviceAliases: clinicConfig.serviceAliases,
@@ -1427,6 +1445,7 @@ async function sendCandidate(candidate) {
 
   let followUpMessageMode = "fixed";
   let aiLeaseToken = null;
+  let appointmentConversation = [];
   const needsAiWork =
     !rm68FollowUp &&
     !fallbackSelection.unsafeFollowUpTopic &&
@@ -1457,6 +1476,7 @@ async function sendCandidate(candidate) {
       aiContext = await followUpRepo.getAiFollowUpContext({
         contactId: candidate.contact_id,
       });
+      appointmentConversation=aiContext?.messages||[];
     } catch (err) {
       console.error(
         `AI follow-up context load failed for contact ${candidate.contact_id}; using reviewed fallback:`,
@@ -1669,6 +1689,7 @@ async function sendCandidate(candidate) {
     ? { message: rm68FollowUp.message, suppressMedia: false }
     : enforceAssessmentFirstFollowUpCopy({
         message: followUpMessage, candidate, targetedService, language,
+        staffDiscussedTreatment: fallbackSelection.staffDiscussedFollowupTopic,
       });
   if (safeFollowUp.suppressMedia) {
     console.info(`[Assessment-first] Suppressed unsolicited price in follow-up step ${stepIndex} contact ${candidate.contact_id}`);
@@ -1681,6 +1702,7 @@ async function sendCandidate(candidate) {
     if (!rm68FollowUp) followUpMessage = adaptNeutroAppointmentInvitation({
       message: followUpMessage,
       customerTexts: [...(candidate.recent_inbound_messages || [])].reverse(),
+      conversation:appointmentConversation,
       language, businessConfig: clinicConfig,
       preserveNaturalReply:!safeFollowUp.suppressMedia&&followUpMessageMode==="ai_personalized"&&resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
     });
