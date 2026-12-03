@@ -614,6 +614,10 @@ test("actual server decision branch skips Gemini for valid first ad message and 
     const marketingStopQuestion = null;
     const numberedPricingSelection = null;
     let fixedAdFirstReply = null;
+    let verifiedAdOpeningUnavailable = false;
+    let originalModelReply = null, languageCheckedModelReply = null;
+    let reviewContinuationTextOnly = false;
+    const canSendAutomatedReply = () => true;
     let aiReply = null;
     let serviceQuery = false, serviceQuerySource = null;
     let details = null, flagged = false, reviewRequired = false, reviewType = null;
@@ -628,6 +632,9 @@ test("actual server decision branch skips Gemini for valid first ad message and 
     resolveContactPricingMode: require("../src/utils/pricingTestContact").resolveContactPricingMode,
     // Pin the synthetic attribution clock so this test does not expire after 7 real days.
     resolveFixedAdFirstReply: options => resolveFixedAdFirstReply({ ...options, now }),
+    refreshVerifiedAdOpening: require("../src/utils/fixedAdFirstReply").refreshVerifiedAdOpening,
+    personalizeVerifiedCopy: require("../src/utils/verifiedCopyPersonalization").personalizeVerifiedCopy,
+    safeGreetingReply: require("../src/utils/simpleGreetingReviewRecovery").safeGreetingReply,
     clinicConfig: { adFirstReply: config, services, serviceAliases: aliases,
       businessName: "Neutro Sense TCM" },
     ai: { getReply: async () => { aiCalls++; return { text: "MODEL ANSWER" }; } },
