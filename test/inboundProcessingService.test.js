@@ -1082,3 +1082,39 @@ test("a superseded job with an unavailable attention write remains recoverable",
  });
  assert.deepEqual(calls,[["done",502],["failed",501,"attention unavailable"]]);
 });
+
+test("a reconciled proven-unsent newer attempt does not consume an older recoverable enquiry",async()=>{
+ for(const outcome of ["cancelled","rejected"]){
+  const jobs=[{id:801,contact_id:42,message_id:901,attempts:2,incoming_payload:{text:"3D 多少钱"}},{id:802,contact_id:42,message_id:902,attempts:2}];
+  const calls=[];
+  await runInboundProcessingRecovery({
+   repository:{claimRecoverable:async()=>jobs,getOutboundAttempt:async id=>id===802?{outcome,delivery_status:outcome==="rejected"?"failed":"cancelled"}:null,
+    hasNewerOutboundAttempt:async()=>false,markCompleted:async id=>calls.push(["done",id]),
+    listExhausted:async()=>[],markFailed:async()=>assert.fail("unexpected failure")},
+   contacts:{setDeliveryAttention:async()=>{},setAiReviewAttention:async()=>assert.fail("older enquiry should be replayed")},
+   resumeJob:async job=>({processingJobId:job.id,contact:{id:job.contact_id},incoming:{channel:"whatsapp",from:"60123456789"}}),
+   processBatch:async items=>{calls.push(["replay",...items.map(item=>item.processingJobId)]);}
+  });
+  assert.deepEqual(calls,[["done",802],["replay",801],["done",801]],outcome);
+ }
+});
+
+test("actual secondary pre-reservation send boundary invokes blocked recovery review and never reserves a send",async()=>{
+ const vm=require("node:vm"),fs=require("node:fs");
+ const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=source.indexOf("async function sendTrackedText(");
+ const end=source.indexOf("  // The eligibility read above can yield",start);
+ assert.ok(start>=0&&end>start);
+ const fn=source.slice(start,end)+"\nthrow Error('unexpected send permission');\n}";
+ const calls=[];
+ const contact={id:42,channel:"whatsapp",whatsapp_sender_id:2,whatsapp_sender_key:"neutro_secondary",mode:"ai"};
+ const context={process:{env:{WHATSAPP_PRIMARY_SENDER_KEY:"primary"}},isSecondaryAiReplyEligible:async(id,opts)=>{
+  calls.push(["eligibility",id,opts.inboundMessageId]);return false;
+ },isSecondarySupervisedAiTextTestEligible:async()=>false};
+ const send=vm.runInNewContext("("+fn+")",context);
+ const args={processingJobId:123,reviewReplyToInboundMessageId:901,onAudienceExcluded:async owner=>{calls.push(["review",owner.id]);}};
+ const result=await send(contact,"verified quote","ai_reply",args);
+ assert.equal(result.sendResult.cancelled,true);assert.equal(result.sendResult.code,"secondary_ads_only_contact_ineligible");
+ assert.deepEqual(calls,[["eligibility",42,901],["review",42]]);
+ await assert.rejects(send(contact,"verified quote","ai_reply",{...args,onAudienceExcluded:async()=>{throw Error("review write unavailable");}}),/review write unavailable/);
+});

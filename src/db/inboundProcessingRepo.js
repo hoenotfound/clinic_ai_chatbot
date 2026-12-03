@@ -500,7 +500,11 @@ async function hasNewerOutboundAttempt(contactId,inboundMessageId,database=pool)
     `SELECT EXISTS (
        SELECT 1 FROM inbound_outbound_attempts a
        WHERE a.contact_id=$1 AND a.inbound_message_id>$2
-       AND (a.outcome IN ('accepted','ambiguous','started') OR a.provider_message_id IS NOT NULL)
+       AND (a.outcome IN ('accepted','ambiguous','started') OR a.provider_message_id IS NOT NULL
+         OR EXISTS (SELECT 1 FROM messages m WHERE m.id=a.assistant_message_id
+           AND (m.whatsapp_message_id IS NOT NULL OR m.delivery_status IN ('pending','sent','delivered','read')))
+         OR EXISTS (SELECT 1 FROM whatsapp_outbound_retries r WHERE r.message_id=a.assistant_message_id
+           AND r.status IN ('scheduled','processing','attention_pending')))
      ) AS newer_attempt`,[contactId,inboundMessageId]);
   return result.rows[0]?.newer_attempt===true;
 }

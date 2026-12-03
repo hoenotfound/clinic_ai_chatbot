@@ -958,14 +958,21 @@ function resolveDeliveredResultPrice({customerText,conversationHistory=[],servic
     Array.isArray(g.items)&&g.items.some(item=>[item?.imageUrl,
       ...Object.values(item?.mediaTranslations||{}).map(t=>t?.imageUrl)].some(u=>typeof u==="string"&&u===url)))
     .map(g=>g.service).filter(Boolean))];
-  const last=turns[end-1];
+  // Permit one delivered, neutral acknowledgement or invitation after the
+  // result images. Do not cross a competing service, question about another
+  // topic, staff turn, price, unverified message, or unknown image.
+  const neutralAfterResult = t => t?.role==="assistant" &&
+    t.pricingDeliveredBotMessage===true && !isVerifiedStaffTurn(t) &&
+    !t.verifiedOutboundImageUrl &&
+    /^(?:有任何问题(?:都)?可以(?:随时)?问我(?:哦|呀)?|有任何問題(?:都)?可以(?:隨時)?問我(?:哦|呀)?|(?:feel free to ask(?: me)?|let me know if you have (?:any )?questions)|(?:jika ada soalan,? boleh tanya(?: saya)?))[\s.!。！😊🙂💚]*$/iu.test(pricingMessageText(t).trim());
+  const last=turns[neutralAfterResult(turns[end-1])?end-2:end-1];
   if(last?.role!=="assistant"||last.pricingDeliveredBotMessage!==true||
      isVerifiedStaffTurn(last)||!last.verifiedOutboundImageUrl)return null;
   const owners=imageOwners(last.verifiedOutboundImageUrl);
   if(owners.length!==1)return null;
   const treatment=owners[0];
   let anchor=-1;
-  const floor=Math.max(0,end-12);
+  const floor=Math.max(0,end-24);
   const subsequent=/(?:下次|之后每次|之後每次|第二次|后续疗程|後續療程|\b(?:subsequent|next session|second session|sesi seterusnya|sesi kedua)\b)/iu;
   for(let i=end-2;i>=floor;i--){
     const t=turns[i],raw=pricingMessageText(t).trim();
@@ -1029,7 +1036,7 @@ function resolveDeliveredResultPrice({customerText,conversationHistory=[],servic
       if(own.length!==1||own[0]!==treatment||
          findServicesInText(copy,candidates).some(n=>n!==treatment))return null;
       imageSeen=true;
-    }else if(imageSeen)return null;
+    }else if(imageSeen && !(t===turns[end-1] && neutralAfterResult(t)))return null;
   }
   const active=getActivePromotions(promotions,new Date(now)).filter(p=>p?.linkedService===treatment&&p.sendOnPriceQuery===true);
   if(!imageSeen||active.length!==1)return null;

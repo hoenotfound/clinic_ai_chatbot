@@ -187,6 +187,27 @@ async function recordUnansweredRecoveryReview(job,contacts,repository,summary){
   if(review?.mode==="human" && !review.needs_attention)
     await contacts.setAttention(job.contact_id,true,summary,{unansweredInboundId:mid});
 }
+// A recovered older enquiry may be blocked by the sender's existing
+// delivery-attention gate. Never bypass that gate or silently complete it.
+// Persist a separate, original-inbound review without replacing the delivery
+// banner; the repository protects staff ownership and already-answered turns.
+async function preserveBlockedRecoveredSecondaryReply({isRecovery,contact,inbound,text,jobId,
+  inheritedUrgency=false,eligible=false,finalBoundary=false}={},contacts=contactsRepo){
+  const content=String(text||"").trim();
+  if(!isRecovery||eligible||!jobId||!contact?.id||!inbound?.id||
+      contact.mode!=="ai"||contact.takeover_by!=null||contact.whatsapp_opt_out_at||
+      !content||/^(?:hi|hello|hey|ok(?:ay)?|thanks|thank you|terima kasih|你好|您好|好的|谢谢|謝謝)[.!。！\s]*$/iu.test(content))return false;
+  if(!finalBoundary && !(contact.needs_attention===true &&
+      /^Delivery (?:failed|unconfirmed):/u.test(String(contact.attention_reason||""))))return false;
+  const {hasClinicalMediaRisk}=require("../utils/aiReviewPolicy");
+  const {isActiveSafetyConcern,isUrgentSafetyMessage}=require("../utils/attentionTriggers");
+  const category=inheritedUrgency||hasClinicalMediaRisk(content)||isActiveSafetyConcern(content)||isUrgentSafetyMessage(content)?"clinical":"information";
+  await contacts.setAiReviewAttention(contact.id,inbound.id,
+    "Recovered customer enquiry was not sent because secondary WhatsApp reply eligibility is blocked. Staff should check the unanswered message.",
+    category,{unansweredOnly:true});
+  return true;
+}
+
 // Require a concrete answer to a repeated or explicitly quoted question.
 // Unknown, mixed, or clinical enquiries retain their staff review.
 function isCoveredRecoveryQuestion(evidence) {
@@ -551,7 +572,15 @@ async function runInboundProcessingRecovery({
         try {
           const outboundAttempt = outboundAttempts.get(job.id) || null;
 
-          if (outboundAttempt) {
+          // A proven unsent, reconciled attempt cannot cover another inbound.
+          // Keep the fence for accepted/uncertain sends, active exact-message
+          // retries, and failed reconciliation (handled in the catch below).
+          const provenUnsent = outboundAttempt &&
+            ["cancelled","rejected"].includes(String(outboundAttempt.outcome || "").toLowerCase()) &&
+            !outboundAttempt.provider_message_id && !outboundAttempt.whatsapp_message_id &&
+            !["pending","sent","delivered","read"].includes(String(outboundAttempt.delivery_status || "").toLowerCase()) &&
+            !["scheduled","processing","attention_pending"].includes(String(outboundAttempt.whatsapp_retry_status || "").toLowerCase());
+          if (outboundAttempt && !provenUnsent) {
             const messageId = Number(job.message_id);
             if (Number.isSafeInteger(messageId)) {
               coveredThroughMessageId = coveredThroughMessageId == null
@@ -570,6 +599,13 @@ async function runInboundProcessingRecovery({
             handledJobIds.add(job.id);
           }
         } catch (err) {
+          // Do not replay an older enquiry if newer delivery reconciliation
+          // failed; its delivery/staff attention state is not yet reliable.
+          if (outboundAttempts.get(job.id)) {
+            const messageId=Number(job.message_id);
+            if(Number.isSafeInteger(messageId)) coveredThroughMessageId=coveredThroughMessageId==null
+              ? messageId : Math.max(coveredThroughMessageId,messageId);
+          }
           console.error(`Failed to reconcile recovered outbound job ${job.id}:`, err);
           const failed = await repository.markFailed(job.id, err).catch(() => null);
           await flagTerminalFailure(failed || job, contacts, repository);
@@ -739,6 +775,7 @@ module.exports = {
   markBatchFailed,
   isCoveredRecoveryQuestion,
   processClaimedBatch,
+  preserveBlockedRecoveredSecondaryReply,
   recoverMetaResolutionJobs,
   reconcileRecoveredOutbound,
   replyQueueKeyForRecoveredItems,

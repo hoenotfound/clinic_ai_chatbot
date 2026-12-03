@@ -24,7 +24,7 @@ const {
   storeIncomingMessage,
 } = require("./services/inboundMessageClaimService");
 const {
-  processClaimedBatch,
+  processClaimedBatch, preserveBlockedRecoveredSecondaryReply,
 } = require("./services/inboundProcessingService");
 const { markBookingReadyForContact } = require("./services/bookingReadyOutcomeService");
 const { guardAppointmentReply, guardAiAppointmentReply, durationMinutesForPackage, canRecoverBookingReady, isVerifiedSchedulingPrompt } = require("./utils/appointmentHoursGuard");
@@ -253,7 +253,7 @@ async function sendTrackedText(
   origin = "ai_reply",
   { canSend = null, processingJobId = null, latePreSendCheck = null,
     interactiveButtons = null, recoveryContinuationButtons = null, reviewReplyToInboundMessageId = null,
-    deferPendingCheck = null, replyBatchPrefixJobIds = [] } = {}
+    deferPendingCheck = null, replyBatchPrefixJobIds = [], onAudienceExcluded = null } = {}
 ) {
   const guarded = typeof canSend === "function";
 
@@ -309,6 +309,7 @@ async function sendTrackedText(
       (origin === "ai_reply" &&
        await isSecondarySupervisedAiTextTestEligible(contact.id));
     if (!audienceEligible) {
+      if(onAudienceExcluded)await onAudienceExcluded(contact);
       return {
         finalMessage: null,
         sendResult: {
@@ -646,6 +647,7 @@ async function processIncomingBatch(items, { onItemProcessed = () => {}, isRecov
     const isReplyTarget = index === replyTargetIndex;
     const result = await processIncomingMessage(item, {
       suppressAutoReply: !isReplyTarget,
+      isRecovery,
       forceFirstMessage: isReplyTarget && (firstMessageWasSuppressed || recovered?.firstMessageWasSuppressed === true),
       inheritedKeywordReason: recovered?.urgentSafety === true ? URGENT_SAFETY_REASON : inheritedKeywordReason,
       replyBatchPrefixJobIds: isRecovery ? [] : batch.slice(0,index).map(prior=>prior.processingJobId).filter(Boolean),
@@ -732,6 +734,7 @@ async function processIncomingMessage(
   item,
   {
     suppressAutoReply = false,
+    isRecovery = false,
     forceFirstMessage = false,
     inheritedKeywordReason = null,
     replyBatchPrefixJobIds = [],
@@ -841,6 +844,19 @@ async function processIncomingMessage(
     // Ineligible or staff-owned secondary conversations stay manual even if
     // the global AI setting is enabled.
     secondaryInboxOnly = secondaryContact && !secondaryAiConversation;
+    const preserveBlockedRecovery = async (owner,finalBoundary=false)=>{
+      if(!secondaryAiReady||mediaType||unsupportedType||suppressAutoReply||!isRecovery)return false;
+      try {
+        return await preserveBlockedRecoveredSecondaryReply({isRecovery,contact:owner,inbound:savedInbound,
+          text:incoming.text,jobId:processingJobId,inheritedUrgency:keywordReason===URGENT_SAFETY_REASON,
+          eligible:false,finalBoundary});
+      } catch(error){
+        // Do not complete a recovery job until the unanswered review is durable.
+        const retryError=new Error("Could not record blocked secondary recovery",{cause:error});
+        retryError.code="AI_REPLY_RECOVERY_REVIEW_UNAVAILABLE";
+        throw retryError;
+      }
+    };
     aiCancellationKey = channel === "whatsapp"
       ? aiReplyCancellation.keyForWhatsAppNumber(
           from, senderScoped ? contact.whatsapp_sender_key : null
@@ -895,6 +911,10 @@ async function processIncomingMessage(
       // gets a durable staff task or an existing attention episode, including
       // questions expressed without a known treatment/appointment keyword.
       persistingManualAttention=true;
+      if(await preserveBlockedRecovery(contact)){
+        persistingManualAttention=false;
+        return {wasFirstMessage,keywordReason};
+      }
       const actionable=manualOnlySecondaryAttention(incoming.text,{receivedAt:savedInbound.created_at||Date.now()});
       let staffDisposition="no_actionable_enquiry";
       if(actionable){
@@ -2531,24 +2551,29 @@ async function processIncomingMessage(
     // Recover only independently established, isolated price enquiries.
     const deliveredResultInformationReview = flagged && reviewRequired && reviewType==="information" &&
       !languageReviewRequired && !clinicalAcknowledgement;
-    let deliveredResultPriceCandidate = aiPricingEnabled && (!flagged || deliveredResultInformationReview) &&
+    let deliveredResultPriceHistory=commercialHistory;
+    const recoverDeliveredResultPrice=history=>resolveDeliveredResultPrice({customerText:text,conversationHistory:history,
+          services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
+          resultMedia:clinicConfig.resultMedia,complimentaryAssessmentExperienceEnabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true});
+    const deliveredResultEligible = aiPricingEnabled && (!flagged || deliveredResultInformationReview) &&
       !urgentSafety && !keywordReason && !marketingStopQuestion && !isActiveSafetyConcern(text) &&
       !hasClinicalMediaRisk(text) && !isExplicitStaffRequest(text) && !fixedAdFirstReply &&
       !verifiedFirstReadableAd && !twoTreatmentQuote && !numberedPricingSelection && !scopedPackagePrice &&
-      !acceptedStaffOffer
-      ? resolveDeliveredResultPrice({customerText:text,conversationHistory:commercialHistory,
-          services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
-          resultMedia:clinicConfig.resultMedia,complimentaryAssessmentExperienceEnabled:
-            clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true}) : null;
+      !acceptedStaffOffer;
+    let deliveredResultPriceCandidate=deliveredResultEligible?recoverDeliveredResultPrice(commercialHistory):null;
+    if(deliveredResultEligible && !deliveredResultPriceCandidate && commercialHistory.length>=18 && Array.isArray(returningPricingHistory)){
+      deliveredResultPriceHistory=returningPricingHistory;
+      deliveredResultPriceCandidate=recoverDeliveredResultPrice(deliveredResultPriceHistory);
+    }
     if(deliveredResultPriceCandidate && (deliveredResultInformationReview || bookingReady || modelPricingStage==="subsequent_session")){
       const evidence=await readRoutineReviewEvidence();
       const proof=resolveApprovedPricingAssessment({mode:"enabled",aiDecision:deliveredResultPriceCandidate,
-        customerText:text,conversationHistory:commercialHistory,services:clinicConfig.services,
+        customerText:text,conversationHistory:deliveredResultPriceHistory,services:clinicConfig.services,
         serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,resultMedia:clinicConfig.resultMedia,
         complimentaryAssessmentExperienceEnabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true});
       if(evidence?.pendingClinicalReview===false && proof.decision && !acceptedStaffOffer &&
           !hasConflictingStaffPrice({treatment:deliveredResultPriceCandidate.treatment,
-            conversationHistory:commercialHistory,services:clinicConfig.services,
+            conversationHistory:deliveredResultPriceHistory,services:clinicConfig.services,
             serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions})){
         flagged=false;reviewRequired=false;reviewType=null;bookingReady=false;
         serviceQuery=false;serviceQuerySource=null;priceQuery=true;packageQuery=false;
@@ -2600,7 +2625,7 @@ async function processIncomingMessage(
       shadowException: shadowPriceException,
       scopedPackageDecision: scopedPackagePrice,
       numberedMenuDecision: numberedPricingDecision,
-      customerText: text, conversationHistory: protectedEngagedPrice ? engagedPriceHistory : commercialHistory,
+      customerText: text, conversationHistory: protectedEngagedPrice ? engagedPriceHistory : protectedDeliveredResultPrice ? deliveredResultPriceHistory : commercialHistory,
       services: clinicConfig.services, serviceAliases: clinicConfig.serviceAliases,
       resultMedia: clinicConfig.resultMedia,
       flagged, bookingReady, keywordReason, marketingStopQuestion,
@@ -2711,7 +2736,7 @@ async function processIncomingMessage(
       !isActiveSafetyConcern(text) && !fixedAdFirstReply && !twoTreatmentQuote &&
       !isExplicitStaffRequest(text) && modelPricingStage !== "subsequent_session" &&
       Boolean(conflictTreatment) && hasConflictingStaffPrice({
-        treatment:conflictTreatment,conversationHistory: protectedEngagedPrice ? engagedPriceHistory : commercialHistory,
+        treatment:conflictTreatment,conversationHistory: protectedEngagedPrice ? engagedPriceHistory : protectedDeliveredResultPrice ? deliveredResultPriceHistory : commercialHistory,
         services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
         promotions:clinicConfig.promotions,
       });
@@ -3508,7 +3533,8 @@ async function processIncomingMessage(
         await sendTrackedText(
           reviewOwner, clinicalAcknowledgement, "ai_reply",
           { canSend: canSendAutomatedReply, processingJobId,deferPendingCheck,
-            reviewReplyToInboundMessageId: savedInbound.id }
+            reviewReplyToInboundMessageId: savedInbound.id,
+            onAudienceExcluded:owner=>preserveBlockedRecovery(owner,true) }
         );
       }
       if(!clinicalAcknowledgement)replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,
@@ -4154,7 +4180,8 @@ async function processIncomingMessage(
       reply,
       "ai_reply",
       { canSend: canSendAutomatedReply, processingJobId,deferPendingCheck,
-        replyBatchPrefixJobIds, reviewReplyToInboundMessageId: savedInbound.id }
+        replyBatchPrefixJobIds, reviewReplyToInboundMessageId: savedInbound.id,
+         onAudienceExcluded:owner=>preserveBlockedRecovery(owner,true) }
     );
     if (sendOutcome.sendResult.cancelled) {
       recordPricingStage(null,"cancelled_before_send");
@@ -4967,7 +4994,7 @@ async function processIncomingMessage(
     // or ordinary manual-only contacts through this path.
     // The eligibility helper can throw this specific error only when called
     // before an outbound reservation. The pre-send echo deferral is earlier.
-    if(processingJobId && ["AI_REPLY_ELIGIBILITY_UNAVAILABLE","AI_REPLY_PENDING_STAFF_ECHO"].includes(err?.code))throw err;
+    if(processingJobId && ["AI_REPLY_ELIGIBILITY_UNAVAILABLE","AI_REPLY_PENDING_STAFF_ECHO","AI_REPLY_RECOVERY_REVIEW_UNAVAILABLE"].includes(err?.code))throw err;
 
     // A manual secondary message may fail at any Inbox-media/storage stage,
     // including voice, image, video or an unexpected persistence error.
