@@ -168,3 +168,20 @@ test("actual cancelled send branch records once and never enters optional media"
  assert.equal(writes.length,1);assert.equal(writes[0].replyStatus,"cancelled_before_send");
  assert.equal(writes[0].mediaStatus,"skipped");assert.equal(writes[0].mediaReason,"cancelled_before_send");
 });
+
+test("delivered photo price context survives a neutral closing and longer verified discussion",()=>{
+ for(const wording of ["有任何问题都可以随时问我哦 😊","Feel free to ask me.","Jika ada soalan, boleh tanya saya."]){
+   const a=fixture();const h=a.conversationHistory;
+   h.splice(2,0,...Array.from({length:14},(_,i)=>bot("9D 护理介绍",41-i/100*-1)));
+   // Keep all actual timestamps monotonic; the original choice stays recent.
+   h.forEach((t,i)=>t.pricingCreatedAtMs=now-(h.length-1-i)*1000);
+   h.splice(-1,0,bot(wording,0.5));
+   const d=resolveDeliveredResultPrice(a);
+   assert.equal(d?.treatment,names[1],wording);
+   assert.equal(resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:d}).reason,"approved");
+ }
+ for(const wording of ["Would you prefer 3D?","RM388","Where are you located?"]){
+   const a=fixture();a.conversationHistory.splice(-1,0,bot(wording,1));
+   assert.equal(resolveDeliveredResultPrice(a),null,wording);
+ }
+});
