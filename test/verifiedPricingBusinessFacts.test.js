@@ -247,3 +247,22 @@ test("compound duration uses exact configured service duration and rejects packa
  assert.equal(configuredDurationAnswer("How long until results?",service,"en",[]),"");
  assert.equal(configuredDurationAnswer("How much and how long?",{duration:"约2小时15分钟（仅首次体验）"},"en",[]),"");
 });
+
+
+test("AI-led mixed replies reuse verified full weekly schedule rather than append duplicate copy",()=>{
+ const {confirmedBusinessHoursAnswer}=require("../src/utils/verifiedPricingBusinessFacts");
+ const hours={...configured.hours,weekly:{monday:null,tuesday:{open:"10:00",close:"20:00"},wednesday:{open:"10:00",close:"20:00"},thursday:{open:"10:00",close:"20:00"},friday:{open:"10:00",close:"20:00"},saturday:{open:"10:00",close:"18:00"},sunday:{open:"10:00",close:"18:00"}}};
+ for(const [language,customerText] of [["en","How much and opening hours?"],["zh","价钱多少？营业时间？"],["ms","Berapa harga dan waktu operasi?"]]){
+  const facts=confirmedBusinessHoursAnswer({customerText:"Opening hours?",hours,language});
+  const schedule=facts.reply.replaceAll("10:00","10am").replaceAll("20:00","8pm").replaceAll("18:00","6pm");
+  const reply="3D RM488\n\n"+schedule;
+  const args={...configured,hours,language,customerText,reply,preserveVerifiedSchedule:true};
+  assert.equal(appendRequestedBusinessFacts(args),reply);
+  assert.notEqual(appendRequestedBusinessFacts({...args,preserveVerifiedSchedule:false}),reply);
+  for(const bad of [schedule.replace("8pm","9pm"),schedule.split("\n").slice(0,-1).join("\n"),schedule+"\n"+(language==="zh"?"星期一也可以预约。":"Appointments available on Monday.")]){
+   const original="3D RM488\n\n"+bad;
+   assert.notEqual(appendRequestedBusinessFacts({...args,reply:original}),original);
+  }
+  assert.equal(appendRequestedBusinessFacts({...args,customerText:"3D多少钱？"}),reply);
+ }
+});
