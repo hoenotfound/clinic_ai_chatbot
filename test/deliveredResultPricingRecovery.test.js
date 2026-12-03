@@ -102,7 +102,7 @@ test("actual server result recovery corrects model-only flags and preserves genu
  const fragment=source.slice(start,end)+"\nreturn {deliveredResultPriceCandidate,flagged,bookingReady,priceQuery,modelPricingStage};";
  async function run(extra={}){
   const a=fixture(),context={text:a.customerText,commercialHistory:a.conversationHistory,clinicConfig:a,
-   aiPricingEnabled:true,flagged:true,reviewRequired:true,reviewType:"information",bookingReady:false,
+   aiPricingEnabled:true,returningPricingHistory:null,flagged:true,reviewRequired:true,reviewType:"information",bookingReady:false,
    languageReviewRequired:false,clinicalAcknowledgement:null,urgentSafety:false,keywordReason:null,
    marketingStopQuestion:false,fixedAdFirstReply:null,verifiedFirstReadableAd:false,twoTreatmentQuote:null,
    numberedPricingSelection:null,scopedPackagePrice:null,modelPricingStage:null,acceptedStaffOffer:null,
@@ -113,6 +113,11 @@ test("actual server result recovery corrects model-only flags and preserves genu
   return vm.runInNewContext("(async()=>{"+fragment+"})()",context);
  }
  const recovered=await run();assert.equal(recovered.deliveredResultPriceCandidate?.treatment,names[1]);assert.equal(recovered.flagged,false);
+ const extended=fixture().conversationHistory;
+ extended.splice(2,0,...Array.from({length:16},()=>bot("9D 护理介绍",1)));
+ extended.forEach((t,i)=>t.pricingCreatedAtMs=now-(extended.length-1-i)*1000);
+ const long=await run({commercialHistory:extended.slice(-18),returningPricingHistory:extended});
+ assert.equal(long.deliveredResultPriceCandidate?.treatment,names[1]);assert.equal(long.flagged,false);
  const booking=await run({flagged:false,reviewRequired:false,bookingReady:true});assert.equal(booking.bookingReady,false);
  const stage=await run({flagged:false,reviewRequired:false,modelPricingStage:"subsequent_session"});
  assert.equal(stage.deliveredResultPriceCandidate?.treatment,names[1]);assert.equal(stage.modelPricingStage,null);
@@ -172,7 +177,7 @@ test("actual cancelled send branch records once and never enters optional media"
 test("delivered photo price context survives a neutral closing and longer verified discussion",()=>{
  for(const wording of ["有任何问题都可以随时问我哦 😊","Feel free to ask me.","Jika ada soalan, boleh tanya saya."]){
    const a=fixture();const h=a.conversationHistory;
-   h.splice(2,0,...Array.from({length:14},(_,i)=>bot("9D 护理介绍",41-i/100*-1)));
+   h.splice(2,0,...Array.from({length:14},(_,i)=>bot("9D 护理介绍",41-i/100)));
    // Keep all actual timestamps monotonic; the original choice stays recent.
    h.forEach((t,i)=>t.pricingCreatedAtMs=now-(h.length-1-i)*1000);
    h.splice(-1,0,bot(wording,0.5));
