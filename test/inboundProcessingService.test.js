@@ -1082,3 +1082,19 @@ test("a superseded job with an unavailable attention write remains recoverable",
  });
  assert.deepEqual(calls,[["done",502],["failed",501,"attention unavailable"]]);
 });
+
+test("a reconciled proven-unsent newer attempt does not consume an older recoverable enquiry",async()=>{
+ for(const outcome of ["cancelled","rejected"]){
+  const jobs=[{id:801,contact_id:42,message_id:901,attempts:2,incoming_payload:{text:"3D 多少钱"}},{id:802,contact_id:42,message_id:902,attempts:2}];
+  const calls=[];
+  await runInboundProcessingRecovery({
+   repository:{claimRecoverable:async()=>jobs,getOutboundAttempt:async id=>id===802?{outcome,delivery_status:outcome==="rejected"?"failed":"cancelled"}:null,
+    hasNewerOutboundAttempt:async()=>false,markCompleted:async id=>calls.push(["done",id]),
+    listExhausted:async()=>[],markFailed:async()=>assert.fail("unexpected failure")},
+   contacts:{setDeliveryAttention:async()=>{},setAiReviewAttention:async()=>assert.fail("older enquiry should be replayed")},
+   resumeJob:async job=>({processingJobId:job.id,contact:{id:job.contact_id},incoming:{channel:"whatsapp",from:"60123456789"}}),
+   processBatch:async items=>{calls.push(["replay",...items.map(item=>item.processingJobId)]);}
+  });
+  assert.deepEqual(calls,[["done",802],["replay",801],["done",801]],outcome);
+ }
+});
