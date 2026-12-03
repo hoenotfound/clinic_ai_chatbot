@@ -823,3 +823,44 @@ test("appointment replies keep known treatment, current price question and weekd
   assert.match(prompt,/never send a blanket "which treatment\?" clarification/i);
   assert.match(prompt,/Never repeatedly ask about the original concern/);
 });
+
+
+test("final primary follow-up retains latest service and day after unsolicited-price fallback",()=>{
+ const {enforceAssessmentFirstFollowUpCopy}=require("../src/services/followUpService");
+ const {adaptNeutroAppointmentInvitation}=require("../src/utils/appointmentInviteContinuity");
+ const vm=require("node:vm");
+ const old={businessName:config.businessName,clinicName:config.clinicName,businessType:config.businessType,
+   automatedFollowUp:config.automatedFollowUp,assessmentReplyTemplates:config.assessmentReplyTemplates,
+   services:config.services,serviceAliases:config.serviceAliases};
+ try{
+  Object.assign(config,{businessName:"Neutro Sense TCM",clinicName:"Neutro Sense TCM",businessType:"tcm_clinic",
+   assessmentReplyTemplates:null,automatedFollowUp:{...config.automatedFollowUp,assessmentFirstPricingEnabled:true},
+   services:[{name:"骨盆调理"},{name:"3D 小颜术"}],serviceAliases:[]});
+  const fallback=enforceAssessmentFirstFollowUpCopy({message:"RM488",language:"zh",candidate:{
+   recent_inbound_messages:["我想了解3D 小颜术","我想了解骨盆调理"]}});
+  assert.equal(fallback.suppressMedia,true);
+  assert.match(fallback.message,/脸部评估/u);
+  assert.doesNotMatch(fallback.message,/RM100|RM488/u);
+  const source=fs.readFileSync(path.join(__dirname,"../src/services/followUpService.js"),"utf8");
+  const start=source.indexOf("  const safeFollowUp = rm68FollowUp");
+  const end=source.indexOf("  const contact = contactForCandidate(candidate);",start);
+  assert.ok(start>=0&&end>start);
+  const run=(copy,rm68FollowUp=null)=>vm.runInNewContext(
+   "(function(){let followUpMessage=copy;"+source.slice(start,end)+";return {followUpMessage,originalHasPrice};})()",
+   {copy,rm68FollowUp,stepIndex:3,followUpMessageMode:"ai_personalized",language:"zh",clinicConfig:config,
+    targetedService:"3D 小颜术",candidate:{contact_id:1,recent_inbound_messages:["星期三","我想了解3D 小颜术"]},
+    enforceAssessmentFirstFollowUpCopy,adaptNeutroAppointmentInvitation,resolveAiReplyAuthorityMode:()=>"enabled",
+    console:{info:()=>{}}});
+  const corrected=run("3D RM488");
+  assert.equal(corrected.originalHasPrice,true);
+  assert.match(corrected.followUpMessage,/脸部评估/u);
+  assert.match(corrected.followUpMessage,/几点比较方便/u);
+  assert.doesNotMatch(corrected.followUpMessage,/RM488|哪一天比较方便/u);
+  const natural="我们可以安排1对1评估。\n请问几点比较方便？";
+  const kept=run(natural);
+  assert.equal(kept.originalHasPrice,false);
+  assert.equal(kept.followUpMessage,natural);
+  const campaign="RM68 活动指定文案";
+  assert.equal(run("other",{message:campaign}).followUpMessage,campaign);
+ }finally{Object.assign(config,old);}
+});
