@@ -435,3 +435,23 @@ test("a delivered current promotion clarification completes the original request
    assert.equal(resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate,conversationHistory:[history[2]]}).decision,null);
  }
 });
+
+
+test("natural treatment clarification retains the prior promotion intent without a repeated promotion keyword",()=>{
+ const {resolveClarifiedCurrentOfferService,resolveReturningCurrentOfferDecision}=require("../src/utils/currentOfferEnquiry");
+ const {resolveApprovedPricingAssessment}=require("../src/utils/approvedPricingDecision");
+ for(const [q,draft,language] of [["Any current promotions?","Which treatment are you interested in?","en"],["这个月有什么优惠","你想了解哪项护理呢？","zh"],["Ada promo bulan ini?","Rawatan yang mana anda ingin tahu?","ms"]]){
+   const base={services,serviceAliases,promotions:sharedCampaign,allowOfferEnquiries:true,now,language,aiFirstReplyAuthority:true};
+   const result=ensureVerifiedPriceReply({...base,customerText:q,reply:draft,pricingDecision:null,priceRequested:true});
+   assert.equal(result.reply,draft);assert.equal(result.restored,false);
+   const history=[turn("user",q,30),{...turn("assistant",draft,20),pricingDeliveredBotMessage:true},turn("user","9D",0)];
+   const input={...base,customerText:"9D",conversationHistory:history};
+   assert.equal(resolveClarifiedCurrentOfferService(input)?.name,"9D 逆龄抗衰");
+   const candidate=resolveReturningCurrentOfferDecision(input);
+   assert.equal(candidate?.source,"customer_current_offer_clarification");
+   assert.equal(resolveApprovedPricingAssessment({...input,aiDecision:candidate,mode:"enabled"}).reason,"approved");
+   for(const unsafe of ["Which treatment would you like to book?","Which treatment is free?","Which treatment would you like? RM488"]){
+     assert.equal(resolveClarifiedCurrentOfferService({...input,conversationHistory:[history[0],{...history[1],content:unsafe},history[2]]}),null);
+   }
+ }
+});
