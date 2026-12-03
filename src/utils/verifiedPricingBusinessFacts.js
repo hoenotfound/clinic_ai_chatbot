@@ -217,7 +217,7 @@ function verifyLocationDraft(reply, facts, {allowNeutralCourtesy=false} = {}) {
 }
 
 function appendRequestedBusinessFacts({
-  customerText = "", reply = "", branches = [], hours = null, language = "zh",
+  customerText = "", reply = "", branches = [], hours = null, language = "zh", preserveVerifiedSchedule=false,
 } = {}) {
   const current = String(customerText || "");
   const source = String(reply || "");
@@ -271,7 +271,15 @@ function appendRequestedBusinessFacts({
     const general = typeof hours.general === "string" ? hours.general.trim() : "";
     const closed = typeof hours.closed === "string" ? hours.closed.trim() : "";
     const confirmed = [general, closed].filter(Boolean).join("；");
-    if (confirmed && (!general || !source.includes(general))) {
+    // The model is instructed to separate its price and administrative
+    // answers. Reuse the exact same independently verified weekly schedule
+    // contract used for standalone enquiries; different clock typography
+    // alone does not require another schedule. Do not treat a partial or
+    // inaccurate block as complete. Legacy callers retain their behavior.
+    const schedule=preserveVerifiedSchedule?confirmedBusinessHoursAnswer({customerText:"Opening hours?",hours,language}):null;
+    const alreadyVerified=Boolean(schedule&&source.split(/\r?\n[\t ]*\r?\n/u)
+      .some(paragraph=>verifyBusinessHoursDraft(paragraph,schedule,{allowNeutralCourtesy:true})));
+    if (!alreadyVerified && confirmed && (!general || !source.includes(general))) {
       additional.push(ms ? "Waktu operasi: " + confirmed :
         en ? "Opening hours: " + confirmed : "营业时间：" + confirmed);
     }
