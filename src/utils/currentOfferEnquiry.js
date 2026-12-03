@@ -147,7 +147,10 @@ function isCurrentPromotionClarification(value){
   return /^(?:请问|請問|想问|想問|想了解|你想|您想|请告诉|請告訴|which|what|may i know|could you tell me|promosi|pakej|rawatan|anda|nak|boleh)/iu.test(text)&&
     /(?:哪(?:一)?(?:项|項|种|種|个|個)?|什么|什麼|\b(?:which|what|mana|apa)\b)/iu.test(text)&&
     /(?:护理|護理|疗程|療程|配套|套餐|项目|項目|\b(?:treatments?|packages?|services?|rawatan|pakej)\b)/iu.test(text)&&
-    OFFER.test(text)&&!require("./initialOfferReplyGuard").hasTreatmentPriceContent(text);
+    // The immediately preceding generic promotion question supplies the
+    // commercial context. A focused treatment-selection question need not
+    // repeat "promotion"; booking, fees and clinical wording remain excluded.
+    !require("./initialOfferReplyGuard").hasTreatmentPriceContent(text);
 }
 function resolveClarifiedCurrentOfferService({customerText,conversationHistory=[],services=[],serviceAliases=[],now=Date.now()}={}){
   const turns=Array.isArray(conversationHistory)?conversationHistory:[];
