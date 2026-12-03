@@ -6,7 +6,8 @@ const {hasExplicitPriceRequest}=require("./customerEnquiryEvidence");
 const {pricingMessageText,isVerifiedStaffTurn,assistantIntroducesCompetingPaidService}=require("./priceFollowUpContext");
 const {isBusinessLocationQuestion,standaloneBusinessHoursQuestion,confirmedSingleBranchLocationAnswer,confirmedBusinessHoursAnswer,verifyLocationDraft,verifyBusinessHoursDraft}=require("./verifiedPricingBusinessFacts");
 const {serviceCandidates,findServicesInText}=require("./conversationPromptContext");
-const {verifiedPricesForService}=require("./verifiedPriceReply");
+const {resolvePreviouslyQuotedSessionPrice,recentVerifiedPricingSession}=require("./shadowPriceException");
+const {resolveAiPricingDecision,resolveEngagedSingleServicePrice}=require("./aiPricingIntentDecision");
 const {verifiedRoutineEquivalent}=require("./verifiedSpecialReply");
 const {clearReplyLanguageMismatch}=require("./replyLanguageGuard");
 
@@ -35,6 +36,7 @@ function recentPriceAnchor(history, current, now){
 function routineReviewTurnKind({customerText,history,now=Date.now()}={}){
   const current=String(customerText||"").normalize("NFKC").trim();
   if(!current||current.length>150||CONDITION.test(current)||hasClinicalMediaRisk(current)||
+    /(?:不要|不想|不考虑|不考慮|取消|退款|押金|订金|訂金|付款|\b(?:refund|deposit|payment|cancel|unsubscribe|not interested|stop sending)\b|\b(?:bayaran deposit|batal|pulangkan)\b)/iu.test(current)||
     checkKeywordTriggers(current)||isActiveSafetyConcern(current)||isExplicitStaffRequest(current)||
     isDefiniteAppointmentCancellation(current))return null;
   if(/(?:\b(?:hz|khz|mhz|intensity|wavelength|device frequency)\b|赫兹|赫茲|波长|波長|能量|仪器频率|儀器頻率|治疗参数|治療參數)/iu.test(current))return null;
@@ -121,7 +123,7 @@ function configuredRoutineCadence(service){
 function routineReviewFactPlan({kind,config,customerText,history,language="zh",now=Date.now()}={}){
  if(!kind)return null;
  const service=selectedRoutineService(config,history,customerText);
- const later=wording(language,"首次体验优惠和后续收费需要分开确认。后续单次收费或配套价格目前需要门店确认哦。","The introductory offer is separate from later-session pricing. Our clinic needs to confirm the subsequent-session or package rate.","Harga percubaan pertama berbeza daripada caj sesi susulan. Pihak pusat perlu mengesahkan harga sesi susulan atau pakej.");
+ const later=wording(language,"后续单次收费或配套价格需要门店确认，不能直接按刚才的优惠价格计算哦。","Our clinic needs to confirm the subsequent-session or package rate rather than assume the earlier promotional rate applies.","Pihak pusat perlu mengesahkan harga sesi susulan atau pakej, bukan mengandaikan harga promosi tadi masih terpakai.");
  if(kind==="subsequent_price")return {kind,reply:later,needsInformationReview:true};
  if(kind==="frequency"){
    const cadence=configuredRoutineCadence(service);
@@ -140,17 +142,9 @@ function routineReviewFactPlan({kind,config,customerText,history,language="zh",n
    return answer?{...answer,factKind:answer.kind,kind,needsInformationReview:false}:null;
  }
  if(kind==="price"||kind==="price_confirmation"){
-   const prices=service&&verifiedPricesForService(service.name,config?.promotions||[],customerText,history,{allowTextOnlyOffers:true,now});
-   if(prices?.length){
-     const amount=AMOUNT_CONFIRM.exec(String(customerText||"").normalize("NFKC").trim());
-     const selected=amount?prices.filter(p=>p.price==="RM"+(amount[1]||amount[2]||amount[3])):prices;
-     if(selected.length&&(!amount||selected.length===1)){
-       const labels=selected.map(p=>(p.name==="Main offer"?service.name:p.name)+": "+p.price+(p.afterVoucher?wording(language,"（使用优惠券后）"," (after voucher)"," (selepas baucar)"):""));
-       // A package amount is not proof of a per-session or repeat-session rate.
-       return {kind,reply:wording(language,"目前优惠配套：","Current offer: ","Harga promosi semasa: ")+labels.join("; ")+wording(language,"。后续收费需另行确认。",". Later-session pricing is separate and needs confirmation.",". Caj sesi susulan perlu disahkan berasingan."),needsInformationReview:false};
-     }
-   }
-   return {kind,reply:service?wording(language,"目前的收费需要门店确认一下哦。","Our clinic needs to confirm the current price.","Pihak pusat perlu mengesahkan harga semasa."):wording(language,"你想了解的是哪一项护理的收费呢？","Which treatment would you like the price for?","Rawatan yang mana ingin anda tahu harganya?"),needsInformationReview:Boolean(service)};
+   // No monetary amounts may originate here. The existing pricing authority
+   // owns all quotes, including confirmation of a previously delivered offer.
+   return {kind,reply:service||kind==="price_confirmation"?wording(language,"这项护理的收费需要门店确认一下哦。","Our clinic needs to confirm the price for this treatment.","Pihak pusat perlu mengesahkan harga rawatan ini."):wording(language,"你想了解的是哪一项护理的收费呢？","Which treatment would you like the price for?","Rawatan yang mana ingin anda tahu harganya?"),needsInformationReview:true};
  }
  return null;
 }
@@ -160,27 +154,23 @@ function routineDraftMatches(parsed,plan,language){
  if(plan.factKind==="verified_hours")return verifyBusinessHoursDraft(parsed.text,plan,{allowNeutralCourtesy:true});
  return verifiedRoutineEquivalent(parsed.text,plan.reply,language);
 }
-// An independent check can preserve natural paraphrases without opening a new
-// pricing, clinical, or action authority. Keep all numeric facts exact and
-// reject additional per-session/medical/availability claims locally.
-function canIndependentlyCheckDraft(parsed,plan,language){
- if(!plan||!acceptRoutineReviewCorrection(parsed,plan.kind)||clearReplyLanguageMismatch(parsed.text,language))return false;
- if(plan.factKind)return false;
- const draft=String(parsed.text).normalize("NFKC"),reference=String(plan.reply).normalize("NFKC");
- const numbers=value=>[...(value.match(/\d+(?:\.\d+)?/gu)||[])].sort();
- if(JSON.stringify(numbers(draft))!==JSON.stringify(numbers(reference)))return false;
- if(/https?:|\b(?:book now|available slot|confirmed booking|free treatment|no need to|safe for|harmless|won't affect|will improve|will reduce|can treat|can proceed)\b|(?:预约成功|已帮你预约|保证|肯定有效|不会影响|不會影響|无需评估|無需評估|不需要评估|不用评估|无需医生|可以治疗|可以放心做|可以直接做|免费护理|免費護理)/iu.test(draft))return false;
- if(plan.kind==="price"||plan.kind==="price_confirmation"){
-   if(/(?:每次|一次只需|单次只需|單次只需|\b(?:per session|per visit|each session|a session|setiap sesi)\b)/iu.test(draft))return false;
+// A second model is not independent factual authority. The same normal
+// pricing resolver and approval pipeline own every amount and package term.
+function routinePricingCandidate({kind,config,customerText,history,now=Date.now()}={}){
+ if(!["price","price_confirmation"].includes(kind))return null;
+ const args={customerText,conversationHistory:history,services:config?.services||[],
+   serviceAliases:config?.serviceAliases||[],promotions:config?.promotions||[],now,
+   complimentaryAssessmentExperienceEnabled:config?.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true,
+   allowOfferEnquiries:config?.aiPricingOfferEnquiriesEnabled===true};
+ if(kind==="price_confirmation"){
+   const session=recentVerifiedPricingSession(history,customerText,now);
+   return session?resolvePreviouslyQuotedSessionPrice({...args,conversationHistory:session,allowDeliveredBareConfirmation:true}):null;
  }
- if(plan.kind==="subsequent_price"&&/\b(?:RM|MYR)\s*\d|\d+\s*(?:令吉|马币|馬幣)/iu.test(draft))return false;
- if(plan.kind==="frequency"){
-   const expected=configuredRoutineCadence({frequency:reference});
-   const actual=configuredRoutineCadence({frequency:draft});
-   if(JSON.stringify(actual)!==JSON.stringify(expected))return false;
-   if(/(?:建议(?:您|你)|建議(?:您|你)|(?:您|你)(?:应该|應該|必须|必須|需要)\s*每|\byou (?:should|must|need to) (?:come|have|do|receive)|\banda perlu menjalani)/iu.test(draft))return false;
- }
- return true;
+ return resolveEngagedSingleServicePrice(args)||resolveAiPricingDecision({...args,priceQuery:true});
+}
+function reconsiderationVeto(parsed){
+ return parsed?.structured===true && (parsed.outcome==="needs_human" ||
+   (parsed.outcome==="review_required"&&parsed.reviewType==="clinical"));
 }
 async function resolveRoutineReviewReply({plan,parsed,language,regenerate}={}){
  if(!plan)return null;
@@ -188,16 +178,11 @@ async function resolveRoutineReviewReply({plan,parsed,language,regenerate}={}){
  if(typeof regenerate==="function"){
    try{
      const draft=await regenerate(plan);
+     if(reconsiderationVeto(draft))return {veto:true,parsed:draft};
      if(routineDraftMatches(draft,plan,language))return {...plan,reply:draft.text,source:"corrected_model"};
-     if(canIndependentlyCheckDraft(draft,plan,language)){
-       const checked=await regenerate(plan,draft.text);
-       if(canIndependentlyCheckDraft(checked,plan,language)&&checked.text.trim()===draft.text.trim())
-         return {...plan,reply:draft.text,source:"independently_checked_model"};
-       if(routineDraftMatches(checked,plan,language))return {...plan,reply:checked.text,source:"corrected_model"};
-     }
-   }catch(error){/* verified factual reference is still available */}
+   }catch(error){/* A narrow, independently verified factual reference remains available. */}
  }
  return {...plan,source:"verified_facts"};
 }
 
-module.exports={routineReviewTurnKind,acceptRoutineReviewCorrection,configuredRoutineCadence,routineReviewFactPlan,resolveRoutineReviewReply,routineDraftMatches,canIndependentlyCheckDraft};
+module.exports={routineReviewTurnKind,acceptRoutineReviewCorrection,configuredRoutineCadence,routineReviewFactPlan,resolveRoutineReviewReply,routineDraftMatches,routinePricingCandidate,reconsiderationVeto};
