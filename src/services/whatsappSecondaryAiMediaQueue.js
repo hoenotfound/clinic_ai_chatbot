@@ -228,7 +228,7 @@ async function enqueue({
     if(campaignImageDedup===true && insertedCount===0)return "duplicate";
     // Only signal after the durable commit. The worker runs as soon as newly
     // queued images exist, without needing to wake an empty Neon every minute.
-    wake();
+    wake("enqueue");
     return true;
   }catch(err){await client.query("ROLLBACK").catch(()=>{});throw err;}
   finally{client.release();}
@@ -477,7 +477,7 @@ async function wakeAfterVerifiedReconciliation({
    [env.WHATSAPP_SECONDARY_SENDER_KEY,
      env.WHATSAPP_SECONDARY_PHONE_NUMBER_ID,env.WHATSAPP_SECONDARY_WABA_ID,ids]
  );
- if(pending.rowCount>0)wake();
+ if(pending.rowCount>0)wake("receipt");
  return pending.rowCount>0;
 }
 
@@ -490,6 +490,7 @@ async function runOnce({
  isAuthorizedImage=mediaApproval.isCurrentApprovedClinicImage,
  limit=5,
  recoveryState,
+ onReadyJobs,
 }={}){
  if(!enabled(env))return{disabled:true,accepted:0,pending:0};
  // The worker reads a fresh sender-owned snapshot before each sweep. Direct
@@ -506,6 +507,7 @@ async function runOnce({
    secondaryAutomationActivation(env),
    env.WHATSAPP_SECONDARY_AUTOMATION_AUDIENCE,originalAdsOnlyCutoff(env),
  ]);
+ onReadyJobs?.(list.rows?.length ?? 0);
  let accepted=0,pending=0;
  const changedInbounds=new Set();
  for(const job of list.rows||[]){
@@ -926,22 +928,31 @@ async function readMediaRecoveryState({database=pool,env=process.env}={}){
  return result.rows?.[0];
 }
 
-function wake(){return worker?.wake(0)===true;}
+function wake(trigger){
+ const reason=trigger==="enqueue"||trigger==="receipt"?trigger:"wake";
+ return worker?.wake(0,reason)===true;
+}
 function start({env=process.env,run=runOnce,database=pool,...clock}={}){
  if(!enabled(env)||worker)return false;
  let historicalAuditPending=true;
  worker=createAdaptiveWorkerTimer({
    ...clock,
    label:"Secondary WhatsApp AI media recovery",
+   includeRunTrigger:true,
    errorRetryDelayMs:MEDIA_ACTIVE_CHECK_MS,
-   run:async()=>{
+   run:async({trigger})=>{
      const recoveryState=await readMediaRecoveryState({env,database});
      // Missing state is a failed read, never proof that the queue is empty.
      if(typeof recoveryState?.has_claimed!=="boolean" ||
         typeof recoveryState?.has_pending_jobs!=="boolean")
        throw Error("Media recovery queue state unavailable; retry shortly");
      const hasJobs=recoveryState.has_claimed||recoveryState.has_pending_jobs;
-     if(hasJobs)await run({env,database,recoveryState});
+     const pendingDeadlineDue=recoveryState.has_pending && recoveryState.next_pending_at!=null
+       && new Date(recoveryState.next_pending_at).getTime()<=(clock.now||Date.now)();
+     let readyJobs=recoveryState.has_pending_jobs?null:0;
+     const outcome=hasJobs?await run({env,database,recoveryState,
+       onReadyJobs:count=>{readyJobs=count;},
+     }):null;
      if(historicalAuditPending && !temporarySavingsUntil(env,(clock.now||Date.now)())){
        try{
          await reconcileRecentTerminalMediaAudit({database,env});
@@ -954,9 +965,22 @@ function start({env=process.env,run=runOnce,database=pool,...clock}={}){
      // An empty queue needs one read instead of cleanup, selection and another
      // deadline read. Enqueues/receipts during this await retain their wake in
      // the adaptive timer; the hourly orphan sweep remains as a backstop.
-     return {nextDelayMs:hasJobs?await readMediaRecoveryDelay({
+     const nextDelayMs=hasJobs?await readMediaRecoveryDelay({
        env,database,nowMs:(clock.now||Date.now)(),
-     }):nextMediaRecoveryDelay(recoveryState,(clock.now||Date.now)(),env)};
+     }):nextMediaRecoveryDelay(recoveryState,(clock.now||Date.now)(),env);
+     try{
+       (clock.logger||console).info?.("[Secondary media recovery run]",JSON.stringify({
+         trigger,
+         hasClaimed:recoveryState.has_claimed,
+         hasPending:recoveryState.has_pending,
+         hasPendingJobs:recoveryState.has_pending_jobs,
+         pendingDeadlineDue,
+         readyJobs,
+         accepted:outcome?.accepted??0,
+         nextDelayMs,
+       }));
+     }catch(_){/* Diagnostics must not change scheduling. */}
+     return {nextDelayMs};
    },
    delayForResult:result=>result.nextDelayMs,
  });
