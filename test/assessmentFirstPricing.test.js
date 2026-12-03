@@ -831,10 +831,10 @@ test("final primary follow-up retains latest service and day after unsolicited-p
  const vm=require("node:vm");
  const old={businessName:config.businessName,clinicName:config.clinicName,businessType:config.businessType,
    automatedFollowUp:config.automatedFollowUp,assessmentReplyTemplates:config.assessmentReplyTemplates,
-   services:config.services,serviceAliases:config.serviceAliases};
+   services:config.services,serviceAliases:config.serviceAliases,hours:config.hours};
  try{
   Object.assign(config,{businessName:"Neutro Sense TCM",clinicName:"Neutro Sense TCM",businessType:"tcm_clinic",
-   assessmentReplyTemplates:null,automatedFollowUp:{...config.automatedFollowUp,assessmentFirstPricingEnabled:true},
+   assessmentReplyTemplates:null,hours:null,automatedFollowUp:{...config.automatedFollowUp,assessmentFirstPricingEnabled:true},
    services:[{name:"骨盆调理"},{name:"3D 小颜术"}],serviceAliases:[]});
   const fallback=enforceAssessmentFirstFollowUpCopy({message:"RM488",language:"zh",candidate:{
    recent_inbound_messages:["我想了解3D 小颜术","我想了解骨盆调理"],treatment_interest:"骨盆调理"}});
@@ -887,4 +887,36 @@ test("final primary follow-up retains latest service and day after unsolicited-p
   const campaign="RM68 活动指定文案";
   assert.equal(run("other",{message:campaign}).followUpMessage,campaign);
  }finally{Object.assign(config,old);}
+});
+
+
+test("primary and Messenger validate final rewritten copy including non-question reminders without an extra history load",async()=>{
+ const vm=require("node:vm");
+ const followUpAiService=require("../src/services/followUpAiService");
+ const {adaptNeutroAppointmentInvitation}=require("../src/utils/appointmentInviteContinuity");
+ const source=fs.readFileSync(path.join(__dirname,"../src/services/followUpService.js"),"utf8");
+ const start=source.indexOf("  let copyViolation = outboundVariants.some");
+ const end=source.indexOf("  if (copyViolation) {",start);
+ assert.ok(start>=0&&end>start);
+ const original="我们可以安排1对1评估。\n你哪一天比较方便呢？";
+ const final=adaptNeutroAppointmentInvitation({message:original,customerTexts:["星期六","下午3点"],businessConfig:{businessType:"tcm_clinic",businessName:"Neutro Sense"}});
+ assert.notEqual(final,original);
+ assert.equal(followUpAiService.isSchedulingNudge(final),false);
+ const recent=[{role:"user",content:"下午3点"},{role:"assistant",content:final,delivery_status:"sent"}];
+ assert.equal(followUpAiService.followUpCopyViolation(original,recent),null);
+ for(const channel of ["whatsapp","facebook"]){
+  const check=async(appointmentConversation,appointmentRewritten=true,copy=final)=>{
+   let reads=0;
+   const result=await vm.runInNewContext(
+    "(async function(){"+source.slice(start,end)+";return copyViolation;})()",
+    {outboundVariants:[copy],reviewClinicalCopy:()=>true,followUpAiService,appointmentRewritten,appointmentConversation,
+     candidate:{contact_id:1,channel},followUpRepo:{getAiFollowUpContext:async()=>{reads++;return {messages:recent};}},
+     console:{warn:()=>{}}});
+   return {result,reads};
+  };
+  assert.deepEqual(await check(recent),{result:"repeated_unanswered_message",reads:0});
+  assert.deepEqual(await check([...recent,{role:"user",content:"下午3点"}]),{result:null,reads:0});
+  assert.deepEqual(await check([]),{result:"repeated_unanswered_message",reads:1});
+  assert.deepEqual(await check([],false,"Thank you for contacting us."),{result:null,reads:0});
+ }
 });
