@@ -13,7 +13,7 @@ const { resolveClarifiedPriceService } = require("./priceClarificationContext");
 const { isContinuedTreatmentPriceQuestion, resolveContinuedTreatmentPriceService,
   resolveAnsweredConcernPriceService, resolveAnsweredConcernBothContinuation,
   isRecentPricingThread, isVerifiedStaffTurn, pricingMessageText,
-  assistantIntroducesCompetingPaidService, isContextualPriceReference,
+  assistantIntroducesCompetingPaidService, isVerifiedRoutineAssessmentStep, isContextualPriceReference,
 } = require("./priceFollowUpContext");
 const { verifiedPricesForService, staffQuoteMatchesConfiguredPrice } = require("./verifiedPriceReply");
 const { getActivePromotions, promotionPackages, findMentionedPromotionPackages } = require("./activePromotion");
@@ -1081,7 +1081,9 @@ function resolveModelLedPricingDecision({
       intent.promotionOption == null && hasCurrentPriceAmountRequest(original)) {
     const anchor = verifiedServiceAnchor({customerText:original,conversationHistory,
       services,serviceAliases});
-    if (anchor) intent = {...intent,treatment:anchor.treatment};
+    const established=!anchor&&isGenericEnglishAmountQuestion(original)
+      ? resolveEstablishedTreatmentPrice({customerText:original,session:conversationHistory,services,serviceAliases,now}) : null;
+    if (anchor || established) intent = {...intent,treatment:anchor?.treatment||established.name};
   }
   if (!intent || intent.structured !== true || intent.outcome !== "normal" ||
       intent.pricingStage === "subsequent_session" ||
@@ -1198,7 +1200,7 @@ function resolveModelLedPricingDecision({
         !hasTreatmentPriceContent(copy);
     };
     const latestNamedResponse=responses.findLast(t=>
-      !isIntroFollowUp(t) &&
+      !isIntroFollowUp(t) && !isVerifiedRoutineAssessmentStep(t,candidates) &&
       findServicesInText(pricingMessageText(t),candidates).length>0);
     if (!recommendationOnly && (!latestNamedResponse ||
         !findServicesInText(pricingMessageText(latestNamedResponse),candidates)
