@@ -31,8 +31,8 @@ const promotions = [{
       caption: "原价 RM488 优惠后仅需 RM388",
       pricing: { currency: "MYR", offer: 388, normal: 488 } },
     { name: "Package B", imageUrl: "https://example.test/pelvic-b.jpg",
-      caption: "原价 RM388 现在只需 RM268",
-      pricing: { currency: "MYR", offer: 268, normal: 388 } },
+      caption: "原价 RM368 现在只需 RM268",
+      pricing: { currency: "MYR", offer: 268, normal: 368 } },
   ],
 }, {
   name: "9D First Trial", linkedService: "9D 逆龄抗衰",
@@ -253,4 +253,59 @@ test("first-touch first-trial price from an explicitly titled pelvic ad recovers
   assert.equal(verifiedMetaAdPriceAnchor({...a,conversationHistory:[
     turn("user","我想了解其他护理",2000),...history],allowCreativeEcho:true}),null);
   assert.equal(verifiedMetaAdPriceAnchor({...a,allowCreativeEcho:false}),null);
+});
+
+test("production-shaped pelvic offer works across languages and a recent treatment discussion", async()=>{
+  const {normalizeMetaAdReplyContext}=require("../src/services/metaAdReplyContextService");
+  const {shouldBlockRejectedModelPricing}=require("../src/utils/aiPricingIntentDecision");
+  const catalog=[...services,{name:"产后调理"},{name:"子宫调理"},{name:"1对1体态评估"},{name:"脉冲波调理"}];
+  const aliases=[...serviceAliases,{alias:"产后",officialService:"产后调理"},
+    {alias:"产后修复",officialService:"产后调理"},
+    {alias:"子宫",officialService:"子宫调理"},
+    {alias:"体态调整",officialService:"徒手体态调理"},
+    {alias:"pelvic adjustment",officialService:"骨盆调理"},
+    {alias:"Pulse Wave",officialService:"脉冲波调理"}];
+  const body="生完孩子后，骨盆变宽、假胯宽、腰酸背痛。特别为妈妈们准备了 🔥 【中医徒手骨盆矫正 7-in-1】 🔥。AI体质检测、骨盆外扩 & 前倾调整、产后腹部调理、全身十二经络按摩、子宫草药护理。";
+  const configured=promotions.map(p=>p.linkedService==="骨盆调理"?{...p,packages:[
+    {...p.packages[0],title:"尊享护理配套｜2小时30分钟",caption:"原价 RM488 优惠后仅需 RM388"},
+    {...p.packages[1],title:"60分钟女性护理配套",caption:"原价 RM368 现在只需 RM268"},
+  ]}:p);
+  for(const copy of [body,body.replace(/[【】]/gu,"")]){
+    const context=normalizeMetaAdReplyContext({source:"meta_ads",headline:"徒手整骨｜从头到脚",
+      body:copy,ad_name:"全身整骨 ad - 女性",attributed_at:new Date(now-60000)},
+      {services:catalog,aliases,promotions:configured});
+    for(const current of ["第一次的价钱是几多","首次收费是多少","How much?","How much for first trial?",
+      "Berapa harga?","价钱呢？","Can I know about the charges please?"]){
+      for(const history of [[turn("user",current,1000)],[
+        turn("user","Hi",50000),turn("assistant","骨盆调理可以先了解护理流程",40000),
+        turn("user",current,1000)]]){
+        const a=input(current,history,{services:catalog,serviceAliases:aliases,promotions:configured,
+          metaAdContext:context,allowVerifiedAdPricing:true});
+        const decision=resolveAiPricingDecision({...a,priceQuery:true,treatment:"徒手体态调理"});
+        assert.equal(decision?.treatment,"骨盆调理",current);
+        const approved=resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:decision});
+        assert.equal(approved.reason,"approved",current);
+        assert.deepEqual(approved.decision.prices.map(p=>p.price),["RM388","RM268"]);
+        assert.equal(shouldBlockRejectedModelPricing({mode:"enabled",legacyApproval:approved,
+          modelIntent:{structured:true,outcome:"normal",priceQuery:true,treatment:"徒手体态调理"}}),false);
+        const graphic=await resolvePricePromotionForReply({...a,aiPricingEnabled:true,
+          pricingDecision:approved.decision,treatment:"骨盆调理",verifiedServiceFromText:"骨盆调理",
+          textSendSucceeded:true,contactId:1,language:"zh",wasPromoRecentlySent:async()=>false,
+          hasUnconfirmedMediaDelivery:async()=>false,now:new Date(now)});
+        assert.deepEqual(graphic?.packages?.map(p=>p.name),["Package A","Package B"],current);
+      }
+    }
+    for(const current of ["How long does it take?","How much is the deposit?","How much next session?",
+      "价格太贵","我怀孕了，多少钱？","9D多少钱？","不要发价格","berapa kali"]){
+      const a=input(current,[turn("user",current,1000)],{services:catalog,serviceAliases:aliases,
+        promotions:configured,metaAdContext:context,allowCreativeEcho:true});
+      assert.equal(verifiedMetaAdPriceAnchor(a),null,current);
+    }
+    const current="How much?";
+    for(const previous of ["我想了解其他护理","我想了解9D","我想了解肩颈筋膜"]){
+      assert.equal(verifiedMetaAdPriceAnchor(input(current,[turn("user",previous,2000),
+        turn("user",current,1000)],{services:catalog,serviceAliases:aliases,promotions:configured,
+        metaAdContext:context,allowCreativeEcho:true})),null,previous);
+    }
+  }
 });
