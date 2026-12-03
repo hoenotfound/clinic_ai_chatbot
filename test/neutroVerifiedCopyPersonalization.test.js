@@ -133,3 +133,38 @@ test("runtime refreshes event copy before send and retains existing final price 
  assert.match(source,/isCurrent:\(\)=>approvedPackagePricesCurrent/);
  assert.match(source,/canSend:canSendAutomatedReply/);
 });
+
+test("real package authority invalidates an in-flight numbered quote after a price change",async()=>{
+ const {approvedPackagePricesCurrent,approvedPackageTermsSnapshot,finalizePricingMediaAuthority}=require("../src/utils/finalPricingMediaAuthority");
+ const {verifiedPricesForService}=require("../src/utils/verifiedPriceReply");
+ const treatment="骨盆调理";
+ const packages=[{name:"Package A",imageUrl:"https://example.test/a.jpg",caption:"Package A RM388",pricing:{currency:"MYR",offer:388}},
+ {name:"Package B",imageUrl:"https://example.test/b.jpg",caption:"Package B RM268",pricing:{currency:"MYR",offer:268}}];
+ const promotions=[{name:"Pelvic",linkedService:treatment,sendOnPriceQuery:true,validFrom:"2000-01-01",validUntil:"2099-12-31",packages}];
+ const prices=verifiedPricesForService(treatment,promotions,"1",[],{clarifiedPriceService:treatment});
+ assert.equal(prices.length,2);
+ const decision={type:"price",source:"numbered_price_menu",treatment,prices};
+ decision.packageTermsSnapshot=approvedPackageTermsSnapshot(decision,promotions);
+ assert.equal(approvedPackagePricesCurrent(decision,promotions),true);
+ const draft="你好，目前骨盆调理的配套价格是：\nPackage A：RM388\nPackage B：RM268";
+ for(const sender of ["primary","secondary"]){
+   let current=promotions,owned=true;
+   const result=await personalizeVerifiedCopy({config,kind:"numbered_price",reference:"骨盆调理目前的配套价格是：\nPackage A：RM388\nPackage B：RM268",
+    customerText:"1",language:"zh",channel:"whatsapp",contactId:sender,parseReply:JSON.parse,
+    canSend:()=>owned,isCurrent:()=>approvedPackagePricesCurrent(decision,current),
+    validate:()=>true,getReply:async()=>{
+      current=promotions.map(p=>({...p,packages:p.packages.map((v,i)=>i===0?{...v,caption:"Package A RM399",pricing:{currency:"MYR",offer:399}}:v)}));
+      return JSON.stringify({...good,text:draft});
+    }});
+   assert.equal(result.source,"fallback");
+   assert.equal(finalizePricingMediaAuthority({authorityRequired:true,approvedDecision:decision,reply:draft,promotions:current,naturalReplyAuthority:true}).reason,"approved_package_price_changed");
+ }
+});
+test("actual RM68 event copy changes at both Malaysia date boundaries",()=>{
+ const {campaignDay,configuredFirstReplyImage}=require("../src/utils/neutroBreastRm68Campaign");
+ const early=Date.parse("2026-12-05T15:59:59Z"),lastDay=Date.parse("2026-12-05T16:00:00Z"),expired=Date.parse("2026-12-06T16:00:00Z");
+ assert.equal(campaignDay(early),"both");assert.equal(campaignDay(lastDay),"dec6");assert.equal(campaignDay(expired),"expired");
+ assert.notEqual(firstReply(early,"en"),firstReply(lastDay,"en"));
+ assert.notEqual(firstReply(lastDay,"en"),firstReply(expired,"en"));
+ assert.equal(configuredFirstReplyImage({config:{adFirstReply:{rm68ImageUrl:"/promo-images/41"}},businessName:config.businessName,now:expired}),null);
+});
