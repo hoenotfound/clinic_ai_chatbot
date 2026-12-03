@@ -13,7 +13,7 @@ const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 
 const OFFER = /(?:优惠|優惠|促销|促銷|特价|特價|折扣|体验价|體驗價|好康|\b(?:promos?|promosi|tawaran|diskaun|promotions?|offers?|discounts?|deals?|first[\s-]*(?:try|trial)|trial[\s-]*(?:offer|price))\b)/iu;
 const SHORT_OFFER = /^(?:优惠|優惠|促销|促銷|特价|特價|first[\s-]*(?:try|trial)|promo|promosi|promotion|offer|discount)[\s?？!！。~]*$/iu;
-const DIRECT_REQUEST = /(?:[?？]|吗|嗎|呢|(?:有|有什么|有什麼|有没有|有沒有|想|请问|請問|麻烦|麻煩|发我|發我|给我|給我).{0,65}(?:优惠|優惠|促销|促銷|特价|特價|折扣|first[\s-]*(?:try|trial))|\b(?:any|have|has|available|what|which|show|send|can|could|do|does|ada|boleh|nak|mahu)\b)/iu;
+const DIRECT_REQUEST = /(?:[?？]|吗|嗎|呢|(?:有|有什么|有什麼|有没有|有沒有|想|请问|請問|麻烦|麻煩|发我|發我|给我|給我).{0,65}(?:优惠|優惠|促销|促銷|特价|特價|折扣|first[\s-]*(?:try|trial))|\b(?:any|have|has|got|available|what|which|show|send|can|could|do|does|ada|boleh|nak|mahu)\b)/iu;
 const FUTURE_ONLY = /(?:以后|以後|之后|之後|将来|將來|未来|未來|下个月|下個月|下次有|有优惠再|有優惠再|到时候|到時候|\b(?:next\s+(?:month|time)|later|in\s+the\s+future|when\s+(?:there(?:'s| is)|available))\b)/iu;
 const DECLINE = /(?:不要|不用|不需要|不想|拒绝|拒絕|别发|別發|别给|別給).{0,28}(?:优惠|優惠|促销|促銷|折扣|特价|特價|promo|offer|first[\s-]*trial)|\b(?:no|don't|do\s+not|not)\b.{0,24}\b(?:offers?|promos?|discounts?)\b/iu;
 const COMMENT_ONLY = /(?:优惠|優惠|折扣|促销|促銷).{0,14}(?:太贵|太貴|太少|不错|不錯|很好|还行|還行|已经看过|已經看過|看过了|看過了|收到了|收到啦)|(?:已经|已經|刚|剛|之前).{0,20}(?:看过|看過|收到)(?:优惠|優惠|促销|促銷)|\b(?:already\s+(?:seen|received)|too\s+expensive|looks\s+good)\b/iu;
@@ -169,6 +169,19 @@ function isBroadCommercialQuestion(value){
 function isGenericCurrentCommercialQuestion(text){
   return isGenericCurrentPromotionQuestion(text)||isGenericCurrentPriceQuestion(text);
 }
+// A seasonal or price-relative request cannot be satisfied by simply
+// selecting a treatment. The requested campaign or relative option must
+// still be independently verified by the ordinary package resolver.
+function isUnscopedPriceListQuestion(text){
+  return isBroadCommercialQuestion(text)&&
+    /(?:价目表|價目表|收费表|收費表|(?:全部|所有)(?:疗程|療程|护理|護理|优惠|優惠|促销|促銷)|\b(?:price|pricing|rate)\s*list\b|\ball\s+(?:your\s+)?(?:promotions?|promos?|offers?|prices?|deals?)\b|\b(?:senarai\s+harga|semua\s+(?:promosi|harga))\b)/iu.test(String(text||""));
+}
+function isMultipleTreatmentCommercialQuestion({customerText,services=[],serviceAliases=[]}={}){
+  const text=String(customerText||"").trim();
+  if(!text||hasClinicalMediaRisk(text)||hasFuturePromotionPermissionWithoutPrice(text))return false;
+  const names=new Set(findServicesInText(text,serviceCandidates(services,serviceAliases)));
+  return names.size>1&&(hasExplicitPriceRequest(text)||isCurrentOfferEnquiry(text,{modelOfferQuery:true}));
+}
 // Only a focused promotion selection question can bridge a bare service
 // answer. This is also used by the text guard to retain valid AI wording.
 function isCurrentPromotionClarification(value){
@@ -193,7 +206,7 @@ function resolveClarifiedCurrentOfferService({customerText,conversationHistory=[
   const current=String(customerText||"").normalize("NFKC").trim();
   if(earlier?.role!=="user"||question?.role!=="assistant"||last?.role!=="user"||
      String(last.content||"").normalize("NFKC").trim()!==current||
-     !(isGenericCurrentCommercialQuestion(earlier.content)||isBroadCommercialQuestion(earlier.content))||!isCurrentPromotionClarification(question.content)||
+     !(isGenericCurrentCommercialQuestion(earlier.content)||isUnscopedPriceListQuestion(earlier.content))||!isCurrentPromotionClarification(question.content)||
      question.pricingDeliveredBotMessage!==true||question.verifiedOutboundImageUrl||
      isVerifiedStaffTurn(question)||hasClinicalMediaRisk(current))return null;
   const times=[earlier,question,last].map(t=>t.pricingCreatedAtMs);
@@ -295,4 +308,4 @@ function resolveReturningCurrentOfferDecision({customerText,conversationHistory=
 }
 
 module.exports = { isCurrentOfferEnquiry, currentOfferRequestText, resolveCurrentOfferService,
-  isGenericCurrentPromotionQuestion, isGenericCurrentPriceQuestion, isGenericCurrentCommercialQuestion, isBroadCommercialQuestion, isCurrentPromotionClarification, resolveClarifiedCurrentOfferService, resolveReturningCurrentOfferService, resolveReturningCurrentOfferDecision, RETURNING_OFFER_DAYS };
+  isGenericCurrentPromotionQuestion, isGenericCurrentPriceQuestion, isGenericCurrentCommercialQuestion, isBroadCommercialQuestion, isMultipleTreatmentCommercialQuestion, isCurrentPromotionClarification, resolveClarifiedCurrentOfferService, resolveReturningCurrentOfferService, resolveReturningCurrentOfferDecision, RETURNING_OFFER_DAYS };
