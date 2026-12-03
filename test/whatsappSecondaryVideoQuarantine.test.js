@@ -48,3 +48,12 @@ test("quarantined follow-up retains the verified treatment without promising vid
   for(const language of ["zh","en","ms"])
     assert.doesNotMatch(textWithoutVideo(language,"脉冲波调理"),/video|视频|影片|lihat video/i);
 });
+
+test("staff discussion fallback does not imply the customer requested a treatment",()=>{
+  for(const language of ["zh","en","ms"]){
+    const reply=textWithoutVideo(language,"脉冲波调理",{staffDiscussed:true,slot:6});
+    assert.doesNotMatch(reply,/you asked|yang ditanya|您咨询|你咨询|video|视频|影片/i);
+    assert.match(reply,language==="zh"?/之前介绍的脉冲波调理/:language==="en"?/Pulse Wave treatment.*our team discussed/:/rawatan Pulse Wave.*kami terangkan/);
+  }
+  assert.equal(textWithoutVideo("en",null,{staffDiscussed:true}),textWithoutVideo("en"));
+});
