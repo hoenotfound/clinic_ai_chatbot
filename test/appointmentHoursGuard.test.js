@@ -823,6 +823,7 @@ test("verified compact-time recovery can preserve safe AI acknowledgement withou
   durationMinutes:135,customerText:"1030",previousVerifiedSchedulingPrompt:prompt,preserveNaturalReply:true};
  for(const [language,reply] of [
   ["zh","好的，我先帮您向门店核对这个时段的空档，确认后再通知您 😊"],
+  ["zh","好的，我先帮你向门店确认空档哦"],["zh","我帮你向门店确认空档"],
   ["en","Thanks! I'll check your preferred time with the clinic and let you know once confirmed."],
   ["ms","Baik, kami akan semak masa pilihan anda dengan pihak pusat sebelum mengesahkan temu janji."],
  ]){
@@ -839,6 +840,8 @@ test("verified compact-time recovery can preserve safe AI acknowledgement withou
  }
  for(const [language,reply] of [
   ["zh","那一天大概几点方便呢？"],["zh","我帮你确认空档，RM388"],
+  ["zh","我确认预约名额"],["zh","我确认时间"],["zh","我确认空档"],
+  ["zh","好的，我可以确认预约名额"],["zh","我帮您确认预约名额"],
   ["en","10:30 is available."],["en","I'll check your time with the clinic. 11am is available."],
   ["en","I'll check availability. Your booking is confirmed."],
   ["ms","Kami akan semak kekosongan. Slot sudah disahkan."],
