@@ -1193,16 +1193,21 @@ function enforceAssessmentFirstFollowUpCopy({
     // An ambiguous or rejected selection must not revive the old CRM topic.
     const recent=[...(candidate.recent_inbound_messages||[]),...(candidate.recent_service_messages||[])];
     const named=recent.find(text=>configuredServicesMentionedInText(text).length>0);
-    const current= named===undefined ? followUpServiceContext(candidate) :
-      {mentioned:true,serviceName:safeServiceFromCustomer(named,clinicConfig.services,clinicConfig.serviceAliases)?.name||null};
     if(staffDiscussedTreatment){
       treatment=staffDiscussedTreatment;
-    }else if(current.mentioned){
-      treatment=current.serviceName;
+    }else if(named!==undefined){
+      treatment=safeServiceFromCustomer(named,clinicConfig.services,clinicConfig.serviceAliases)?.name||null;
       customerText="";
     }else if(candidate.adFollowUpPolicy){
+      // An ambiguous ad cannot be resolved by an older assistant anchor.
       treatment=candidate.adFollowUpPolicy.ambiguous?null:candidate.adFollowUpPolicy.treatment||null;
       customerText="";
+    }else{
+      const current=followUpServiceContext(candidate);
+      if(current.mentioned){
+        treatment=current.serviceName;
+        customerText="";
+      }
     }
   }
   return {
