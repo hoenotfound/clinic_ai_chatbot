@@ -166,7 +166,7 @@ test("both sender paths perform date-continuity rewrite after AI/fallback select
   const primary = fs.readFileSync(path.join(__dirname, "../src/services/followUpService.js"), "utf8");
   const secondary = fs.readFileSync(path.join(__dirname, "../src/services/whatsappSecondaryFollowUpService.js"), "utf8");
   assert.match(primary, /if \(stepIndex === 3\)[\s\S]*?adaptNeutroAppointmentInvitation\(/u);
-  assert.match(secondary, /if\(slot===20\)[\s\S]*?adaptNeutroAppointmentInvitation\(/u);
+  assert.match(secondary, /if\(slot===20&&!campaignReminder\)[\s\S]*?adaptNeutroAppointmentInvitation\(/u);
   assert.match(primary, /enforceAssessmentFirstFollowUpCopy/u);
   assert.match(secondary, /if\(!await preSendCheck\(\)\)/u);
   assert.match(primary, /recent_inbound_messages \|\| \[\]\)\]\.reverse\(\)/u);
@@ -180,4 +180,72 @@ test("single-line natural explanation survives a separate booking question", () 
   assert.match(revised,/What time on the day you mentioned/u);
   const inseparable = "We can arrange an assessment, which day suits you?";
   assert.equal(adaptNeutroAppointmentInvitation({message:inseparable,customerTexts:["Next Wednesday"],language:"en",businessConfig:neutro}),inseparable);
+});
+
+
+test("withdrawals stop older appointment continuity in all customer languages",()=>{
+ for(const [message,language,customerTexts] of [
+  [replyZh,"zh",["星期三","星期三不方便"]],
+  [replyZh,"zh",["星期三","没空"]],
+  [replyEn,"en",["Next Wednesday","Next Wednesday doesn't work"]],
+  [replyMs,"ms",["Rabu","Rabu tak boleh"]],
+ ]){
+  assert.equal(customerTiming(customerTexts),null);
+  assert.equal(adaptNeutroAppointmentInvitation({message,language,customerTexts,businessConfig:neutro}),message);
+ }
+ assert.deepEqual(customerTiming(["星期三不方便","星期六"]),{day:true,week:false,generalDay:false,time:false});
+});
+
+test("separate explicit clocks join the current date, not an earlier withdrawn date",()=>{
+ for(const [message,language,customerTexts,expected] of [
+  [replyZh,"zh",["星期六","下午3点"],/确认是否有预约名额/u],
+  [replyEn,"en",["Saturday","10:30"],/check the day and time/iu],
+  [replyMs,"ms",["Sabtu","pukul 3pm"],/semak hari dan masa/iu],
+ ]){
+  assert.deepEqual(customerTiming(customerTexts),{day:true,week:false,generalDay:false,time:true});
+  assert.match(adaptNeutroAppointmentInvitation({message,language,customerTexts,businessConfig:neutro}),expected);
+ }
+ assert.equal(customerTiming(["星期六","星期六不方便","下午3点"]),null);
+ assert.equal(customerTiming(["星期六","1030"]),null);
+ assert.equal(customerTiming(["星期六","1260"]),null);
+});
+
+test("compact clock uses only an independently delivered scheduling question in existing history",()=>{
+ const history=[
+  {role:"user",content:"星期六",created_at:"2026-12-03T01:00:00Z"},
+  {role:"assistant",content:"请问当天几点方便预约呢？",created_at:"2026-12-03T01:01:00Z",delivery_status:"sent"},
+  {role:"user",content:"1030",created_at:"2026-12-03T01:02:00Z"},
+ ];
+ const args={message:replyZh,language:"zh",customerTexts:["1030"],businessConfig:neutro};
+ assert.match(adaptNeutroAppointmentInvitation({...args,conversation:history}),/确认是否有预约名额/u);
+ for(const changed of [
+  {...history[1],delivery_status:"failed"},
+  {...history[1],delivery_status:"unknown"},
+  {...history[1],content:"你的预算价格是多少？"},
+  {...history[1],is_automated_follow_up:true},
+ ]){
+  assert.equal(adaptNeutroAppointmentInvitation({...args,conversation:[history[0],changed,history[2]]}),replyZh);
+ }
+ const priorDay={...history[0],created_at:"2026-12-01T01:00:00Z"};
+ assert.equal(adaptNeutroAppointmentInvitation({...args,conversation:[priorDay,history[1],history[2]]}),replyZh);
+ const natural="我们可以安排1对1评估。\n请问几点比较方便？";
+ assert.match(adaptNeutroAppointmentInvitation({...args,message:natural,preserveNaturalReply:true,conversation:history}),/确认是否有预约名额/u);
+ const already="我们可以安排1对1评估。\n我先向门店核对您选的时间。";
+ assert.equal(adaptNeutroAppointmentInvitation({...args,message:already,preserveNaturalReply:true,conversation:history}),already);
+});
+
+test("secondary sender applies shared timing only to non-campaign copy before final sender check",()=>{
+ const vm=require("node:vm");
+ const source=fs.readFileSync(path.join(__dirname,"../src/services/whatsappSecondaryFollowUpService.js"),"utf8");
+ const start=source.indexOf("      if(slot===20&&!campaignReminder){");
+ const end=source.indexOf("      // Keep service-window reminders",start);
+ assert.ok(start>=0&&end>start);
+ const run=(customer_texts,campaignReminder=null,appointmentConversation=[])=>vm.runInNewContext(
+  "(function(){let outboundText=message;"+source.slice(start,end)+";return outboundText;})()",
+  {message:replyZh,slot:20,campaignReminder,candidate:{customer_texts},replyLanguage:"zh",clinicConfig:neutro,
+   aiMode:"ai_personalized",appointmentConversation,adaptNeutroAppointmentInvitation,resolveAiReplyAuthorityMode:()=>"enabled"});
+ assert.match(run(["下午3点","星期六"]),/确认是否有预约名额/u);
+ assert.equal(run(["星期三不方便","星期三"]),replyZh);
+ assert.equal(run(["下午3点","星期六"],{message:replyZh}),replyZh);
+ assert.match(source.slice(end,end+350),/if\(!await preSendCheck\(\)\)/u);
 });
