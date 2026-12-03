@@ -265,6 +265,8 @@ test("known signed 131053 video is replaced with truthful text, not retried",asy
  const saved=f.calls.find(x=>x.save).save;
  assert.equal(saved[7],null,"never record forbidden video MIME");
  assert.equal(saved[8].mediaKey,null,"never save banned media key");
+ assert.equal(saved[8].followUpTargetingRecorded,true);
+ assert.equal(saved[8].followUpMessageMode,"fixed");
  assert.match(saved[2],/process or how to arrange an assessment/);
  assert.doesNotMatch(saved[2],/watch|video|clip/i);
  const dispatched=f.calls.find(x=>x.send).send;
