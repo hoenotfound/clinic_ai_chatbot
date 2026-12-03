@@ -278,22 +278,7 @@ function selectVerifiedRoutineReply({config,answer,draft,language}={}){
   if(answer.kind==="verified_location")return verifyLocationDraft(draft,answer,{allowNeutralCourtesy:true})==="verified_address_only"?draft:fallback;
   if(answer.kind==="verified_hours")return verifyBusinessHoursDraft(draft,answer,{allowNeutralCourtesy:true})?draft:fallback;
   if(require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language))return fallback;
-  if(require("./verifiedSpecialReply").verifiedEquivalentReply(draft,fallback,{strictCourtesy:true}))return draft;
-  // Do not approve additional unverified facts. A model can use different
-  // greeting/courtesy around the same verified factual or recovery text.
-  const norm=v=>String(v||"").normalize("NFKC").replace(/[😊☺️🙂💕]/gu,"").replace(/\s+/gu," ").trim().toLowerCase();
-  const expected=norm(fallback), value=norm(draft);
-  if(expected && value===expected)return draft;
-  const index=value.indexOf(expected);
-  if(!expected || index<0 || value.indexOf(expected,index+expected.length)>=0)return fallback;
-  const clean=v=>v.replace(/[,.!！。:：，]+/gu," ").replace(/\s+/gu," ").trim();
-  const prefix=value.slice(0,index),suffix=value.slice(index+expected.length);
-  if(/[✅✔☑👍👌]/u.test(prefix+suffix))return fallback;
-  const before=clean(prefix),after=clean(suffix);
-  const lang=String(language||"zh").slice(0,2);
-  const prefixes={zh:["","您好","你好","亲爱的"],en:["","hi","hello"],ms:["","hai","helo"]};
-  const suffixes={zh:["","哦","呀","谢谢","谢谢您"],en:["","thanks","thank you"],ms:["","terima kasih"]};
-  return (prefixes[lang]||[]).includes(before)&&(suffixes[lang]||[]).includes(after)?draft:fallback;
+  return require("./verifiedSpecialReply").verifiedRoutineEquivalent(draft,fallback,language)?draft:fallback;
 }
 // Recover only a complete, independently configured administrative answer
 // after a late language error. Never recover a rejected model draft, new
