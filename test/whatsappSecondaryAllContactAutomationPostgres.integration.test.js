@@ -304,3 +304,11 @@ test("Postgres: fresh non-ad messages qualify without replay; old ad sequences s
     await db.end();
   }
 });
+
+test("general marketing discovery and final rechecks share the clinical anchor guard",()=>{
+ const sql=require("../src/services/neutroSecondaryGeneralMarketingSql");
+ for(const key of ["CANDIDATES_SQL","RECHECK_SQL","SCOPED_RECHECK_SQL","POTENTIAL_DUE_SQL"]){
+  assert.match(sql[key],/clinical_followup_review\.inbound_message_id>=inbound\.id/,key);
+  assert.match(sql[key],/clinical_followup_review\.status='pending'/,key);
+ }
+});
