@@ -1180,7 +1180,7 @@ async function runOnce({
       // service reminder in the verified customer language. Do not bypass an
       // identity/policy failure, fabricate a treatment, or retry a sent slot.
       let outboundText=videoWasQuarantined
-        ?textWithoutVideo(replyLanguage,followupTreatment):safeText;
+        ?textWithoutVideo(replyLanguage,followupTreatment,{staffDiscussed:Boolean(staffTopic),slot}):safeText;
       let aiMode=null;
       let appointmentConversation=[];
       phase="ai_generation";
@@ -1271,6 +1271,13 @@ async function runOnce({
             discussionTreatment:staffTopic?.treatment||null,
             recoveryNoSelection:candidate.recovery_no_selection===true},
           isAutomatedFollowUp:true,mediaKey:key||null,
+          // Record the actual resolved targeting decision, not the older CRM label.
+          // Staff-question nudges, generic copy and AI fallbacks have no named target.
+          followUpTargetingRecorded:true,
+          followUpTargetService:campaignReminder || candidate.staff_reply || generalOnly ||
+            aiMode==="neutral_20h_fallback" ? null : followupTreatment,
+          followUpMessageMode:aiMode==="neutral_20h_fallback" ? "ai_fallback" :
+            aiMode!==null ? "ai_personalized" : "fixed",
           mediaFilename:key?mediaFilename:null,
           initialDeliveryStatus:"unknown",
           initialDeliveryError:"Sender-scoped follow-up attempted; provider delivery not confirmed.",
