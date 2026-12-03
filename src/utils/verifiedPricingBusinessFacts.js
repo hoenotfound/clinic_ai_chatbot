@@ -216,11 +216,56 @@ function verifyLocationDraft(reply, facts, {allowNeutralCourtesy=false} = {}) {
   return "extra_or_unverified_text";
 }
 
+// Recognize only independent operating-hours clauses, not treatment
+// durations, prices, clinical information or customer appointment proposals.
+// Unrecognized mixed sentences are not safe to delete wholesale.
+function isHoursOnlyClause(value){
+  const text=String(value||"").normalize("NFKC").trim().toLowerCase();
+  if(!text||/[?？]/u.test(text))return false;
+  const heading=/(?:^(?:(?:our|clinic|business)\s+)?(?:opening|operating|business)\s+hours\b|^(?:waktu operasi|waktu buka|masa operasi|jam buka)\b|^(?:营业时间|營業時間|开门时间|開門時間))/u;
+  const day=/(?:\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun|weekdays?|weekends?|isnin|selasa|rabu|khamis|jumaat|sabtu|ahad|hari biasa|hujung minggu)\b|(?:星期|周|週|礼拜|禮拜)[一二三四五六日天]|周末|週末|平日)/gu;
+  const clock=/(?:\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b\d{1,2}:\d{2}\b|(?:上午|下午|晚上|早上|中午)?\s*\d{1,2}(?:点|點|时|時)(?:半|\d{1,2}分?)?)/gu;
+  const state=/(?:\b(?:open|closed|opens|closes|close|buka|tutup|beroperasi|available)\b|营业|營業|开门|開門|关门|關門|休息|不营业|不營業)/u;
+  if(!heading.test(text)&&!((text.match(day)||[]).length&&(state.test(text)||(text.match(clock)||[]).length))&&!(state.test(text)&&(text.match(clock)||[]).length))return false;
+  const rest=text.replace(heading,"").replace(day,"").replace(clock,"")
+    .replace(/\b(?:we|are|our|the|clinic|centre|center|is|also|only|on|from|to|until|and|at|every|open|closed|opens|closes|close|hours|operating|business|opening|kami|pusat|klinik|pada|dari|hingga|sampai|dan|setiap|buka|tutup|beroperasi|juga|sahaja|pukul|jam|hari|ya)\b/gu,"")
+    .replace(/(?:我们|我們|本店|门店|門店|诊所|診所|中心|营业|營業|开门|開門|关门|關門|休息|不营业|不營業|每天|每逢|也|至|到|从|從|和|哦|呀|呢)/gu,"")
+    .replace(/[\s\p{P}\p{S}\uFE0F\u200D]+/gu,"");
+  return !rest;
+}
+function reconcileRequestedSchedule(source,schedule,{general="",closed=""}={}){
+  const paragraphs=String(source).split(/\r?\n[ \t]*\r?\n/u);
+  const legacyText=[general,closed].filter(Boolean).join("；");
+  const label=schedule.reply.split("\n")[0];
+  const complete=p=>verifyBusinessHoursDraft(p,schedule,{allowNeutralCourtesy:true})||
+    Boolean(legacyText&&closed&&[legacyText,label+" "+legacyText].includes(p.trim()));
+  // Preserve exactly one verified schedule if no other recognizable hours
+  // claims contradict or duplicate it elsewhere.
+  const good=paragraphs.map(complete);
+  const fragments=line=>line.split(/(?<=[。！？!?])\s*|(?<=\.)\s+|(?<=[;；])\s*/u);
+  const hasHours=p=>p.split(/\r?\n/u).some(line=>fragments(line).some(isHoursOnlyClause));
+  if(good.filter(Boolean).length===1&&paragraphs.every((p,i)=>good[i]||!hasHours(p)))return source;
+  // Remove recognizable hours-only clauses, including an incorrect or
+  // incomplete schedule. Never discard a mixed price/service paragraph.
+  const kept=paragraphs.flatMap((p,i)=>{
+    if(good[i])return [];
+    const lines=p.split(/\r?\n/u).map(line=>{
+      if(isHoursOnlyClause(line))return "";
+      const parts=fragments(line);
+      if(!parts.some(isHoursOnlyClause))return line;
+      return parts.filter(part=>!isHoursOnlyClause(part)).join(" ").trim();
+    });
+    const cleaned=lines.join("\n").trim();
+    return cleaned?[cleaned]:[];
+  });
+  return [...kept,schedule.reply].join("\n\n");
+}
+
 function appendRequestedBusinessFacts({
   customerText = "", reply = "", branches = [], hours = null, language = "zh", preserveVerifiedSchedule=false,
 } = {}) {
   const current = String(customerText || "");
-  const source = String(reply || "");
+  let source = String(reply || "");
   if (!current.trim() || !source.trim()) return source;
 
   const wantsLocation = isBusinessLocationQuestion(current);
@@ -271,15 +316,13 @@ function appendRequestedBusinessFacts({
     const general = typeof hours.general === "string" ? hours.general.trim() : "";
     const closed = typeof hours.closed === "string" ? hours.closed.trim() : "";
     const confirmed = [general, closed].filter(Boolean).join("；");
-    // The model is instructed to separate its price and administrative
-    // answers. Reuse the exact same independently verified weekly schedule
-    // contract used for standalone enquiries; different clock typography
-    // alone does not require another schedule. Do not treat a partial or
-    // inaccurate block as complete. Legacy callers retain their behavior.
+    // Use the same complete weekly facts as a standalone hours answer.
+    // Replace recognizable contradictory schedule copy, rather than append
+    // a second schedule. Preserve the existing legacy formatter otherwise.
     const schedule=preserveVerifiedSchedule?confirmedBusinessHoursAnswer({customerText:"Opening hours?",hours,language}):null;
-    const alreadyVerified=Boolean(schedule&&source.split(/\r?\n[\t ]*\r?\n/u)
-      .some(paragraph=>verifyBusinessHoursDraft(paragraph,schedule,{allowNeutralCourtesy:true})));
-    if (!alreadyVerified && confirmed && (!general || !source.includes(general))) {
+    if(schedule){
+      source=reconcileRequestedSchedule(source,schedule,{general,closed});
+    }else if (confirmed && (!general || !source.includes(general))) {
       additional.push(ms ? "Waktu operasi: " + confirmed :
         en ? "Opening hours: " + confirmed : "营业时间：" + confirmed);
     }
