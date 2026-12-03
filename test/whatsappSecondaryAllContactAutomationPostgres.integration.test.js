@@ -186,6 +186,9 @@ test("Postgres: fresh non-ad messages qualify without replay; old ad sequences s
       [unavailable.id,placeholder]);
     assert.equal(await followUpAllowed(placeholder),false,"resolution does not restart sales on the reviewed inbound");
     assert.equal(await followUpAllowed(firstAd),true,"new inbound may establish a new follow-up anchor");
+    await db.query("UPDATE ai_review_items SET inbound_message_id=$2 WHERE contact_id=$1 AND inbound_message_id=$3",[unavailable.id,firstAd,placeholder]);
+    assert.equal(await followUpAllowed(placeholder),false,"resolved later clinical review prevents restarting an older sales anchor");
+    await db.query("UPDATE ai_review_items SET inbound_message_id=$2 WHERE contact_id=$1 AND inbound_message_id=$3",[unavailable.id,placeholder,firstAd]);
     await db.query("UPDATE ai_review_items SET status='pending',category='information' WHERE contact_id=$1 AND inbound_message_id=$2",
       [unavailable.id,placeholder]);
 
