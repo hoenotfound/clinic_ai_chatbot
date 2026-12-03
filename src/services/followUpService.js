@@ -1,6 +1,6 @@
 const clinicConfig = require("../config/clinicConfig");
-const { hasTreatmentPriceContent, assessmentFirstInvitation } = require("../utils/initialOfferReplyGuard");
-const { adaptNeutroAppointmentInvitation } = require("../utils/appointmentInviteContinuity");
+const { hasTreatmentPriceContent, assessmentFirstInvitation, safeServiceFromCustomer } = require("../utils/initialOfferReplyGuard");
+const { adaptNeutroAppointmentInvitation, isNeutroBusiness } = require("../utils/appointmentInviteContinuity");
 const {resolveAiReplyAuthorityMode}=require("../utils/neutroAiReplyAuthority");
 const { guardAppointmentReply } = require("../utils/appointmentHoursGuard");
 const messagesRepo = require("../db/messagesRepo");
@@ -1179,18 +1179,41 @@ function isConfiguredPromotionPriceGraphic(url, promotions = clinicConfig.promot
 }
 
 function enforceAssessmentFirstFollowUpCopy({
-  message, candidate = {}, targetedService = null, language = "en",
+  message, candidate = {}, targetedService = null, language = "en", staffDiscussedTreatment = null,
 } = {}) {
   const original = String(message || "");
   if (clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled !== true ||
       !hasTreatmentPriceContent(original)) {
     return { message: original, suppressMedia: false };
   }
+  let treatment=targetedService || candidate.treatment_interest;
+  let customerText=(candidate.recent_inbound_messages || [])[0] || candidate.trigger_message_content || "";
+  if(isNeutroBusiness(clinicConfig)){
+    // Use the newest customer-named service even if no override is configured.
+    // An ambiguous or rejected selection must not revive the old CRM topic.
+    const recent=[...(candidate.recent_inbound_messages||[]),...(candidate.recent_service_messages||[])];
+    const named=recent.find(text=>configuredServicesMentionedInText(text).length>0);
+    if(staffDiscussedTreatment){
+      treatment=staffDiscussedTreatment;
+    }else if(named!==undefined){
+      treatment=safeServiceFromCustomer(named,clinicConfig.services,clinicConfig.serviceAliases)?.name||null;
+      customerText="";
+    }else if(candidate.adFollowUpPolicy){
+      // An ambiguous ad cannot be resolved by an older assistant anchor.
+      treatment=candidate.adFollowUpPolicy.ambiguous?null:candidate.adFollowUpPolicy.treatment||null;
+      customerText="";
+    }else{
+      const current=followUpServiceContext(candidate);
+      if(current.mentioned){
+        treatment=current.serviceName;
+        customerText="";
+      }
+    }
+  }
   return {
     message: assessmentFirstInvitation({
-      treatment: targetedService || candidate.treatment_interest,
-      customerText: (candidate.recent_inbound_messages || []).at(-1) ||
-        candidate.trigger_message_content || "",
+      treatment,
+      customerText,
       language,
       services: clinicConfig.services,
       serviceAliases: clinicConfig.serviceAliases,
@@ -1427,6 +1450,7 @@ async function sendCandidate(candidate) {
 
   let followUpMessageMode = "fixed";
   let aiLeaseToken = null;
+  let appointmentConversation = [];
   const needsAiWork =
     !rm68FollowUp &&
     !fallbackSelection.unsafeFollowUpTopic &&
@@ -1457,6 +1481,7 @@ async function sendCandidate(candidate) {
       aiContext = await followUpRepo.getAiFollowUpContext({
         contactId: candidate.contact_id,
       });
+      appointmentConversation=aiContext?.messages||[];
     } catch (err) {
       console.error(
         `AI follow-up context load failed for contact ${candidate.contact_id}; using reviewed fallback:`,
@@ -1665,24 +1690,32 @@ async function sendCandidate(candidate) {
   // Keep fixed/AI booking invitations aligned with the latest customer-provided
   // visit day. Never ask them to choose a different week when they already
   // proposed one; this does not confirm a slot or change promotion media.
-  if (stepIndex === 3) {
-    followUpMessage = adaptNeutroAppointmentInvitation({
-      message: followUpMessage,
-      customerTexts: [...(candidate.recent_inbound_messages || [])].reverse(),
-      language, businessConfig: clinicConfig,
-      preserveNaturalReply:followUpMessageMode==="ai_personalized"&&resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
-    });
-  }
   const safeFollowUp = rm68FollowUp
     ? { message: rm68FollowUp.message, suppressMedia: false }
     : enforceAssessmentFirstFollowUpCopy({
         message: followUpMessage, candidate, targetedService, language,
+        staffDiscussedTreatment: fallbackSelection.staffDiscussedFollowupTopic,
       });
   if (safeFollowUp.suppressMedia) {
     console.info(`[Assessment-first] Suppressed unsolicited price in follow-up step ${stepIndex} contact ${candidate.contact_id}`);
   }
   followUpMessage = safeFollowUp.message;
   const originalHasPrice = safeFollowUp.suppressMedia;
+  const beforeAppointmentContinuity=followUpMessage;
+  if (stepIndex === 3) {
+    // The assessment-first price correction can replace the entire message.
+    // Apply continuity to the final text, without modifying RM68 campaign copy.
+    if (!rm68FollowUp) followUpMessage = adaptNeutroAppointmentInvitation({
+      message: followUpMessage,
+      customerTexts: [...(candidate.recent_inbound_messages || [])].reverse(),
+      customerTimes:[...(candidate.recent_inbound_times||[])].reverse(),
+      receivedAt:candidate.latest_inbound_created_at,
+      conversation:appointmentConversation,
+      language, businessConfig: clinicConfig,
+      preserveNaturalReply:!safeFollowUp.suppressMedia&&followUpMessageMode==="ai_personalized"&&resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
+    });
+  }
+  const appointmentRewritten=followUpMessage!==beforeAppointmentContinuity;
   const contact = contactForCandidate(candidate);
   const channel = contact.channel || "whatsapp";
   const isSocial = channel === "facebook" || channel === "instagram";
@@ -1840,12 +1873,17 @@ async function sendCandidate(candidate) {
     reviewClinicalCopy(copy) &&
     followUpAiService.hasUnsafeClinicalFollowUpClaim(copy))
     ? "unsafe_clinical_promise" : null;
-  if (!copyViolation && outboundVariants.some(copy =>
-      followUpAiService.isSchedulingNudge(copy))) {
+  if (!copyViolation && (appointmentRewritten || outboundVariants.some(copy =>
+      followUpAiService.isSchedulingNudge(copy)))) {
     try {
-      const safetyContext = await followUpRepo.getAiFollowUpContext({
-        contactId: candidate.contact_id,
-      });
+      // A rewritten slot-check is still a reminder even without a question.
+      // Reuse the loaded history; retain the existing bounded safety read
+      // only for fixed-copy paths that already needed scheduling validation.
+      const safetyContext = appointmentConversation.length
+        ? {messages:appointmentConversation}
+        : await followUpRepo.getAiFollowUpContext({
+            contactId: candidate.contact_id,
+          });
       for (const copy of outboundVariants) {
         copyViolation = followUpAiService.followUpCopyViolation(
           copy, safetyContext?.messages || [],

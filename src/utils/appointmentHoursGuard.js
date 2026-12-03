@@ -856,4 +856,6 @@ function currentClinicDate(value=new Date()){
 }
 module.exports={isVerifiedSchedulingPrompt,ZONE,localParts,detectDate,intervals,timesInText,
   durationMinutesForPackage,evaluateAppointmentHours,issueReply,
-  guardAppointmentReply,guardAiAppointmentReply,currentClinicDate,describeWeeklyHours,durationFromText,verifiedAppointmentPreference,canRecoverBookingReady,parseClockPreference,claimsConfirmedAppointment,appointmentCustomerContext};
+  guardAppointmentReply,guardAiAppointmentReply,currentClinicDate,describeWeeklyHours,durationFromText,verifiedAppointmentPreference,canRecoverBookingReady,parseClockPreference,claimsConfirmedAppointment,appointmentCustomerContext,
+  rejectsPreference,isBareTimePreference,compactAppointmentClock,daypartInText,
+  parseCalendar,isBareCalendarPreference,schedulingEvidence};
