@@ -12,11 +12,11 @@ import confident from "../assets/dashy/confident.webp?no-inline";
 import fallback from "../assets/da-mascot-inbox.webp";
 import { useMascotMode } from "../hooks/useMascotMode";
 import { useDashyPlacement } from "../hooks/useDashyPlacement";
-import { DEFAULT_DASHY_POSITION, dashySize, dashyVisibleArea, offsetDashyBounds, dashyPoint, dashyFraction, clampDashyPoint, safeDashyPoint, dashyMenuPosition, dashyFlight } from "../utils/dashyPosition";
+import { DEFAULT_DASHY_POSITION, dashySize, dashyVisibleArea, offsetDashyBounds, dashyPoint, dashyFraction, clampDashyPoint, safeDashyPoint, dashyMenuPosition, dashyFlight, dashyHoverOffset } from "../utils/dashyPosition";
 import "./InboxMascot.css";
 
 const ART = { idle, greeting, roaming, searching, thinking, success, alert, welcome, blocked, confident };
-const ACTIVE_POSES = ["idle", "greeting", "roaming", "searching", "success", "alert"];
+const ACTIVE_POSES = ["idle", "greeting", "roaming", "searching", "success", "alert", "welcome"];
 export const DASHY_POSES = [
   ["idle", "Idle"], ["greeting", "Greeting"], ["roaming", "Roaming"],
   ["searching", "Searching / Finding"], ["thinking", "Thinking"],
@@ -176,14 +176,14 @@ function DashyIcon({ name }) {
   return <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
 
-export default function InboxMascot({ hostRef, activity, selectedId, searching: searchLoading = false, busy = false,
+export default function InboxMascot({ hostRef, activity, selectedId, searching: searchLoading = false, loading = false, busy = false,
   suspended = false, layoutKey, mobileThreadOpen = false }) {
   const [mode, setMode] = useMascotMode();
   const [placement, updatePlacement] = useDashyPlacement();
   const reduced = useMedia("(prefers-reduced-motion: reduce)");
   const desktop = useMedia("(min-width: 1024px)");
   const compact = useMedia("(max-width: 1023px), (pointer: coarse)");
-  const flightDuration = compact ? 2000 : 2200;
+  const flightDuration = compact ? 2600 : 3000;
   const searching = searchLoading && (desktop || !mobileThreadOpen);
   const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
   const [ambient, setAmbient] = useState("idle");
@@ -217,12 +217,14 @@ export default function InboxMascot({ hostRef, activity, selectedId, searching: 
   const renderable = mode !== "hidden" && !suspended && size >= 44 && !!point;
   const canAnimate = renderable && !minimized && mode === "animated" && visible && !reduced;
   const current = reaction && Number(reaction.contactId) === Number(selectedId) ? reaction : null;
-  const motionBlocked = busy || typing || composing || reading || dragging || menuOpen;
-  const quiet = motionBlocked || editing || focused || hovered;
+  // Reading and loading keep a calm idle loop; active input and staff actions still pause it.
+  const motionBlocked = busy || typing || composing || dragging || menuOpen;
+  const quiet = motionBlocked || reading || loading || editing || focused || hovered;
   const menuPosition = point && !minimized && (dashyMenuPosition(point, size, space, space.obstacles, 248, 326) ||
     dashyMenuPosition(point, size, space, space.obstacles, 176, 220, 64));
   const hintPosition = point && dashyMenuPosition(point, size, space, space.obstacles, 156, 38, 38);
   const flight = dashyFlight(point, bounds, size, space.obstacles, compact);
+  const hoverOffset = dashyHoverOffset(point, bounds, size, space.obstacles, compact);
   const canRoam = !space.keyboardReduced && (flight.x !== 0 || flight.y !== 0);
   const roamingNow = canAnimate && !quiet && !searching && !current && canRoam && ambient === "roaming";
 
@@ -402,21 +404,30 @@ export default function InboxMascot({ hostRef, activity, selectedId, searching: 
 
   useEffect(() => {
     if (!canAnimate || quiet || searching || current) { setAmbient("idle"); return; }
-    let timer, roamingNow = false, lastActivity = Date.now();
-    const idleMs = 60000;
+    let timer, playing = false, lastActivity = Date.now();
+    // First activity is predictable; subsequent visits have a little variation.
+    let idleMs = 20000;
+    let nextIsWelcome = false;
     function schedule() {
       clearTimeout(timer);
-      if (canRoam) timer = setTimeout(check, Math.max(0, idleMs - (Date.now() - lastActivity)));
+      timer = setTimeout(check, Math.max(0, idleMs - (Date.now() - lastActivity)));
     }
     function check() {
       if (Date.now() - lastActivity < idleMs) { schedule(); return; }
-      roamingNow = true;
-      setAmbient("roaming");
-      timer = setTimeout(() => { roamingNow = false; setAmbient("idle"); lastActivity = Date.now(); schedule(); }, flightDuration);
+      // A crowded Inbox still gets a friendly expression without unsafe flight.
+      const flight = canRoam && !nextIsWelcome;
+      playing = true;
+      setAmbient(flight ? "roaming" : "welcome");
+      timer = setTimeout(() => {
+        playing = false; setAmbient("idle"); lastActivity = Date.now();
+        nextIsWelcome = flight;
+        idleMs = 15000 + Math.floor(Math.random() * 15001);
+        schedule();
+      }, flight ? flightDuration : 1700);
     }
     function onActivity() {
       lastActivity = Date.now();
-      if (roamingNow) { roamingNow = false; setAmbient("idle"); schedule(); }
+      if (playing) { playing = false; setAmbient("idle"); schedule(); }
     }
     for (const name of ACTIVITY_EVENTS) document.addEventListener(name, onActivity, { capture: true, passive: true });
     if (!greeted.current) {
@@ -524,14 +535,15 @@ export default function InboxMascot({ hostRef, activity, selectedId, searching: 
   // The gentle artwork loop is independent of the larger flight timer.
   // Focus and hover alone restrict roaming, not ordinary hovering.
   const animate = canAnimate && !motionBlocked && (pose === "idle" || !quiet || (hoverGreeting && pose === "greeting" && !editing));
-  const dimmed = !dragging && !hovered && !focused && !menuOpen && (reading || editing || busy) && !current && !searching;
+  const dimmed = !dragging && !hovered && !focused && !menuOpen && (reading || loading || editing || busy) && !current && !searching;
   return (
     <div className="da-mascot-layer" aria-label="Dashy floating companion">
       <button type="button" ref={controlRef} className="da-mascot-control" data-testid="inbox-mascot"
         data-dragging={dragging} data-roaming={roamingNow} data-dimmed={dimmed} data-minimized={minimized}
+        data-calm={reading || loading || editing}
         aria-label={minimized ? "Restore Dashy" : "Dashy companion. Drag to move, use arrow keys, or open controls"}
         aria-expanded={minimized ? undefined : menuOpen} title={minimized ? "Restore Dashy" : "Drag Dashy or click for controls"}
-        style={{ left: point.x, top: point.y, width: size, height: size, "--dashy-flight-x": flight.x + "px", "--dashy-flight-y": flight.y + "px" }}
+        style={{ left: point.x, top: point.y, width: size, height: size, "--dashy-flight-x": flight.x + "px", "--dashy-flight-y": flight.y + "px", "--dashy-safe-hover": hoverOffset + "px" }}
         onPointerDown={start} onPointerMove={move} onPointerUp={event => end(event)}
         onPointerCancel={event => end(event, true)} onLostPointerCapture={event => end(event, true)}
         onKeyDown={key} onClick={() => { if (ignoreClick.current) { ignoreClick.current = false; return; } openControls(); }}
