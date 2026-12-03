@@ -1,5 +1,5 @@
 "use strict";
-const {isGenericChineseFeeQuestion}=require("./customerEnquiryEvidence");
+const {isGenericChineseFeeQuestion,isGenericEnglishAmountQuestion}=require("./customerEnquiryEvidence");
 
 // This is an explicit per-clinic business fact, NOT an inference from the
 // words "assessment" or "trial". A separate full treatment / First Trial
@@ -90,7 +90,7 @@ function complimentaryAssessmentFeeReply(language = "zh") {
 const BARE_ASSESSMENT_PRICE = /^(?:(?:请问|請問|nak\s+tahu)\s*)?(?:how\s+much|price|cost|harga|berapa|brapa|brp|berapa\s+ya|多少钱|多少錢|几多钱|幾多錢|几钱|幾錢|价钱|價錢|价格|價格|价位|價位)[\s?？。.!！]*$/iu;
 const EXTENDED_ASSESSMENT_PRICE = /^(?:(?:那样|那樣|那么|那麼|那|所以|请问|請問|想问|想問)\s*){0,3}(?:价钱|價錢|价格|價格|价位|價位|收费|收費|费用|費用)(?:\s*(?:方面|是|要|大概|多少|几多|幾多|如何|怎么|怎麼|算|呢|吗|嗎|呀|啊)){0,6}[\s?？。.!！]*$|^(?:(?:and|so|may i ask|please)\s+)?(?:what(?:'s| is)\s+(?:the\s+)?(?:price|cost|fee)|how much (?:is it|does it cost)|(?:price|cost|fee)\s+(?:please|then)|berapa\s+(?:harga|kos|bayaran)(?:nya)?|harga(?:nya)?\s+berapa)[\s?？。.!！]*$/iu;
 const DISTINCT_INTRO_OFFER = /(?:免费|免費|complimentary|\bfree\b|percuma|(?:评估|評估|assessment|penilaian)\s*(?:\+|＋|加|和|与|與|及|and|bersama)\s*(?:体验|體驗|(?:introductory\s+)?experience|sesi\s+(?:pengalaman|pengenalan))|正式(?:疗程|療程|护理|護理|调理|調理)|full\s+treatment|rawatan\s+penuh|另(?:外)?收[费費]|priced separately|harga berasingan)/iu;
-function extendedFeeQuestion(current){return EXTENDED_ASSESSMENT_PRICE.test(current)||isGenericChineseFeeQuestion(current);}
+function extendedFeeQuestion(current){return EXTENDED_ASSESSMENT_PRICE.test(current)||isGenericChineseFeeQuestion(current)||isGenericEnglishAmountQuestion(current);}
 function genericIntroPriceReference(current,answer){
   return BARE_ASSESSMENT_PRICE.test(current) ||
     (extendedFeeQuestion(current) && DISTINCT_INTRO_OFFER.test(answer));
@@ -114,6 +114,30 @@ function unresolvedIntroAssessmentPriceReference({customerText,conversationHisto
   if(!ASSESSMENT.test(answer)||!INTRO_EXPERIENCE.test(answer)||!genericIntroPriceReference(current,answer))return false;
   const {isRecentPricingThread}=require("./priceFollowUpContext");
   if(!isRecentPricingThread(turns,turns.length-2,now))return false;
+  // A practitioner explaining the first assessment step during an already
+  // established paid-treatment conversation has not offered a different paid
+  // service. Keep true standalone introductory offers ambiguous. Require
+  // current customer selection and a delivered matching explanation, not a
+  // CRM label, ad, image alone or a model-inferred treatment.
+  if(isGenericEnglishAmountQuestion(current)){
+    const {isVerifiedRoutineAssessmentStep,isVerifiedStaffTurn,pricingMessageText,assistantIntroducesCompetingPaidService}=require("./priceFollowUpContext");
+    const {serviceCandidates,findServicesInText}=require("./conversationPromptContext");
+    const candidates=serviceCandidates(services,serviceAliases);
+    if(isVerifiedRoutineAssessmentStep(preceding,candidates)){
+      const {resolveEstablishedTreatmentPrice}=require("./priceConversationRecovery");
+      const selected=resolveEstablishedTreatmentPrice({customerText:current,session:turns,services,serviceAliases,now});
+      if(selected&&selected.name!=="1对1体态评估"){
+        const prior=turns.slice(0,-2);
+        const anchor=prior.findLastIndex(t=>t.role==="user"&&
+          require("./initialOfferReplyGuard").safeServiceFromCustomer(pricingMessageText(t),services,serviceAliases)?.name===selected.name);
+        if(anchor>=0&&isRecentPricingThread(turns,anchor,now)&&
+           prior.slice(anchor+1).some(t=>t.role==="assistant"&&t.pricingDeliveredBotMessage===true&&
+             !t.verifiedOutboundImageUrl&&!isVerifiedStaffTurn(t)&&
+             findServicesInText(pricingMessageText(t),candidates).includes(selected.name)&&
+             !assistantIntroducesCompetingPaidService(t,selected.name,candidates)))return false;
+      }
+    }
+  }
   // A conditional reminder after the customer postponed a visit is not a
   // new assessment enquiry. Require a recent explicit paid treatment choice,
   // a delivered matching explanation and an immediately preceding deferral.
