@@ -1189,7 +1189,7 @@ function enforceAssessmentFirstFollowUpCopy({
   return {
     message: assessmentFirstInvitation({
       treatment: targetedService || candidate.treatment_interest,
-      customerText: (candidate.recent_inbound_messages || []).at(-1) ||
+      customerText: (candidate.recent_inbound_messages || [])[0] ||
         candidate.trigger_message_content || "",
       language,
       services: clinicConfig.services,
@@ -1665,14 +1665,6 @@ async function sendCandidate(candidate) {
   // Keep fixed/AI booking invitations aligned with the latest customer-provided
   // visit day. Never ask them to choose a different week when they already
   // proposed one; this does not confirm a slot or change promotion media.
-  if (stepIndex === 3) {
-    followUpMessage = adaptNeutroAppointmentInvitation({
-      message: followUpMessage,
-      customerTexts: [...(candidate.recent_inbound_messages || [])].reverse(),
-      language, businessConfig: clinicConfig,
-      preserveNaturalReply:followUpMessageMode==="ai_personalized"&&resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
-    });
-  }
   const safeFollowUp = rm68FollowUp
     ? { message: rm68FollowUp.message, suppressMedia: false }
     : enforceAssessmentFirstFollowUpCopy({
@@ -1683,6 +1675,16 @@ async function sendCandidate(candidate) {
   }
   followUpMessage = safeFollowUp.message;
   const originalHasPrice = safeFollowUp.suppressMedia;
+  if (stepIndex === 3) {
+    // The assessment-first price correction can replace the entire message.
+    // Apply continuity to the final text, without modifying RM68 campaign copy.
+    if (!rm68FollowUp) followUpMessage = adaptNeutroAppointmentInvitation({
+      message: followUpMessage,
+      customerTexts: [...(candidate.recent_inbound_messages || [])].reverse(),
+      language, businessConfig: clinicConfig,
+      preserveNaturalReply:!safeFollowUp.suppressMedia&&followUpMessageMode==="ai_personalized"&&resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
+    });
+  }
   const contact = contactForCandidate(candidate);
   const channel = contact.channel || "whatsapp";
   const isSocial = channel === "facebook" || channel === "instagram";
