@@ -233,16 +233,24 @@ test("Dashy controls use the local theme palette", async ({ page }) => {
     await setPalette("dark");
     await expect(controls).toHaveCSS("background-color", "rgb(24, 37, 33)");
     await expect(controls).toHaveCSS("color", "rgb(241, 245, 243)");
+    // Close via the real keyboard handler before restoring the synthetic
+    // palette. The portal does not expose a live dark-mode switch; WebKit can
+    // retain cached inherited styles on the already-open overlay when the
+    // test-only ancestor selector stops matching. Verify the next actual
+    // menu instance instead of expecting that artificial transition to repaint.
+    await page.keyboard.press("Escape");
+    await expect(controls).toHaveCount(0);
+    await expect(mascot).toBeFocused();
   } finally {
     await setPalette("default");
   }
-  // Verify the real inherited variable and computed menu colors on restoration,
-  // not a replacement stylesheet that hard-codes the expected light colors.
+  // Check the original shell token and the real menu on reopening. No
+  // hard-coded replacement styles or browser-specific assertion skips.
   await expect.poll(() => shell.evaluate(el => getComputedStyle(el).getPropertyValue("--color-surface").trim())).toBe(originalSurface);
+  await mascot.press("Enter");
+  await expect(controls).toBeVisible();
   await expect(controls).toHaveCSS("background-color", "rgb(255, 255, 255)");
   await expect(controls).toHaveCSS("color", originalTextColor);
-  // Menu dismissal and focus restoration are covered by the interaction test.
-  // Avoid an unrelated pointer action immediately after a theme mutation.
 });
 
 test("Dashy touch dragging and viewport changes keep controls reachable", async ({ page, browserName }) => {
