@@ -109,3 +109,43 @@ test("reviewed November 26 variant preserves changed clinic facts and rejects un
   assert.equal(resolveProductionCompactPolicy({...original,promptOptimization:{neutroCompactV2:true},
     sop:"edited",messagingStyle:"edited",closingPlaybook:"edited"},plan),null);
 });
+
+
+test("compact clinic scheduling rules retain factual and staff approval boundaries",()=>{
+ const scenario={surface:"conversation",channel:"whatsapp",lang:"zh",history:[{role:"user",content:"星期六下午3点"}]};
+ for(const channel of ["whatsapp","facebook","instagram"]){
+  const candidate=requestFor(original,{...scenario,channel},plan).config.systemInstruction;
+  const legacy=requestFor(original,{...scenario,channel}).config.systemInstruction;
+  assert.match(candidate,/APPOINTMENT AVAILABILITY POLICY: Opening hours do not establish practitioner or slot availability/);
+  assert.match(candidate,/Do NOT claim an appointment is booked before staff or system confirmation/);
+  assert.match(candidate,/Never claim unverified availability or practitioner acceptance/);
+  assert.match(candidate,/Closed day, passed time or outside operating hours/);
+  assert.match(candidate,/original customer's local date/);
+  assert.match(candidate,/Ask only for the missing date or time/);
+  assert.match(candidate,/appointmentPreference null/);
+  assert.match(candidate,/Copy the full staff message verbatim without its prefix to appointmentStaffEvidence/);
+  assert.match(candidate,/No inferred routes, roads, traffic, travel times, parking, landmarks or convenience/);
+  assert.match(candidate,/null for asking preferences/i);
+  assert.match(candidate,/duration, frequency \(每星期一次, 每周一次, once a week, seminggu sekali\)/);
+  assert.match(candidate,/"priceQuery": false/);
+  assert.match(candidate,/"appointmentScheduling": false/);
+  assert.match(legacy,/When discussing appointments, apply the CURRENT configured business hours/);
+  assert.doesNotMatch(legacy,/- Neutro only: "appointmentIntent" is accepted/);
+  assert.ok(candidate.length<legacy.length);
+ }
+});
+
+
+test("Neutro AI-led prompt does not infer individual postpartum recovery from elapsed time",()=>{
+ const scenario={surface:"conversation",channel:"whatsapp",lang:"en",history:[
+  {role:"user",content:"Postpartum weight and body contouring"},
+  {role:"assistant",content:"How long ago did you give birth?"},
+  {role:"user",content:"2 years +"}]};
+ const cfg={...original,aiPricingIntentMode:"enabled"};
+ for(const candidate of [undefined,plan]){
+  const prompt=requestFor(cfg,scenario,candidate).config.systemInstruction;
+  assert.match(prompt,/Time since delivery or surgery alone does not establish recovery or personal suitability/);
+  assert.match(prompt,/Never say the body is recovered, settled or ready based only on elapsed time/);
+  assert.match(prompt,/Use clinical review for actual recovery\/safety questions, not routine wellness enquiries/);
+ }
+});
