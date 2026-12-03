@@ -88,7 +88,7 @@ const { categorizeAiReview, hasClinicalMediaRisk, isUrinaryLeakageConcern,
   require("./utils/aiReviewPolicy");
 const { isComplimentaryAssessmentFeeQuestion, complimentaryAssessmentFeeReply, ambiguousAssessmentOrTreatmentFeeReply, unresolvedIntroAssessmentPriceReference, introAssessmentPriceClarification } = require("./utils/complimentaryAssessmentExperience");
 const { isUnanswerableCustomerReply } = require("./utils/aiSilentReviewPolicy");
-const {recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,resolveReviewAcknowledgement,canHonorNoReply,salesFollowUpIntent,persistSalesFollowUpIntent,createReplyOverrideAudit,createClinicalReviewEvidenceReader}=require("./utils/neutroAiReplyAuthority");
+const {recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,resolveReviewAcknowledgement,canHonorNoReply,salesFollowUpIntent,persistSalesFollowUpIntent,createReplyOverrideAudit,createClinicalReviewEvidenceReader}=require("./utils/neutroAiReplyAuthority");
 const { resolveNeutroFacialDeviceReview } = require("./utils/neutroFacialDeviceReview");
 const { isSimpleGreeting, safeGreetingReply } = require("./utils/simpleGreetingReviewRecovery");
 const { planNeutroReviewContinuation, nonUrgentUrinaryAcknowledgement } =
@@ -3537,9 +3537,9 @@ async function processIncomingMessage(
           history:commercialHistory,language:mediaLanguage,
           now:Date.parse(savedInbound.created_at)||Date.now()});
         const recovered=await resolveRoutineReviewReply({plan,parsed:acceptedSalesDecision,language:mediaLanguage,
-          regenerate:reviewCorrectionInput ? async(facts)=>parseAiReplyResult(await ai.getReply(
+          regenerate:reviewCorrectionInput ? async(facts,candidate)=>parseAiReplyResult(await ai.getReply(
             reviewCorrectionInput.history,{...reviewCorrectionInput.options,routineReviewCorrection:kind,
-              routineReviewFacts:facts.reply})) : null});
+              routineReviewFacts:facts.reply,...(candidate?{routineReviewCandidate:candidate}:{})})) : null});
         if(recovered){
           // Recheck ownership after generation, before creating even an
           // information review or reserving an outbound message.
@@ -3609,7 +3609,7 @@ async function processIncomingMessage(
         if (clearReplyLanguageMismatch(clinicalAcknowledgement,mediaLanguage)) {
           clinicalAcknowledgement = urgentSafety
             ? fallbackHandoffReply(text, null, {urgent:true,language:mediaLanguage})
-            : naturalReplyAuthority ? null : recordedReviewAcknowledgement(category,mediaLanguage);
+            : naturalReplyAuthority ? safeReviewFailureReply(category,mediaLanguage) : recordedReviewAcknowledgement(category,mediaLanguage);
         }
         if(!clinicalAcknowledgement){
           replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"review_required"});
