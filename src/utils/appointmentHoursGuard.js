@@ -824,7 +824,12 @@ function guardAiAppointmentReply(options={}){
       issue.status==="valid_preference"&&!proposal&&!issue.alternativePreferences?.length&&
       !/[?？]/u.test(original)){
     const plain=original.normalize("NFKC").replace(/[😊☺️🙂💚❤️]/gu,"").trim();
-    const pending=/^(?:好的|好|收到|明白了)?[，,\s]*(?:我|我们|我們)(?:会|會|先|可以|来|來|帮您|幫您|帮你|幫你)*\s*(?:向(?:门店|門店|诊所|診所|同事))?\s*(?:确认|確認|核对|核對|查询|查詢|查看)(?:一下)?\s*(?:您|你)?(?:选的|選的|选择的|選擇的|提到的)?(?:这个|這個|那个|那個|当天|當天|日期和时间|日期和時間)?\s*(?:时间|時間|时段|時段|空档|空檔|预约名额|預約名額|的空档|的空檔)+(?:的空档|的空檔)?[哦呀呢～~。\s]*(?:[，,。]\s*(?:确认|確認)后(?:再)?(?:通知|回复|回覆)(?:您|你)[哦呀呢～~。\s]*)?$/u.test(plain)||
+    // Chinese 确认 can mean either a check or an actual confirmation.
+    // Require an explicit prospective check or a check with staff, not
+    // merely "I confirm the slot/time".
+    const pendingChineseAction=/(?:核对|核對|查询|查詢|查看)/u.test(plain)||
+      /(?:先|会|會|向(?:门店|門店|诊所|診所|同事))(?:会|會|先|可以|来|來|帮您|幫您|帮你|幫你)*\s*(?:向(?:门店|門店|诊所|診所|同事))?\s*(?:确认|確認)/u.test(plain);
+    const pending=pendingChineseAction&&/^(?:好的|好|收到|明白了)?[，,\s]*(?:我|我们|我們)(?:会|會|先|可以|来|來|帮您|幫您|帮你|幫你)*\s*(?:向(?:门店|門店|诊所|診所|同事))?\s*(?:确认|確認|核对|核對|查询|查詢|查看)(?:一下)?\s*(?:您|你)?(?:选的|選的|选择的|選擇的|提到的)?(?:这个|這個|那个|那個|当天|當天|日期和时间|日期和時間)?\s*(?:时间|時間|时段|時段|空档|空檔|预约名额|預約名額|的空档|的空檔)+(?:的空档|的空檔)?[哦呀呢～~。\s]*(?:[，,。]\s*(?:确认|確認)后(?:再)?(?:通知|回复|回覆)(?:您|你)[哦呀呢～~。\s]*)?$/u.test(plain)||
       /^(?:(?:thanks|thank you|okay|got it)[,.!\s]+)?(?:i|we)(?:'ll| will| can) (?:first )?check (?:your (?:preferred )?(?:date and time|time|slot)|that (?:time|slot)|availability)(?: with (?:our |the )?(?:clinic|team))?(?: before confirming| and (?:let you know|get back to you)(?: once confirmed)?)?[.!\s]*$/iu.test(plain)||
       /^(?:baik[,.!\s]+)?(?:saya|kami) (?:akan|boleh) semak (?:masa pilihan anda|masa tersebut|tarikh dan masa pilihan anda|kekosongan)(?: dengan (?:pihak )?pusat)?(?: sebelum (?:mengesahkan temu janji|pengesahan)| dan maklumkan kepada anda)?[.!\s]*$/iu.test(plain);
     if(pending)return {reply:original,blocked:false,issue,recoveredPreference:true};
