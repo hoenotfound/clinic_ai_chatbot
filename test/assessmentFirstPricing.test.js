@@ -823,3 +823,100 @@ test("appointment replies keep known treatment, current price question and weekd
   assert.match(prompt,/never send a blanket "which treatment\?" clarification/i);
   assert.match(prompt,/Never repeatedly ask about the original concern/);
 });
+
+
+test("final primary follow-up retains latest service and day after unsolicited-price fallback",()=>{
+ const {enforceAssessmentFirstFollowUpCopy}=require("../src/services/followUpService");
+ const {adaptNeutroAppointmentInvitation}=require("../src/utils/appointmentInviteContinuity");
+ const vm=require("node:vm");
+ const old={businessName:config.businessName,clinicName:config.clinicName,businessType:config.businessType,
+   automatedFollowUp:config.automatedFollowUp,assessmentReplyTemplates:config.assessmentReplyTemplates,
+   services:config.services,serviceAliases:config.serviceAliases,hours:config.hours};
+ try{
+  Object.assign(config,{businessName:"Neutro Sense TCM",clinicName:"Neutro Sense TCM",businessType:"tcm_clinic",
+   assessmentReplyTemplates:null,hours:null,automatedFollowUp:{...config.automatedFollowUp,assessmentFirstPricingEnabled:true},
+   services:[{name:"骨盆调理"},{name:"3D 小颜术"}],serviceAliases:[]});
+  const fallback=enforceAssessmentFirstFollowUpCopy({message:"RM488",language:"zh",candidate:{
+   recent_inbound_messages:["我想了解3D 小颜术","我想了解骨盆调理"],treatment_interest:"骨盆调理"}});
+  assert.equal(fallback.suppressMedia,true);
+  assert.match(fallback.message,/脸部评估/u);
+  assert.doesNotMatch(fallback.message,/RM100|RM488/u);
+  for(const channel of ["whatsapp","facebook"]){
+   const current=enforceAssessmentFirstFollowUpCopy({message:"RM488",language:"zh",candidate:{channel,
+     recent_inbound_messages:["几点营业？"],recent_service_messages:["我想了解3D 小颜术"],treatment_interest:"骨盆调理"}});
+   assert.match(current.message,/脸部评估/u);
+   const mixedAd=enforceAssessmentFirstFollowUpCopy({message:"RM488",language:"zh",candidate:{channel,
+    recent_inbound_messages:["想了解更多"],trigger_message_content:"骨盆调理",treatment_interest:"骨盆调理",
+    adFollowUpPolicy:{ambiguous:true,treatment:null}}});
+   assert.equal(mixedAd.suppressMedia,true);
+   assert.doesNotMatch(mixedAd.message,/RM100|RM488|骨盆调理/u);
+   for(const latest of ["我想比较3D 小颜术和骨盆调理","我不要骨盆调理"]){
+    const neutral=enforceAssessmentFirstFollowUpCopy({message:"RM488",language:"zh",candidate:{channel,
+     recent_inbound_messages:[latest],treatment_interest:"骨盆调理"}});
+    assert.equal(neutral.suppressMedia,true);
+    assert.doesNotMatch(neutral.message,/RM100|RM488|脸部评估|骨盆调理/u);
+   }
+  }
+  const source=fs.readFileSync(path.join(__dirname,"../src/services/followUpService.js"),"utf8");
+  const start=source.indexOf("  const safeFollowUp = rm68FollowUp");
+  const end=source.indexOf("  const contact = contactForCandidate(candidate);",start);
+  assert.ok(start>=0&&end>start);
+  const run=(copy,rm68FollowUp=null,channel="whatsapp",texts=["星期三","我想了解3D 小颜术"],appointmentConversation=[])=>vm.runInNewContext(
+   "(function(){let followUpMessage=copy;"+source.slice(start,end)+";return {followUpMessage,originalHasPrice};})()",
+   {copy,rm68FollowUp,stepIndex:3,followUpMessageMode:"ai_personalized",language:"zh",clinicConfig:config,
+    targetedService:"3D 小颜术",candidate:{contact_id:1,channel,recent_inbound_messages:texts},
+    fallbackSelection:{},appointmentConversation,
+    enforceAssessmentFirstFollowUpCopy,adaptNeutroAppointmentInvitation,resolveAiReplyAuthorityMode:()=>"enabled",
+    console:{info:()=>{}}});
+  const corrected=run("3D RM488");
+  assert.equal(corrected.originalHasPrice,true);
+  assert.match(corrected.followUpMessage,/脸部评估/u);
+  assert.match(corrected.followUpMessage,/几点比较方便/u);
+  assert.doesNotMatch(corrected.followUpMessage,/RM488|哪一天比较方便/u);
+  const natural="我们可以安排1对1评估。\n请问几点比较方便？";
+  const kept=run(natural);
+  assert.equal(kept.originalHasPrice,false);
+  assert.equal(kept.followUpMessage,natural);
+  for(const channel of ["whatsapp","facebook"]){
+   const full=run("3D RM488",null,channel,["下午3点","星期六","我想了解3D 小颜术"]);
+   assert.match(full.followUpMessage,/确认是否有预约名额/u);
+   assert.doesNotMatch(full.followUpMessage,/几点比较方便|RM488/u);
+   const withdrawn=run("3D RM488",null,channel,["星期三不方便","星期三","我想了解3D 小颜术"]);
+   assert.doesNotMatch(withdrawn.followUpMessage,/你提到的那一天/u);
+  }
+  const campaign="RM68 活动指定文案";
+  assert.equal(run("other",{message:campaign}).followUpMessage,campaign);
+ }finally{Object.assign(config,old);}
+});
+
+
+test("primary and Messenger validate final rewritten copy including non-question reminders without an extra history load",async()=>{
+ const vm=require("node:vm");
+ const followUpAiService=require("../src/services/followUpAiService");
+ const {adaptNeutroAppointmentInvitation}=require("../src/utils/appointmentInviteContinuity");
+ const source=fs.readFileSync(path.join(__dirname,"../src/services/followUpService.js"),"utf8");
+ const start=source.indexOf("  let copyViolation = outboundVariants.some");
+ const end=source.indexOf("  if (copyViolation) {",start);
+ assert.ok(start>=0&&end>start);
+ const original="我们可以安排1对1评估。\n你哪一天比较方便呢？";
+ const final=adaptNeutroAppointmentInvitation({message:original,customerTexts:["星期六","下午3点"],businessConfig:{businessType:"tcm_clinic",businessName:"Neutro Sense"}});
+ assert.notEqual(final,original);
+ assert.equal(followUpAiService.isSchedulingNudge(final),false);
+ const recent=[{role:"user",content:"下午3点"},{role:"assistant",content:final,delivery_status:"sent"}];
+ assert.equal(followUpAiService.followUpCopyViolation(original,recent),null);
+ for(const channel of ["whatsapp","facebook"]){
+  const check=async(appointmentConversation,appointmentRewritten=true,copy=final)=>{
+   let reads=0;
+   const result=await vm.runInNewContext(
+    "(async function(){"+source.slice(start,end)+";return copyViolation;})()",
+    {outboundVariants:[copy],reviewClinicalCopy:()=>true,followUpAiService,appointmentRewritten,appointmentConversation,
+     candidate:{contact_id:1,channel},followUpRepo:{getAiFollowUpContext:async()=>{reads++;return {messages:recent};}},
+     console:{warn:()=>{}}});
+   return {result,reads};
+  };
+  assert.deepEqual(await check(recent),{result:"repeated_unanswered_message",reads:0});
+  assert.deepEqual(await check([...recent,{role:"user",content:"下午3点"}]),{result:null,reads:0});
+  assert.deepEqual(await check([]),{result:"repeated_unanswered_message",reads:1});
+  assert.deepEqual(await check([],false,"Thank you for contacting us."),{result:null,reads:0});
+ }
+});

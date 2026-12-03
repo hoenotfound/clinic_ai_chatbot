@@ -95,13 +95,13 @@ async function createPersonalized20h({
      instruction:"Second WhatsApp number; " + slot + "-hour follow-up. Read the verified conversation. No prices; never invent a price, appointment or claim to attach a video.",
      channel:"whatsapp",contactId:ids[0],leadId:lead.id||null,env,
    });
- }catch{return{ok:false,code:"secondary_20h_ai_unavailable"};}
+ }catch{return{ok:false,code:"secondary_20h_ai_unavailable",...(slot===20?{appointmentConversation:context}:{})};}
  decision=generator.validateFollowUpMediaDecision(decision,mediaTreatment);
  const message=clean(decision?.message);
  if(["skip","stop_sequence","human_review"].includes(decision?.action))
    return{ok:false,action:decision.action,code:"secondary_contextual_ai_"+decision.action};
  if(decision?.action!=="send" || !allowedMessage(message,context))
-   return{ok:false,code:"secondary_contextual_ai_copy_rejected"};
- return{ok:true,message,mode:"ai_personalized"};
+   return{ok:false,code:"secondary_contextual_ai_copy_rejected",...(slot===20?{appointmentConversation:context}:{})};
+ return{ok:true,message,mode:"ai_personalized",...(slot===20?{appointmentConversation:context}:{})};
 }
 module.exports={CONTEXT_SQL,allowedMessage,createPersonalized20h};
