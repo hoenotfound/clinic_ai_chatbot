@@ -40,7 +40,7 @@ const { resolveClarifiedPriceService } = require("./utils/priceClarificationCont
 const { resolveNumberedPricingMenuSelection } = require("./utils/numberedPricingMenuSelection");
 const { resolveShadowPriceException, recentVerifiedPricingSession } = require("./utils/shadowPriceException");
 const { clarifyFreeAssessmentAndPaidTrial } = require("./utils/returningTrialPriceContext");
-const {isGenericCurrentCommercialQuestion,resolveReturningCurrentOfferDecision}=require("./utils/currentOfferEnquiry");
+const {isGenericCurrentCommercialQuestion,isGenericCurrentPromotionQuestion,resolveReturningCurrentOfferDecision}=require("./utils/currentOfferEnquiry");
 const { resolveTwoTreatmentPriceReply, resolveFacialCategoryPriceReply,
   resolveVerifiedStaffFacialPriceReply, canRecoverTwoPriceInformationReview } = require("./utils/priceConversationRecovery");
 const { resolveNeutroPostpartumBudgetQuote } = require("./utils/neutroPostpartumBudgetQuote");
@@ -2608,7 +2608,10 @@ async function processIncomingMessage(
     }
     let returningCurrentOfferCandidate=currentPromotionEnquiry&&Array.isArray(returningCurrentOfferHistory)&&
       !fixedAdFirstReply&&!verifiedFirstReadableAd&&!twoTreatmentQuote&&!numberedPricingSelection&&!scopedPackagePrice&&
-      !acceptedStaffOffer
+      !acceptedStaffOffer &&
+      // Do not turn a possibly real repeat-visit price request into a new
+      // first-trial promotion. Only explicit current promo intent overrides it.
+      (modelPricingStage!=="subsequent_session"||isGenericCurrentPromotionQuestion(text))
       ? resolveReturningCurrentOfferDecision({customerText:text,conversationHistory:returningCurrentOfferHistory,
         services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
         allowOfferEnquiries:true}) : null;
