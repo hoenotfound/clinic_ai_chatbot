@@ -837,18 +837,30 @@ test("final primary follow-up retains latest service and day after unsolicited-p
    assessmentReplyTemplates:null,automatedFollowUp:{...config.automatedFollowUp,assessmentFirstPricingEnabled:true},
    services:[{name:"骨盆调理"},{name:"3D 小颜术"}],serviceAliases:[]});
   const fallback=enforceAssessmentFirstFollowUpCopy({message:"RM488",language:"zh",candidate:{
-   recent_inbound_messages:["我想了解3D 小颜术","我想了解骨盆调理"]}});
+   recent_inbound_messages:["我想了解3D 小颜术","我想了解骨盆调理"],treatment_interest:"骨盆调理"}});
   assert.equal(fallback.suppressMedia,true);
   assert.match(fallback.message,/脸部评估/u);
   assert.doesNotMatch(fallback.message,/RM100|RM488/u);
+  for(const channel of ["whatsapp","facebook"]){
+   const current=enforceAssessmentFirstFollowUpCopy({message:"RM488",language:"zh",candidate:{channel,
+     recent_inbound_messages:["几点营业？"],recent_service_messages:["我想了解3D 小颜术"],treatment_interest:"骨盆调理"}});
+   assert.match(current.message,/脸部评估/u);
+   for(const latest of ["我想比较3D 小颜术和骨盆调理","我不要骨盆调理"]){
+    const neutral=enforceAssessmentFirstFollowUpCopy({message:"RM488",language:"zh",candidate:{channel,
+     recent_inbound_messages:[latest],treatment_interest:"骨盆调理"}});
+    assert.equal(neutral.suppressMedia,true);
+    assert.doesNotMatch(neutral.message,/RM100|RM488|脸部评估|骨盆调理/u);
+   }
+  }
   const source=fs.readFileSync(path.join(__dirname,"../src/services/followUpService.js"),"utf8");
   const start=source.indexOf("  const safeFollowUp = rm68FollowUp");
   const end=source.indexOf("  const contact = contactForCandidate(candidate);",start);
   assert.ok(start>=0&&end>start);
-  const run=(copy,rm68FollowUp=null)=>vm.runInNewContext(
+  const run=(copy,rm68FollowUp=null,channel="whatsapp",texts=["星期三","我想了解3D 小颜术"],appointmentConversation=[])=>vm.runInNewContext(
    "(function(){let followUpMessage=copy;"+source.slice(start,end)+";return {followUpMessage,originalHasPrice};})()",
    {copy,rm68FollowUp,stepIndex:3,followUpMessageMode:"ai_personalized",language:"zh",clinicConfig:config,
-    targetedService:"3D 小颜术",candidate:{contact_id:1,recent_inbound_messages:["星期三","我想了解3D 小颜术"]},
+    targetedService:"3D 小颜术",candidate:{contact_id:1,channel,recent_inbound_messages:texts},
+    fallbackSelection:{},appointmentConversation,
     enforceAssessmentFirstFollowUpCopy,adaptNeutroAppointmentInvitation,resolveAiReplyAuthorityMode:()=>"enabled",
     console:{info:()=>{}}});
   const corrected=run("3D RM488");
@@ -860,6 +872,13 @@ test("final primary follow-up retains latest service and day after unsolicited-p
   const kept=run(natural);
   assert.equal(kept.originalHasPrice,false);
   assert.equal(kept.followUpMessage,natural);
+  for(const channel of ["whatsapp","facebook"]){
+   const full=run("3D RM488",null,channel,["下午3点","星期六","我想了解3D 小颜术"]);
+   assert.match(full.followUpMessage,/确认是否有预约名额/u);
+   assert.doesNotMatch(full.followUpMessage,/几点比较方便|RM488/u);
+   const withdrawn=run("3D RM488",null,channel,["星期三不方便","星期三","我想了解3D 小颜术"]);
+   assert.doesNotMatch(withdrawn.followUpMessage,/你提到的那一天/u);
+  }
   const campaign="RM68 活动指定文案";
   assert.equal(run("other",{message:campaign}).followUpMessage,campaign);
  }finally{Object.assign(config,old);}
