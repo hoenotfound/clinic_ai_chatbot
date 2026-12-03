@@ -909,7 +909,12 @@ function ensureVerifiedPriceReply({
     !SESSION_OR_DURATION_QUESTION.test(String(customerText||"")));
   const directPriceOnly = aiLed && pricingDecision.directDeliveredPriceReference === true &&
     isStandalonePriceQuestion(customerText);
-  const preservedModelQuote = aiLed && canPreserveCompleteQuote &&
+  // A numbered menu must retain the package descriptions and conditions
+  // that the configured formatter presents. Do not approve a bare amount
+  // as equivalent when any of those facts cannot be independently parsed.
+  const completeNumberedTerms=pricingDecision?.source!=="numbered_price_menu" ||
+    prices.every(p=>!p.title&&!p.afterVoucher&&p.sessionsIncluded==null);
+  const preservedModelQuote = aiLed && canPreserveCompleteQuote && completeNumberedTerms &&
     (pricingDecision.source === "model_led_customer_context" ||
       (preserveNaturalReply && ["customer_current_offer","current_customer",
         "recent_customer","continued_customer","customer_established_treatment",
