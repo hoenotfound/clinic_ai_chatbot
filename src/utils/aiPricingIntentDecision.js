@@ -13,7 +13,7 @@ const { resolveClarifiedPriceService } = require("./priceClarificationContext");
 const { isContinuedTreatmentPriceQuestion, resolveContinuedTreatmentPriceService,
   resolveAnsweredConcernPriceService, resolveAnsweredConcernBothContinuation,
   isRecentPricingThread, isVerifiedStaffTurn, pricingMessageText,
-  assistantIntroducesCompetingPaidService, isVerifiedRoutineAssessmentStep, isContextualPriceReference,
+  assistantIntroducesCompetingPaidService, isVerifiedRoutineAssessmentStep, isSeparateAssessmentOffer, isContextualPriceReference,
 } = require("./priceFollowUpContext");
 const { verifiedPricesForService, staffQuoteMatchesConfiguredPrice } = require("./verifiedPriceReply");
 const { getActivePromotions, promotionPackages, findMentionedPromotionPackages } = require("./activePromotion");
@@ -787,7 +787,7 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
         let competing=findServicesInText(descriptiveCopy,candidates).filter(n=>n!==selected.name);
         // The configured free introductory assessment is not another paid
         // service; do not ignore an independently charged assessment.
-        if(complimentaryAssessmentExperienceEnabled && !hasTreatmentPriceContent(copy) &&
+        if(complimentaryAssessmentExperienceEnabled && !hasTreatmentPriceContent(copy) && !isSeparateAssessmentOffer(copy) &&
            /(?:先|评估|評估|assessment|penilaian)/iu.test(copy))
           competing=competing.filter(n=>n!=="1对1体态评估");
         if(competing.length && assistantIntroducesCompetingPaidService({...reply,content:descriptiveCopy},selected.name,candidates))return null;
@@ -865,6 +865,7 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
     if(bot?.role!=="assistant" || bot.pricingDeliveredBotMessage!==true ||
        bot.verifiedOutboundImageUrl || !namesOf(bot).length) continue;
     const names=namesOf(bot);
+    if(names.length===1&&names[0]==="1对1体态评估"&&complimentaryAssessmentExperienceEnabled)return null;
     if(names.length!==1 || assistantIntroducesCompetingPaidService(bot,names[0],candidates) ||
        copy.length<30 || hasTreatmentPriceContent(copy) || hasCommercialReplyContent(copy)) return null;
     const treatment=names[0];

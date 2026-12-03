@@ -119,6 +119,39 @@ function assessmentPriceReferenceTurns(current,conversationHistory,now){
   }
   return end===turns.length-1?turns:[...turns.slice(0,end),turns.at(-1)];
 }
+// A configured introductory assessment is distinct from a paid trial, even
+// when both are discussed in one established treatment conversation.
+function verifiedRoutineAssessmentPriceService({customerText,conversationHistory=[],services=[],serviceAliases=[],enabled=false,now=Date.now()}={}){
+  if(!enabled||!isGenericEnglishAmountQuestion(customerText))return null;
+  const current=String(customerText||"").normalize("NFKC").trim();
+  const turns=assessmentPriceReferenceTurns(current,conversationHistory,now);
+  const preceding=turns.at(-2),last=turns.at(-1);
+  const {isVerifiedRoutineAssessmentStep,isVerifiedStaffTurn,pricingMessageText,assistantIntroducesCompetingPaidService,isRecentPricingThread}=require("./priceFollowUpContext");
+  const {serviceCandidates,findServicesInText}=require("./conversationPromptContext");
+  const candidates=serviceCandidates(services,serviceAliases);
+  if(last?.role!=="user"||pricingMessageText(last).normalize("NFKC").trim()!==current||
+     !ASSESSMENT.test(pricingMessageText(preceding))||!INTRO_EXPERIENCE.test(pricingMessageText(preceding))||
+     !isVerifiedRoutineAssessmentStep(preceding,candidates))return null;
+  const {resolveEstablishedTreatmentPrice}=require("./priceConversationRecovery");
+  const selected=resolveEstablishedTreatmentPrice({customerText:current,session:turns,services,serviceAliases,now});
+  if(!selected||selected.name==="1对1体态评估")return null;
+  const prior=turns.slice(0,-2);
+  const {safeServiceFromCustomer}=require("./initialOfferReplyGuard");
+  const anchor=prior.findLastIndex(t=>t.role==="user"&&
+    safeServiceFromCustomer(pricingMessageText(t),services,serviceAliases)?.name===selected.name);
+  if(anchor<0||!isRecentPricingThread(turns,anchor,now)||
+     !prior.slice(anchor+1).some(t=>t.role==="assistant"&&t.pricingDeliveredBotMessage===true&&
+       !t.verifiedOutboundImageUrl&&!isVerifiedStaffTurn(t)&&
+       findServicesInText(pricingMessageText(t),candidates).includes(selected.name)&&
+       !assistantIntroducesCompetingPaidService(t,selected.name,candidates)))return null;
+  return selected.name;
+}
+function complimentaryAssessmentPriceNote(language="zh"){
+  const locale=String(language||"").toLowerCase();
+  return locale.startsWith("en")?"The 1-on-1 posture assessment + introductory experience is free."
+    :locale.startsWith("ms")?"Penilaian postur 1-ke-1 + sesi pengenalan adalah percuma."
+    :"1对1体态评估 + 体验是免费的。";
+}
 function unresolvedIntroAssessmentPriceReference({customerText,conversationHistory=[],services=[],serviceAliases=[],enabled=false,now=Date.now()}={}){
   if(!enabled)return false;
   const current=String(customerText||"").normalize("NFKC").trim();
@@ -130,34 +163,11 @@ function unresolvedIntroAssessmentPriceReference({customerText,conversationHisto
      STAFF_MESSAGE.test(String(preceding.content||"").trim()) || preceding.verifiedOutboundImageUrl ||
      !(preceding.pricingDeliveredBotMessage===true || preceding.pricingDeliveredAssessmentFollowUp===true))return false;
   const answer=String(preceding.content||"");
-  if(!ASSESSMENT.test(answer)||!INTRO_EXPERIENCE.test(answer)||!genericIntroPriceReference(current,answer))return false;
   const {isRecentPricingThread,isSeparateAssessmentOffer}=require("./priceFollowUpContext");
-  if(!isRecentPricingThread(turns,turns.length-2,now))return false;
+  if(!ASSESSMENT.test(answer)||!INTRO_EXPERIENCE.test(answer)||!isRecentPricingThread(turns,turns.length-2,now))return false;
   if(isSeparateAssessmentOffer(answer))return true;
-  // A practitioner explaining the first assessment step during an already
-  // established paid-treatment conversation has not offered a different paid
-  // service. Keep true standalone introductory offers ambiguous. Require
-  // current customer selection and a delivered matching explanation, not a
-  // CRM label, ad, image alone or a model-inferred treatment.
-  if(isGenericEnglishAmountQuestion(current)){
-    const {isVerifiedRoutineAssessmentStep,isVerifiedStaffTurn,pricingMessageText,assistantIntroducesCompetingPaidService}=require("./priceFollowUpContext");
-    const {serviceCandidates,findServicesInText}=require("./conversationPromptContext");
-    const candidates=serviceCandidates(services,serviceAliases);
-    if(isVerifiedRoutineAssessmentStep(preceding,candidates)){
-      const {resolveEstablishedTreatmentPrice}=require("./priceConversationRecovery");
-      const selected=resolveEstablishedTreatmentPrice({customerText:current,session:turns,services,serviceAliases,now});
-      if(selected&&selected.name!=="1对1体态评估"){
-        const prior=turns.slice(0,-2);
-        const anchor=prior.findLastIndex(t=>t.role==="user"&&
-          require("./initialOfferReplyGuard").safeServiceFromCustomer(pricingMessageText(t),services,serviceAliases)?.name===selected.name);
-        if(anchor>=0&&isRecentPricingThread(turns,anchor,now)&&
-           prior.slice(anchor+1).some(t=>t.role==="assistant"&&t.pricingDeliveredBotMessage===true&&
-             !t.verifiedOutboundImageUrl&&!isVerifiedStaffTurn(t)&&
-             findServicesInText(pricingMessageText(t),candidates).includes(selected.name)&&
-             !assistantIntroducesCompetingPaidService(t,selected.name,candidates)))return false;
-      }
-    }
-  }
+  if(!genericIntroPriceReference(current,answer))return false;
+  if(verifiedRoutineAssessmentPriceService({customerText:current,conversationHistory:turns,services,serviceAliases,enabled,now}))return false;
   // A conditional reminder after the customer postponed a visit is not a
   // new assessment enquiry. Require a recent explicit paid treatment choice,
   // a delivered matching explanation and an immediately preceding deferral.
@@ -249,5 +259,6 @@ module.exports = {
   complimentaryAssessmentFeeReply,
   ambiguousAssessmentOrTreatmentFeeReply,
   unresolvedIntroAssessmentPriceReference,
+  verifiedRoutineAssessmentPriceService, complimentaryAssessmentPriceNote,
   introAssessmentPriceClarification,
 };

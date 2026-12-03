@@ -9,7 +9,7 @@ const { relatedPricingConflict, unpricedRelatedPrimary } = require("./relatedSer
 const clinicConfig = require("../config/clinicConfig");
 const {normalizeMoneyText,scanMyrAmounts}=require("./myrAmountClaims");
 const {serviceCandidates,findServicesInText}=require("./conversationPromptContext");
-const { isComplimentaryAssessmentFeeQuestion, complimentaryAssessmentFeeReply } = require("./complimentaryAssessmentExperience");
+const { isComplimentaryAssessmentFeeQuestion, complimentaryAssessmentFeeReply, verifiedRoutineAssessmentPriceService, complimentaryAssessmentPriceNote } = require("./complimentaryAssessmentExperience");
 
 // A voucher, discount, original price or bare amount is never a sale price.
 // "After voucher" has priority over a separate pre-voucher promo price.
@@ -668,6 +668,7 @@ function ensureVerifiedPriceReply({
   resultMedia = [], conversationHistory = [], language = "zh",
   allowContinuedPriceContext = false, preserveNaturalReply = false,
   verifiedTwoTreatmentQuote = null, aiFirstReplyAuthority = false, now = Date.now(),
+  complimentaryAssessmentExperienceEnabled = clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled === true,
 } = {}) {
   const original = String(reply || "").trim();
   // The clinic explicitly offers the introductory assessment + experience
@@ -675,7 +676,7 @@ function ensureVerifiedPriceReply({
   // administrative question into a "please confirm the fee" response.
   if (isComplimentaryAssessmentFeeQuestion(
     customerText,
-    clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled === true,
+    complimentaryAssessmentExperienceEnabled,
     conversationHistory
   )) {
     const verifiedFee = complimentaryAssessmentFeeReply(language);
@@ -859,7 +860,7 @@ function ensureVerifiedPriceReply({
     // approved amount as First Trial, not an unrelated mention of a trial.
     if(/\bfirst[\s-]*trial\b/iu.test(String(p.name||"")))return true;
     const option=promotionPackages(p).find(o=>o.name===prices[0].name);
-    if(!option)return false;
+    if(!option||prices[0].afterVoucher)return false;
     const copy=[option.caption,...Object.values(option.mediaTranslations||{}).map(t=>typeof t==="string"?t:t?.caption)];
     return copy.some(value=>{
       const normalized=normalizeMoneyText(String(value||""));
@@ -951,7 +952,11 @@ function ensureVerifiedPriceReply({
         "customer_price_clarification","numbered_price_menu"].includes(pricingDecision.source)))
     ? preserveVerifiedModelQuote({reply:original,treatment,prices,firstTrialQuote})
     : null;
-  if (preservedModelQuote) return {reply:preservedModelQuote.replaceAll(treatment,displayTreatment),restored:false,...(preserveNaturalReply?{verifiedQuote:true}:{})};
+  const separateAssessmentNote=aiLed && preserveNaturalReply && pricingDecision.type==="price" &&
+    verifiedRoutineAssessmentPriceService({customerText,conversationHistory,services,serviceAliases,
+      enabled:complimentaryAssessmentExperienceEnabled,now})===treatment
+    ? complimentaryAssessmentPriceNote(language):"";
+  if (preservedModelQuote) return {reply:[preservedModelQuote.replaceAll(treatment,displayTreatment),separateAssessmentNote].filter(Boolean).join("\n\n"),restored:Boolean(separateAssessmentNote),...(preserveNaturalReply?{verifiedQuote:true}:{})};
   const quote = firstTrialQuote &&
     !(aiLed && pricingDecision.source === "model_led_customer_context" && prices[0].name !== "Main offer")
     ? (locale.startsWith("ms")
@@ -1015,8 +1020,8 @@ function ensureVerifiedPriceReply({
   // safe non-commercial wording from the same Gemini draft. Configured
   // amounts, trial labels and voucher conditions never come from free text.
   const parts = aiLed && pricingDecision.source === "model_led_customer_context"
-    ? [quote, explanation, acknowledgement]
-    : [adScope, explanation, quote, bothQuestion, acknowledgement, offerInvitation];
+    ? [quote, separateAssessmentNote, explanation, acknowledgement]
+    : [adScope, explanation, quote, separateAssessmentNote, bothQuestion, acknowledgement, offerInvitation];
   return { reply: parts.filter(Boolean).join("\n\n"), restored: true };
 }
 

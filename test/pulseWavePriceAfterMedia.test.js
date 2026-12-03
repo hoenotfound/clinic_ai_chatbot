@@ -718,6 +718,9 @@ test("English charge questions in a long Pulse Wave conversation retain the sele
     language:"en",aiFirstReplyAuthority:true,preserveNaturalReply:true}).reply;
   assert.match(reply,/RM388/u);
   assert.match(reply,/first trial/i);
+  assert.match(reply,/assessment \+ introductory experience is free/i);
+  const {finalApprovedQuoteStatus}=require("../src/utils/finalPricingMediaAuthority");
+  assert.equal(finalApprovedQuoteStatus(reply,approved.decision,input),"quoted");
   const legacyNamedOffer=ensureVerifiedPriceReply({...input,promotions:fixture.promotions,treatment,
     pricingDecision:approved.decision,reply:"Would a weekday or weekend suit you better?",priceRequested:true,
     priceOnlyResponse:true,language:"en",aiFirstReplyAuthority:true,preserveNaturalReply:true}).reply;
@@ -756,10 +759,8 @@ test("English charge questions in a long Pulse Wave conversation retain the sele
    const customerText=repeated?q2:q1;
    const conversationHistory=repeated?[...prior,turn("user",q1,120000),turn("assistant","Hi!\nWould you prefer checking availability for a weekday or weekend?",115000),turn("user",q2,0)]:[...prior,turn("user",q1,0)];
    const input={...base,customerText,conversationHistory};
-   if(/intro(?:ductory)? experience/i.test(copy)){
-    assert.equal(unresolvedIntroAssessmentPriceReference({...input,enabled:true}),true,copy);
-    assert.equal(resolveAiPricingDecision(input),null);
-   }
+   assert.equal(unresolvedIntroAssessmentPriceReference({...input,enabled:true}),true,copy);
+   assert.equal(resolveAiPricingDecision(input),null);
    assert.equal(resolveModelLedPricingDecision({...input,modelIntent:{structured:true,outcome:"normal",priceQuery:true,treatment,pricingStage:null,promotionOption:null}}),null,copy);
   }
  }
