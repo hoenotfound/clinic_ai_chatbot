@@ -252,4 +252,20 @@ function resolveFixedAdFirstReply({
   };
 }
 
-module.exports = { resolveFixedAdFirstReply, isStandardAdPrefill };
+// Reuse the already established customer/ad treatment; a settings edit
+// never authorizes a different treatment or restores a disabled opening.
+function refreshVerifiedAdOpening({opening,config,services,language}={}){
+  if(!opening||opening.campaignKey)return {status:"unchanged",opening};
+  const locale=String(language||"").toLowerCase().startsWith("zh")?"zh":
+    String(language||"").toLowerCase().startsWith("ms")?"ms":"en";
+  const matching=(Array.isArray(config?.replies)?config.replies:[])
+    .filter(item=>item?.service===opening.treatment);
+  const copy=matching.length===1&&matching[0]?.translations?.[locale];
+  if(config?.enabled!==true||!opening.treatment||
+     !(services||[]).some(service=>service?.name===opening.treatment)||
+     typeof copy!=="string"||!copy.trim()||copy.length>1200)
+    return {status:"unavailable",opening:null};
+  const reply=copy.trim();
+  return {status:reply===opening.reply?"unchanged":"updated",opening:{...opening,reply}};
+}
+module.exports = { resolveFixedAdFirstReply, isStandardAdPrefill, refreshVerifiedAdOpening };
