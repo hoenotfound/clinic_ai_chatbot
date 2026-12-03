@@ -97,7 +97,7 @@ const {
   isEarlyContextualAdEnquiry, isContextualResultOutcomeQuestion, hasIndependentResultRequest,
 } = require("./utils/resultMediaTrigger");
 const { isContextualAdServiceEnquiry, hasExplicitPriceRequest } = require("./utils/customerEnquiryEvidence");
-const { resolveFixedAdFirstReply } = require("./utils/fixedAdFirstReply");
+const { resolveFixedAdFirstReply, refreshVerifiedAdOpening } = require("./utils/fixedAdFirstReply");
 const recoveryContinuationQueue = require("./services/whatsapp131060ContinuationQueue");
 const { campaignContextReply, guardCampaignPriceConflicts, screeningAcknowledgement, alternativeDateRequest, campaignDateScope, campaignDay,
   recoveryBreastOfferInvitation, recoveryBreastCampaignOpening,
@@ -1523,6 +1523,7 @@ async function processIncomingMessage(
     let modelPricingIntent = null;
     let details = null;
     let fixedAdFirstReply = null;
+    let verifiedAdOpeningUnavailable = false;
     // Treat a digit as a pricing choice only when it answers a recent,
     // assistant-authored numbered service menu in an active price thread.
     // This avoids Gemini timeout/fallback and spurious clinical reviews for "1".
@@ -1694,14 +1695,30 @@ async function processIncomingMessage(
           const selected=await personalizeVerifiedCopy({config:clinicConfig,kind:"ad_opening",reference,
             history:replyHistory,customerText:text,language:mediaLanguage,channel,contactId:contact.id,
             getReply:ai.getReply,parseReply:parseAiReplyResult,priorClinicalContext,canSend:canSendAutomatedReply,
-            isCurrent:()=>clinicConfig.adFirstReply?.enabled===true &&
-              (clinicConfig.adFirstReply?.replies||[]).some(item=>item.service===fixedAdFirstReply.treatment&&
-                String(item.translations?.[mediaLanguage]||"").trim()===reference)});
+            isCurrent:()=>refreshVerifiedAdOpening({opening:fixedAdFirstReply,config:clinicConfig.adFirstReply,
+              services:clinicConfig.services,language:mediaLanguage}).status==="unchanged"});
           if(selected.source==="model"){
             aiReply=selected.reply;
             originalModelReply=aiReply;languageCheckedModelReply=aiReply;
             replyOverrideAudit.note("model_verified_ad_wording");
           }else if(selected.source==="unchanged")replyOverrideAudit.note("verified_ad_wording_unchanged");
+        }
+        if(!fixedAdFirstReply.campaignKey){
+          const refreshed=refreshVerifiedAdOpening({opening:fixedAdFirstReply,config:clinicConfig.adFirstReply,
+            services:clinicConfig.services,language:mediaLanguage});
+          if(refreshed.status==="unavailable"){
+            verifiedAdOpeningUnavailable=true;
+            aiReply=safeGreetingReply(mediaLanguage);
+            fixedAdFirstReply={...fixedAdFirstReply,reply:aiReply,treatment:null,serviceQuery:false,serviceQuerySource:null};
+            reviewContinuationTextOnly=true;
+            originalModelReply=null;languageCheckedModelReply=null;
+            replyOverrideAudit.note("verified_ad_opening_unavailable");
+          }else if(refreshed.status==="updated"){
+            fixedAdFirstReply=refreshed.opening;
+            aiReply=fixedAdFirstReply.reply;
+            originalModelReply=null;languageCheckedModelReply=null;
+            replyOverrideAudit.note("verified_ad_opening_updated");
+          }
         }
         serviceQuery = fixedAdFirstReply.serviceQuery;
         serviceQuerySource = fixedAdFirstReply.serviceQuerySource;
@@ -3572,6 +3589,7 @@ async function processIncomingMessage(
     // label alone, permits an ordinary treatment to resume its own media path.
     let rm68CampaignContinuationTextOnly = false;
     let rm68RecoveredOpening = null;
+    let rm68RecoveredEventCopy = null;
     let rm68BlocksBooking = false;
     if (!flagged && !marketingStopQuestion && !keywordReason && !urgentSafety &&
         !isActiveSafetyConcern(text) && !hasClinicalMediaRisk(text) &&
@@ -3591,7 +3609,10 @@ async function processIncomingMessage(
         replyOverrideAudit.change("campaignContinuationPolicy",reply,campaign.reply);
         reply = campaign.reply;
         rm68CampaignContinuationTextOnly=campaign.textOnly;
-        if(campaign.recoveredCampaignOpening) rm68RecoveredOpening=campaign.reply;
+        if(campaign.recoveredCampaignOpening){
+          rm68RecoveredOpening=campaign.reply;
+          rm68RecoveredEventCopy=campaign.recoveredCampaignEventCopy;
+        }
         rm68BlocksBooking=campaign.blocksBooking;
         if (rm68BlocksBooking) {
           bookingReady=false;
@@ -4075,12 +4096,40 @@ async function processIncomingMessage(
         catch(error){console.warn("[Sales follow-up] unable to reopen customer preference contact="+contact.id,error?.code||"unknown");}
       }
     }
-    if(!flagged&&!bookingReady&&!urgentSafety&&!keywordReason&&!marketingStopQuestion &&
-        fixedAdFirstReply?.campaignKey==="neutro_breast_rm68_2026" &&
-        reply===fixedAdFirstReply.reply){
-      const currentEventCopy=require("./utils/neutroBreastRm68Campaign").firstReply(Date.now(),mediaLanguage);
-      reply=replyOverrideAudit.change("currentCampaignOpening",reply,currentEventCopy);
-      fixedAdFirstReply={...fixedAdFirstReply,reply};
+    if(!flagged&&!reviewRequired&&!bookingReady&&!urgentSafety&&!keywordReason&&!marketingStopQuestion){
+      if(fixedAdFirstReply&&!fixedAdFirstReply.campaignKey){
+        const refreshed=verifiedAdOpeningUnavailable?{status:"unavailable"}:
+          refreshVerifiedAdOpening({opening:fixedAdFirstReply,config:clinicConfig.adFirstReply,
+            services:clinicConfig.services,language:mediaLanguage});
+        if(refreshed.status==="unavailable"){
+          reply=replyOverrideAudit.change("currentAdOpeningUnavailable",reply,safeGreetingReply(mediaLanguage));
+          verifiedAdOpeningUnavailable=true;
+          reviewContinuationTextOnly=true;
+          priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
+          details={...details,treatment:null};
+        }else if(refreshed.status==="updated"){
+          reply=replyOverrideAudit.change("currentAdOpeningUpdated",reply,refreshed.opening.reply);
+          fixedAdFirstReply=refreshed.opening;
+          priceQuery=false;packageQuery=false;
+        }
+      }
+      const {refreshCampaignOpening}=require("./utils/neutroBreastRm68Campaign");
+      const previousEventCopy=fixedAdFirstReply?.campaignKey==="neutro_breast_rm68_2026"
+        ?fixedAdFirstReply.reply:rm68RecoveredEventCopy;
+      if(previousEventCopy){
+        const refreshed=refreshCampaignOpening({reply,previousEventCopy,now:Date.now(),language:mediaLanguage});
+        if(refreshed.changed){
+          const recovered=reply===rm68RecoveredOpening;
+          reply=replyOverrideAudit.change("currentCampaignOpening",reply,refreshed.reply);
+          if(fixedAdFirstReply?.campaignKey==="neutro_breast_rm68_2026")
+            fixedAdFirstReply={...fixedAdFirstReply,reply:refreshed.eventCopy};
+          if(recovered)rm68RecoveredOpening=reply;
+          if(refreshed.expired){
+            reviewContinuationTextOnly=true;
+            priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
+          }
+        }
+      }
     }
     replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,
       original:originalModelReply,final:reply,outcome:flagged?"needs_human":bookingReady?"booking_ready":"normal"});
