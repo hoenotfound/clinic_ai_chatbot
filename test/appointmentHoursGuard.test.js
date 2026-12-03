@@ -814,3 +814,41 @@ test("Explicit alternate day retains both independently verified exact customer 
  assert.equal(verifiedAppointmentPreference(evaluateAppointmentHours({...common,customerText:"星期日1030"})),"2026-12-06 10:30");
  assert.equal(verifiedAppointmentPreference(evaluateAppointmentHours({...common,customerText:"或者星期日1030",recentCustomerMessages:[{...recentCustomerMessages[0],verifiedSchedulingPrompt:false},recentCustomerMessages[1]]})),"2026-12-06 10:30");
 });
+
+
+test("verified compact-time recovery can preserve safe AI acknowledgement without losing booking readiness",()=>{
+ const {guardAiAppointmentReply,canRecoverBookingReady}=require("../src/utils/appointmentHoursGuard");
+ const now="2026-12-01T22:35:00Z",prompt="请问当天几点方便预约呢？";
+ const common={hours,receivedAt:now,now,recentCustomerMessages:[{content:"星期六",createdAt:"2026-12-01T15:32:00Z"}],
+  durationMinutes:135,customerText:"1030",previousVerifiedSchedulingPrompt:prompt,preserveNaturalReply:true};
+ for(const [language,reply] of [
+  ["zh","好的，我先帮您向门店核对这个时段的空档，确认后再通知您 😊"],
+  ["en","Thanks! I'll check your preferred time with the clinic and let you know once confirmed."],
+  ["ms","Baik, kami akan semak masa pilihan anda dengan pihak pusat sebelum mengesahkan temu janji."],
+ ]){
+  for(const appointmentScheduling of [false,undefined]){
+   const result=guardAiAppointmentReply({...common,appointmentScheduling,language,reply});
+   assert.equal(result.reply,reply);
+   assert.equal(result.blocked,false);
+   assert.equal(result.recoveredPreference,true);
+   assert.equal(canRecoverBookingReady({customerText:"1030",previousAssistantText:prompt,issue:result.issue}),true);
+   const legacy=guardAiAppointmentReply({...common,appointmentScheduling,language,reply,preserveNaturalReply:false});
+   assert.equal(legacy.repairedPreference,true);
+   assert.notEqual(legacy.reply,reply);
+  }
+ }
+ for(const [language,reply] of [
+  ["zh","那一天大概几点方便呢？"],["zh","我帮你确认空档，RM388"],
+  ["en","10:30 is available."],["en","I'll check your time with the clinic. 11am is available."],
+  ["en","I'll check availability. Your booking is confirmed."],
+  ["ms","Kami akan semak kekosongan. Slot sudah disahkan."],
+ ]){
+  const result=guardAiAppointmentReply({...common,appointmentScheduling:false,language,reply});
+  assert.notEqual(result.reply,reply);
+  assert.notEqual(result.recoveredPreference,true);
+ }
+ const missing=guardAiAppointmentReply({...common,appointmentScheduling:false,reply:"我帮你确认空档哦",previousVerifiedSchedulingPrompt:null});
+ assert.notEqual(missing.recoveredPreference,true);
+ const closed=guardAiAppointmentReply({...common,appointmentScheduling:false,customerText:"下星期一1030",reply:"我帮你确认空档哦"});
+ assert.equal(closed.blocked,true);
+});
