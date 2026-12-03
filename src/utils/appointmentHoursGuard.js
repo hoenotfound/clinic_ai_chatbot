@@ -822,7 +822,7 @@ function guardAiAppointmentReply(options={}){
   // not enter this recovery path. Alternative dates still need full wording.
   if(preserveNaturalReply&&recoveredScheduling&&appointmentScheduling!==true&&
       issue.status==="valid_preference"&&!proposal&&!issue.alternativePreferences?.length&&
-      !asksSchedulingQuestion(original)&&!/[?？]/u.test(original)){
+      !/[?？]/u.test(original)){
     const plain=original.normalize("NFKC").replace(/[😊☺️🙂💚❤️]/gu,"").trim();
     const pending=/^(?:好的|好|收到|明白了)?[，,\s]*(?:我|我们|我們)(?:会|會|先|可以|来|來|帮您|幫您|帮你|幫你)*\s*(?:向(?:门店|門店|诊所|診所|同事))?\s*(?:确认|確認|核对|核對|查询|查詢|查看)(?:一下)?\s*(?:您|你)?(?:选的|選的|选择的|選擇的|提到的)?(?:这个|這個|那个|那個|当天|當天|日期和时间|日期和時間)?\s*(?:时间|時間|时段|時段|空档|空檔|预约名额|預約名額|的空档|的空檔)+(?:的空档|的空檔)?[哦呀呢～~。\s]*(?:[，,。]\s*(?:确认|確認)后(?:再)?(?:通知|回复|回覆)(?:您|你)[哦呀呢～~。\s]*)?$/u.test(plain)||
       /^(?:(?:thanks|thank you|okay|got it)[,.!\s]+)?(?:i|we)(?:'ll| will| can) (?:first )?check (?:your (?:preferred )?(?:date and time|time|slot)|that (?:time|slot)|availability)(?: with (?:our |the )?(?:clinic|team))?(?: before confirming| and (?:let you know|get back to you)(?: once confirmed)?)?[.!\s]*$/iu.test(plain)||
