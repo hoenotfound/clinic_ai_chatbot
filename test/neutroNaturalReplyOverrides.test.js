@@ -230,3 +230,41 @@ test("actual final language boundary retains only independently verified existin
   }
  }
 });
+
+
+test("correct opening-hour clock and range notation survives the AI-owned routine reply boundary",()=>{
+ const {confirmedBusinessHoursAnswer,verifyBusinessHoursDraft}=require("../src/utils/verifiedPricingBusinessFacts");
+ const cases=[
+  ["en","Opening hours?","Opening hours:\nMonday: Closed\nTuesday to Friday: 10 am – 8 pm\nSaturday to Sunday: 10:00 AM to 6:00 PM"],
+  ["ms","Waktu operasi?","Waktu operasi:\nIsnin: Tutup\nSelasa hingga Jumaat: 10 am hingga 8 pm\nSabtu hingga Ahad: 10am – 6pm"],
+  ["zh","营业时间？","营业时间：\n星期一：休息\n星期二到星期五：10am – 8pm\n星期六至星期日：10am – 6pm"],
+ ];
+ for(const [language,customerText,draft] of cases){
+  const answer=confirmedBusinessHoursAnswer({customerText,hours:config.hours,language});
+  assert.ok(answer);
+  assert.equal(verifyBusinessHoursDraft(draft,answer,{allowNeutralCourtesy:true}),true,draft);
+  assert.equal(selectVerifiedRoutineReply({config,answer,draft,language}),draft);
+  assert.equal(selectVerifiedRoutineReply({config:{...config,aiReplyAuthorityMode:"legacy"},answer,draft,language}),answer.reply);
+  for(const invalid of [
+    draft.replace(/8\s*pm/iu,"9pm"),
+    draft.replace(/10\s*am/iu,"10pm"),
+    draft.replace(/10\s*am/iu,"13am"),
+    draft.replace(/10\s*am/iu,"10:60am"),
+    draft.split("\n").slice(0,-1).join("\n"),
+    draft+"\nRM100",
+    draft+"\nYour booking is confirmed.",
+    "❌ "+draft,
+  ]){
+   assert.notEqual(invalid,draft);
+   assert.equal(verifyBusinessHoursDraft(invalid,answer,{allowNeutralCourtesy:true}),false,invalid);
+   assert.equal(selectVerifiedRoutineReply({config,answer,draft:invalid,language}),answer.reply);
+  }
+ }
+});
+test("midnight, noon and nonzero minutes are normalized without accepting incorrect times",()=>{
+ const {confirmedBusinessHoursAnswer,verifyBusinessHoursDraft}=require("../src/utils/verifiedPricingBusinessFacts");
+ const answer=confirmedBusinessHoursAnswer({customerText:"Opening hours?",language:"en",hours:{weekly:{...config.hours.weekly,monday:{open:"00:00",close:"12:30"}}}});
+ const draft=answer.reply.replace("00:00-12:30","12am to 12:30pm");
+ assert.equal(verifyBusinessHoursDraft(draft,answer,{allowNeutralCourtesy:true}),true);
+ assert.equal(verifyBusinessHoursDraft(draft.replace("12:30pm","12:30am"),answer,{allowNeutralCourtesy:true}),false);
+});
