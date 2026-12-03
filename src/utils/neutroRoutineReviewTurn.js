@@ -81,12 +81,37 @@ const locale=l=>String(l||"zh").startsWith("en")?"en":String(l||"").startsWith("
 const wording=(l,zh,en,ms)=>({zh,en,ms})[locale(l)];
 // Only a customer-authored configured treatment can select the fact source.
 // An ambiguous choice, new staff turn or topic change never inherits a price.
-function selectedRoutineService(config,history,current){
+function selectedRoutineService(config,history,current,now=Date.now()){
  const services=Array.isArray(config?.services)?config.services:[];
  const candidates=serviceCandidates(services,config?.serviceAliases||[]);
  const names=value=>[...new Set(findServicesInText(value,candidates))];
  const direct=names(current);
  if(direct.length)return direct.length===1?services.find(s=>s.name===direct[0]):null;
+ // A verified confirmation anchors the very next routine continuations,
+ // even when the delivered package captions name included care components.
+ // No newer staff turn, topic change, or medical question can inherit it.
+ const bounded=Array.isArray(history)?history:[];
+ for(let i=bounded.length-1;i>=Math.max(0,bounded.length-12);i--){
+   const turn=bounded[i];
+   if(isVerifiedStaffTurn(turn))break;
+   if(turn?.role!=="user")continue;
+   const value=pricingMessageText(turn).normalize("NFKC").trim();
+   if(value===String(current||"").normalize("NFKC").trim())continue;
+   if(AMOUNT_CONFIRM.test(value)){
+     const at=turn.pricingCreatedAtMs;
+     if(Number.isFinite(at)&&now>=at&&now-at<=3600000){
+       const earlier=bounded.slice(0,i+1);
+       const session=recentVerifiedPricingSession(earlier,pricingMessageText(turn).trim(),at);
+       const confirmed=session&&resolvePreviouslyQuotedSessionPrice({
+         customerText:pricingMessageText(turn).trim(),conversationHistory:session,
+         services,serviceAliases:config?.serviceAliases||[],promotions:config?.promotions||[],
+         now:at,allowDeliveredBareConfirmation:true});
+       if(confirmed)return services.find(service=>service.name===confirmed.treatment)||null;
+     }
+     break;
+   }
+   if(!AFTER.test(value)&&!FREQUENCY.test(value))break;
+ }
  const newerAssistants=[];
  for(const turn of (Array.isArray(history)?history:[]).slice(-16).reverse()){
    if(isVerifiedStaffTurn(turn))return null;
@@ -122,7 +147,7 @@ function configuredRoutineCadence(service){
 }
 function routineReviewFactPlan({kind,config,customerText,history,language="zh",now=Date.now()}={}){
  if(!kind)return null;
- const service=selectedRoutineService(config,history,customerText);
+ const service=selectedRoutineService(config,history,customerText,now);
  const later=wording(language,"后续单次收费或配套价格需要门店确认，不能直接按刚才的优惠价格计算哦。","Our clinic needs to confirm the subsequent-session or package rate rather than assume the earlier promotional rate applies.","Pihak pusat perlu mengesahkan harga sesi susulan atau pakej, bukan mengandaikan harga promosi tadi masih terpakai.");
  if(kind==="subsequent_price")return {kind,reply:later,needsInformationReview:true};
  if(kind==="frequency"){
@@ -144,7 +169,7 @@ function routineReviewFactPlan({kind,config,customerText,history,language="zh",n
  if(kind==="price"||kind==="price_confirmation"){
    // No monetary amounts may originate here. The existing pricing authority
    // owns all quotes, including confirmation of a previously delivered offer.
-   return {kind,reply:service||kind==="price_confirmation"?wording(language,"这项护理的收费需要门店确认一下哦。","Our clinic needs to confirm the price for this treatment.","Pihak pusat perlu mengesahkan harga rawatan ini."):wording(language,"你想了解的是哪一项护理的收费呢？","Which treatment would you like the price for?","Rawatan yang mana ingin anda tahu harganya?"),needsInformationReview:true};
+   return {kind,reply:service||kind==="price_confirmation"?wording(language,"这项护理的收费需要门店确认一下哦。","Our clinic needs to confirm the price for this treatment.","Pihak pusat perlu mengesahkan harga rawatan ini."):wording(language,"你想了解的是哪一项护理的收费呢？","Which treatment would you like the price for?","Rawatan yang mana ingin anda tahu harganya?"),needsInformationReview:Boolean(service||kind==="price_confirmation")};
  }
  return null;
 }
