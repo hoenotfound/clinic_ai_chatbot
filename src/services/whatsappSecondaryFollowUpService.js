@@ -35,7 +35,7 @@ const {reviewedUnknownGateCandidateSql}=require("../utils/whatsappSecondaryRevie
 const {isVerifiedFailedVideo,textWithoutVideo}=
   require("./whatsappSecondaryVideoQuarantine");
 const {createPersonalized20h}=require("./whatsappSecondaryPersonalizedFollowUp");
-const {configuredVideoTreatment}=require("./followUpAiService");
+const {configuredVideoTreatment,followUpCopyViolation}=require("./followUpAiService");
 const {secondaryAutomationActivation,secondaryAutomationEligibleSql,
   reviewedContactFollowupGuardSql,originalAdsOnlyCutoff,secondaryAutomationAttentionAllowedSql }=require("./whatsappSecondaryAdsOnlyEligibility");
 const {clinicalFollowUpAnchorAllowedSql}=require("../utils/aiReviewPolicy");
@@ -1230,13 +1230,24 @@ async function runOnce({
         }
       }
       if(slot===20&&!campaignReminder){
+        const original=outboundText;
         outboundText=adaptNeutroAppointmentInvitation({
           // Appointment continuity uses the full recent timing history, not the pricing topic.
           message:outboundText,customerTexts:[...(candidate.customer_texts||[])].reverse(),
+          receivedAt:candidate.inbound_at,
           conversation:appointmentConversation,
           language:replyLanguage,businessConfig:clinicConfig,
           preserveNaturalReply:aiMode!==null&&aiMode!=="neutral_20h_fallback"&&resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
         });
+        if(outboundText!==original){
+          // Check the final rewrite, including a declarative slot check.
+          // If optional AI history was not loaded, the existing verified
+          // first reply is the only available unanswered outbound evidence.
+          const copyContext=appointmentConversation.length?appointmentConversation:
+            candidate.first_reply_text?[{role:"user"},{role:"assistant",content:candidate.first_reply_text}]:[];
+          const violation=followUpCopyViolation(outboundText,copyContext);
+          if(violation){await fail(violation);continue;}
+        }
       }
       // Keep service-window reminders focused on the customer's enquiry.
       // The marketing sender must still verify consent separately.
