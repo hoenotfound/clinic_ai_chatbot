@@ -214,3 +214,43 @@ test("generic ad headline exception is disabled by default for other clinics", (
   assert.equal(verifiedMetaAdPriceAnchor(input(price,jinfei)),null);
   assert.equal(shadow(price,jinfei,{allowVerifiedAdPricing:false}),null);
 });
+
+
+test("first-touch first-trial price from an explicitly titled pelvic ad recovers both packages", async () => {
+  const { isFirstTrialAmountQuestion } = require("../src/utils/customerEnquiryEvidence");
+  const text = "第一次的价钱是几多";
+  assert.equal(isFirstTrialAmountQuestion(text), true);
+  for (const value of ["第一次的护理要多久", "第一次的价钱太贵", "第一次需要做几次"])
+    assert.equal(isFirstTrialAmountQuestion(value), false, value);
+  const history = [turn("user", text, 1000)];
+  const creative = {
+    headline: "徒手整骨｜从头到脚",
+    body: "产后护理介绍。特别准备了【中医徒手骨盆矫正 7-in-1】。包含骨盆调整及其他护理。",
+    attributedAt: new Date(now - 1000).toISOString(),
+  };
+  const a = input(text, history, { metaAdContext: creative, allowVerifiedAdPricing: true });
+  const decision = resolveAiPricingDecision({...a, priceQuery: false});
+  assert.equal(decision?.source, "meta_ad");
+  assert.equal(decision?.treatment, "骨盆调理");
+  assert.deepEqual(decision?.prices.map(p => p.price), ["RM388", "RM268"]);
+  const approval = resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:decision});
+  assert.equal(approval.reason,"approved");
+  const media = await resolvePricePromotionForReply({...a,
+    aiPricingEnabled:true, pricingDecision:approval.decision,
+    treatment:decision.treatment, verifiedServiceFromText:decision.treatment,
+    contactId:1, textSendSucceeded:true, language:"zh",
+    wasPromoRecentlySent:async()=>false, hasUnconfirmedMediaDelivery:async()=>false,
+    now:new Date(now)});
+  assert.deepEqual(media?.packages?.map(p=>p.name),["Package A","Package B"]);
+  for (const invalid of [
+    {...creative,body:"我们介绍骨盆矫正，但没有明确活动标题"},
+    {...creative,body:creative.body+" 9D 逆龄抗衰也有优惠"},
+    {...creative,serviceHintSource:"crm",serviceHint:"骨盆调理"},
+    {...creative,attributedAt:null},
+  ]) {
+    assert.equal(verifiedMetaAdPriceAnchor({...a, metaAdContext:invalid,allowCreativeEcho:true}),null);
+  }
+  assert.equal(verifiedMetaAdPriceAnchor({...a,conversationHistory:[
+    turn("user","我想了解其他护理",2000),...history],allowCreativeEcho:true}),null);
+  assert.equal(verifiedMetaAdPriceAnchor({...a,allowCreativeEcho:false}),null);
+});
