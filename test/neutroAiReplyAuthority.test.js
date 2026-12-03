@@ -588,14 +588,26 @@ test("medical condition attribution, outdated context and treatment promises rem
 test("natural contextual review courtesy and multiline wording survive an independent check",async()=>{
  const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
  const customerText="My chest area would need less stress";
- const draft="Of course, I understand your concern about pressure on your chest.\nI’ll highlight this to our practitioner for assessment.";
+ const draft="I understand your concern about pressure on your chest.\nI’ll highlight this to our practitioner for assessment.";
  const context={structuredReview:true,persisted:true,allowCorrection:true,customerText,draft};
  const result=await resolveReviewAcknowledgement({category:"clinical",language:"en",context,requireContext:true,
    regenerate:async()=>({structured:true,outcome:"review_required",reviewType:"clinical",text:draft})});
  assert.equal(result.source,"verified_model");assert.equal(result.reply,draft);
- for(const unsafe of [draft+" It is safe.",draft+" We can avoid your chest.",draft+" Book now.",draft.replace("pressure on your chest","your pacemaker")]){
+ for(const unsafe of ["Of course, "+draft,"Absolutely, "+draft,"Yes, "+draft,draft+" It is safe.",draft+" We can avoid your chest.",draft+" Book now.",draft.replace("pressure on your chest","your pacemaker")]){
   const r=await resolveReviewAcknowledgement({category:"clinical",language:"en",context:{...context,draft:unsafe},requireContext:true,
     regenerate:async()=>({structured:true,outcome:"review_required",reviewType:"clinical",text:unsafe})});
   assert.equal(r.source,"fallback",unsafe);
+ }
+});
+
+test("multilingual contextual review permits neutral wording without implying suitability",()=>{
+ const {selectReviewDraft}=require("../src/utils/neutroAiReplyAuthority");
+ for(const [lang,customerText,draft,affirmative] of [
+ ["zh","胸部受压","明白了，我理解您对胸部受压的顾虑。我会请中医师先评估您的情况。","当然，"],
+ ["ms","tekanan pada dada","Baik, saya memahami kerisauan anda mengenai tekanan pada dada. Pengamal kami perlu menilai keadaan anda terlebih dahulu.","Ya, "]
+ ]){
+  const context={structuredReview:true,persisted:true,customerText,draft,requireContext:true};
+  assert.equal(selectReviewDraft("clinical",lang,context),draft,lang);
+  assert.equal(selectReviewDraft("clinical",lang,{...context,draft:affirmative+draft}),null,lang);
  }
 });
