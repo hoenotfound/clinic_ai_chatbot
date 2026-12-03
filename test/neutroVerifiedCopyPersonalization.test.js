@@ -168,3 +168,50 @@ test("actual RM68 event copy changes at both Malaysia date boundaries",()=>{
  assert.notEqual(firstReply(lastDay,"en"),firstReply(expired,"en"));
  assert.equal(configuredFirstReplyImage({config:{adFirstReply:{rm68ImageUrl:"/promo-images/41"}},businessName:config.businessName,now:expired}),null);
 });
+
+test("explicit package quantity must match the approved menu in both text and final authority",()=>{
+ const {hasMismatchedPackageQuantity,preserveVerifiedModelQuote}=require("../src/utils/verifiedPriceReply");
+ const {finalApprovedQuoteStatus}=require("../src/utils/finalPricingMediaAuthority");
+ const treatment="骨盆调理",prices=[{name:"Package A",price:"RM388"}];
+ const decision={source:"numbered_price_menu",type:"price",treatment,prices};
+ for(const heading of ["骨盆调理目前有两个配套：","骨盆调理目前有兩個配套：","骨盆调理目前有2个配套：","Two packages for 骨盆调理:","Dua pakej untuk 骨盆调理:"]){
+   const reply=heading+"\nPackage A：RM388";
+   assert.equal(hasMismatchedPackageQuantity(reply,prices),true,reply);
+   assert.equal(preserveVerifiedModelQuote({reply,treatment,prices,firstTrialQuote:false}),null,reply);
+   assert.equal(finalApprovedQuoteStatus(reply,decision),"unverified",reply);
+ }
+ const reply="骨盆调理目前的配套价格是：\nPackage A：RM388";
+ assert.equal(hasMismatchedPackageQuantity(reply,prices),false);
+ assert.equal(finalApprovedQuoteStatus(reply,decision),"quoted");
+ assert.equal(hasMismatchedPackageQuantity("目前有两个配套",[{name:"A"},{name:"B"}]),false);
+ assert.equal(hasMismatchedPackageQuantity("Package A: RM388",prices),false);
+});
+test("refresh uses only the current unique localized configured ad for the verified treatment",()=>{
+ const {refreshVerifiedAdOpening}=require("../src/utils/fixedAdFirstReply");
+ const opening={reply:"Old approved copy",treatment:"骨盆调理",serviceQuery:true,serviceQuerySource:"meta_ad"};
+ const args={opening,language:"en",services:[{name:"骨盆调理"}],config:{enabled:true,replies:[{service:"骨盆调理",translations:{en:"Old approved copy"}}]}};
+ assert.equal(refreshVerifiedAdOpening(args).status,"unchanged");
+ const updated={...args.config,replies:[{service:"骨盆调理",translations:{en:"Updated approved copy"}}]};
+ const result=refreshVerifiedAdOpening({...args,config:updated});
+ assert.deepEqual(result,{status:"updated",opening:{...opening,reply:"Updated approved copy"}});
+ for(const config of [{...updated,enabled:false},{...updated,replies:[]},{...updated,replies:[...updated.replies,...updated.replies]},
+   {...updated,replies:[{service:"脉冲波调理",translations:{en:"Other treatment"}}]},
+   {...updated,replies:[{service:"骨盆调理",translations:{zh:"中文"}}]}]){
+  assert.deepEqual(refreshVerifiedAdOpening({...args,config}),{status:"unavailable",opening:null});
+ }
+ assert.equal(refreshVerifiedAdOpening({...args,services:[]}).status,"unavailable");
+});
+test("recovered and direct campaign opening refresh preserves verified administrative copy",()=>{
+ const {refreshCampaignOpening}=require("../src/utils/neutroBreastRm68Campaign");
+ const early=Date.parse("2026-12-05T15:59:59Z"),lastDay=Date.parse("2026-12-05T16:00:00Z"),expired=Date.parse("2026-12-06T16:00:00Z");
+ for(const language of ["en","zh","ms"]){
+   const original=firstReply(early,language);
+   for(const prefix of ["","Verified address\n\n"]){
+     const last=refreshCampaignOpening({reply:prefix+original,previousEventCopy:original,now:lastDay,language});
+     assert.equal(last.changed,true);assert.equal(last.reply,prefix+firstReply(lastDay,language));
+     const end=refreshCampaignOpening({reply:last.reply,previousEventCopy:last.eventCopy,now:expired,language});
+     assert.equal(end.expired,true);assert.equal(end.changed,true);assert.equal(end.reply,prefix+firstReply(expired,language));
+   }
+   assert.equal(refreshCampaignOpening({reply:"A later safety response",previousEventCopy:original,now:expired,language}).reply,"A later safety response");
+ }
+});
