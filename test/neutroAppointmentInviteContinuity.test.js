@@ -294,3 +294,33 @@ test("natural appointment questions and opening-hours checks use timestamped cus
  const natural="我们可以安排1对1评估。\n请问几点比较方便？";
  assert.equal(adaptNeutroAppointmentInvitation({...args,message:natural,customerTexts:["星期六"]}),natural);
 });
+
+
+test("substantive topic changes terminate old appointment continuity without losing new timing",()=>{
+ const now=new Date("2026-12-03T01:00:00Z");
+ for(const [message,language,customerTexts] of [
+  [replyZh,"zh",["星期六","晚上9点","我想了解3D"]],
+  [replyZh,"zh",["星期六","多少钱"]],
+  [replyZh,"zh",["星期六","我想了解3D","下午4点"]],
+  [replyEn,"en",["Saturday","9pm","How much is 3D?"]],
+  [replyEn,"en",["Saturday","What is the price?","3pm"]],
+  [replyMs,"ms",["Sabtu","Berapa harga?","3pm"]],
+ ]){
+  assert.equal(customerTiming(customerTexts,{now}),null);
+  assert.equal(adaptNeutroAppointmentInvitation({message,language,customerTexts,businessConfig:neutro,now}),message);
+ }
+ for(const customerTexts of [
+  ["我想了解3D","星期六","下午3点"],
+  ["Saturday","Thank you","3pm"],
+  ["星期六","下午3点","好的"],
+ ]){
+  assert.deepEqual(customerTiming(customerTexts,{now}),{day:true,week:false,generalDay:false,time:true});
+ }
+ const conversation=[
+  {role:"user",content:"星期六",created_at:"2026-12-03T00:00:00Z"},
+  {role:"assistant",content:"请问当天几点方便预约呢？",created_at:"2026-12-03T00:01:00Z",delivery_status:"sent"},
+  {role:"user",content:"晚上9点",created_at:"2026-12-03T00:02:00Z"},
+  {role:"user",content:"我想了解3D",created_at:"2026-12-03T00:03:00Z"},
+ ];
+ assert.equal(adaptNeutroAppointmentInvitation({message:replyZh,customerTexts:["我想了解3D"],conversation,businessConfig:neutro,now}),replyZh);
+});
