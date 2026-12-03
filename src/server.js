@@ -2172,12 +2172,13 @@ async function processIncomingMessage(
       /^neutro\s+sense\b/iu.test(String(
         clinicConfig.businessName || clinicConfig.clinicName || ""
       )) && clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled === true;
-    // Separate 7-day/100-turn pricing evidence read. The AI prompt remains
-    // capped at 20 messages. Missing or truncated evidence fails closed.
+    // One bounded pricing evidence read. The 30-day promotion window is
+    // separate from ordinary 7-day recovery; the AI prompt stays at 20 turns.
     const currentPromotionEnquiry=aiPricingEnabled && clinicConfig.aiPricingOfferEnquiriesEnabled===true &&
       !flagged&&!bookingReady&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
       !isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&isGenericCurrentPromotionQuestion(text);
     let returningPricingHistory = null;
+    let returningCurrentOfferHistory = null;
     if (["shadow","enabled"].includes(aiPricingMode) &&
         clinicConfig.businessType === "tcm_clinic" &&
         /^neutro\s+sense\b/iu.test(String(
@@ -2185,14 +2186,22 @@ async function processIncomingMessage(
         )) && (hasExplicitPriceRequest(text)||currentPromotionEnquiry) &&
         typeof conversationStore.getPricingHistoryForContact === "function") {
       try {
-        returningPricingHistory = await conversationStore.getPricingHistoryForContact(
-          contact.id, { throughMessageId: savedInbound.id, ...(currentPromotionEnquiry?{currentPromotionEnquiry:true}:{}) }
+        const histories = await conversationStore.getPricingHistoryForContact(
+          contact.id, { throughMessageId: savedInbound.id, ...(currentPromotionEnquiry
+            ? {currentPromotionEnquiry:true,includeOrdinaryHistory:true} : {}) }
         );
-        if (secondaryAiConversation && Array.isArray(returningPricingHistory)) {
-          const scoped = scopeRecoveryCommercialHistory(returningPricingHistory);
-          returningPricingHistory = recoveryTopicReset && scoped === returningPricingHistory ? null : scoped;
-        }
-        else if (recoveryTopicReset) returningPricingHistory = null;
+        const scopePricingHistory = history => {
+          if (!Array.isArray(history)) return null;
+          if (secondaryAiConversation) {
+            const scoped = scopeRecoveryCommercialHistory(history);
+            return recoveryTopicReset && scoped === history ? null : scoped;
+          }
+          return recoveryTopicReset ? null : history;
+        };
+        returningPricingHistory = scopePricingHistory(currentPromotionEnquiry
+          ? (hasExplicitPriceRequest(text) ? histories?.ordinaryHistory : null) : histories);
+        returningCurrentOfferHistory = currentPromotionEnquiry
+          ? scopePricingHistory(histories?.currentPromotionHistory) : null;
       } catch (err) {
         console.warn("[Pricing] Returning-price evidence lookup unavailable:", err?.message);
       }
@@ -2596,10 +2605,10 @@ async function processIncomingMessage(
         replyOverrideAudit.note("verifiedDeliveredResultPriceRecovery");
       }else deliveredResultPriceCandidate=null;
     }
-    const returningCurrentOfferCandidate=currentPromotionEnquiry&&Array.isArray(returningPricingHistory)&&
+    const returningCurrentOfferCandidate=currentPromotionEnquiry&&Array.isArray(returningCurrentOfferHistory)&&
       !fixedAdFirstReply&&!verifiedFirstReadableAd&&!twoTreatmentQuote&&!numberedPricingSelection&&!scopedPackagePrice&&
       modelPricingStage!=="subsequent_session"&&!acceptedStaffOffer
-      ? resolveReturningCurrentOfferDecision({customerText:text,conversationHistory:returningPricingHistory,
+      ? resolveReturningCurrentOfferDecision({customerText:text,conversationHistory:returningCurrentOfferHistory,
         services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
         allowOfferEnquiries:true}) : null;
     const pricingDecision = ["shadow", "enabled"].includes(aiPricingMode) && !flagged
@@ -2643,7 +2652,7 @@ async function processIncomingMessage(
       shadowException: shadowPriceException,
       scopedPackageDecision: scopedPackagePrice,
       numberedMenuDecision: numberedPricingDecision,
-      customerText: text, conversationHistory: protectedEngagedPrice ? engagedPriceHistory : protectedDeliveredResultPrice ? deliveredResultPriceHistory : protectedReturningOffer ? returningPricingHistory : commercialHistory,
+      customerText: text, conversationHistory: protectedEngagedPrice ? engagedPriceHistory : protectedDeliveredResultPrice ? deliveredResultPriceHistory : protectedReturningOffer ? returningCurrentOfferHistory : commercialHistory,
       services: clinicConfig.services, serviceAliases: clinicConfig.serviceAliases,
       resultMedia: clinicConfig.resultMedia,
       flagged, bookingReady, keywordReason, marketingStopQuestion,
@@ -2754,7 +2763,7 @@ async function processIncomingMessage(
       !isActiveSafetyConcern(text) && !fixedAdFirstReply && !twoTreatmentQuote &&
       !isExplicitStaffRequest(text) && modelPricingStage !== "subsequent_session" &&
       Boolean(conflictTreatment) && hasConflictingStaffPrice({
-        treatment:conflictTreatment,conversationHistory: protectedEngagedPrice ? engagedPriceHistory : protectedDeliveredResultPrice ? deliveredResultPriceHistory : protectedReturningOffer ? returningPricingHistory : commercialHistory,
+        treatment:conflictTreatment,conversationHistory: protectedEngagedPrice ? engagedPriceHistory : protectedDeliveredResultPrice ? deliveredResultPriceHistory : protectedReturningOffer ? returningCurrentOfferHistory : commercialHistory,
         services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
         promotions:clinicConfig.promotions,
       });
@@ -4016,7 +4025,11 @@ async function processIncomingMessage(
       }
     }
     // Restore the verified result-image price if a later formatter replaced it.
-    if(approvedPricingDecision?.source==="customer_delivered_result_price" &&
+    // Returning current offers and delivered clarification selections share
+    // the same final protection; only an already approved, current quote
+    // may supersede an unrelated conversational formatter.
+    if(["customer_delivered_result_price","customer_returning_current_offer",
+        "customer_current_offer_clarification"].includes(approvedPricingDecision?.source) &&
        !flagged&&!reviewRequired&&!bookingReady&&!urgentSafety&&!keywordReason&&!marketingStopQuestion&&
        !isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)&&
        !staffPriceConflict&&!rejectedModelPricing&&!unresolvedAssessmentPrice&&!rm68CampaignContinuationTextOnly&&
@@ -4038,7 +4051,8 @@ async function processIncomingMessage(
           mediaLanguage==="en"?"Our centre needs to confirm the current promotional price first 😊":"目前的优惠价格需要由门店重新确认哦 😊";
         reviewContinuationTextOnly=true;priceQuery=false;packageQuery=false;
       }
-      replyOverrideAudit.change("verifiedDeliveredResultPriceContinuity",before,reply);
+      replyOverrideAudit.change(approvedPricingDecision.source==="customer_delivered_result_price"
+        ? "verifiedDeliveredResultPriceContinuity" : "verifiedCurrentOfferPriceContinuity",before,reply);
     }
     // Final append-only recovery: a later verified price formatter may have
     // discarded an earlier address or hours answer. Do not alter commercial
