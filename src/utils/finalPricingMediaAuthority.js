@@ -1,6 +1,6 @@
 "use strict";
 
-const {verifiedPricesForService,isSafeUnquotedReply,verifiedSharedFacialOffer,hasSharedFacialOfferMarker,localizedPriceServiceName}=require("./verifiedPriceReply");
+const {hasMismatchedPackageQuantity,verifiedPricesForService,isSafeUnquotedReply,verifiedSharedFacialOffer,hasSharedFacialOfferMarker,localizedPriceServiceName}=require("./verifiedPriceReply");
 const {monetaryClaims,normalizeMoneyText,configuredPackageMoney}=require("./myrAmountClaims");
 const {getActivePromotions,promotionPackages}=require("./activePromotion");
 const {serviceCandidates,findServicesInText}=require("./conversationPromptContext");
@@ -56,6 +56,7 @@ function approvedPackagePricesCurrent(decision,promotions,now=Date.now()){
 // Configured service aliases and localized names prevent cross-treatment quotes.
 function finalApprovedQuoteStatus(reply,decision,{promotions=[],services=[],serviceAliases=[],now=Date.now()}={}){
   if(!Array.isArray(decision?.prices)||!decision.prices.length)return "not_applicable";
+  if(decision.source==="numbered_price_menu" && hasMismatchedPackageQuantity(reply,decision.prices))return "unverified";
   const claims=monetaryClaims(reply);
   if(!claims.length)return isSafeUnquotedReply(reply)?"safe_unquoted":"unverified";
   const text=normalizeMoneyText(reply);
