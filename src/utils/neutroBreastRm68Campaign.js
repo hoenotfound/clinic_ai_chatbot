@@ -104,6 +104,11 @@ function isCampaignOpening(text) {
   const raw = String(text || "");
   const {valid,campaign}=rm68CampaignSettings();
   // Retain legacy recognition for already delivered campaign conversations.
+  // A model-authored greeting/help paragraph is not campaign evidence on
+  // its own. Recognize only a complete approved dated block with validated
+  // non-factual framing, including a trailing help question.
+  if(valid && ["both","dec6"].some(day=>Object.entries(campaign.firstReply[day]).some(([language,copy])=>
+    require("./verifiedCopyPersonalization").verifiedCopyWithNaturalFraming(raw,copy,language))))return true;
   if(valid && ["both","dec6"].some(day=>
     Object.values(campaign.firstReply[day]).some(copy=>normalize(copy)===normalize(raw) || (raw.includes("\n\n") && normalize(raw.split("\n\n").slice(1).join("\n\n"))===normalize(copy)))))return true;
   return (raw.includes(INTRO_MARKER) && raw.includes("首次体验只需 RM68") &&
@@ -458,7 +463,8 @@ function selectCampaignReply({reply,fallback,history,customerText,language,now=D
     // booking permission. Preserve only fact-equivalent, localized wording.
     if(preserveNaturalReply &&
        !require("./replyLanguageGuard").clearReplyLanguageMismatch(value,locale) &&
-       require("./verifiedSpecialReply").verifiedEquivalentReply(value,fallback,{strictCourtesy:true}))return reply;
+       (require("./verifiedSpecialReply").verifiedEquivalentReply(value,fallback,{strictCourtesy:true}) ||
+        require("./verifiedCopyPersonalization").verifiedCopyWithNaturalFraming(value,fallback,locale)))return reply;
     return fallback;
   }
   // An affirmative opening can turn a qualified availability answer into
