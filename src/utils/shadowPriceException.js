@@ -186,11 +186,17 @@ function resolveDirectCustomerPackageRequest({
 }
 function resolvePreviouslyQuotedSessionPrice({
   customerText, conversationHistory, services, serviceAliases, promotions, now=Date.now(),
+  allowDeliveredBareConfirmation=false,
 } = {}) {
   const confirmation = priorQuoteConfirmationPart(customerText);
   if (!confirmation) return null;
-  const found = PRIOR_QUOTED_SESSION_PRICE.exec(confirmation);
-  if (!found || !PRICE_CONFIRMATION_QUESTION.test(confirmation)) return null;
+  // A bare "一次388" is a confirmation only inside a fresh, verified,
+  // customer-led session with the exact amount previously delivered.
+  const bare=allowDeliveredBareConfirmation &&
+    /^(?:一|1)次\s*(?:是|要)?\s*(?:RM|MYR)?\s*([1-9]\d{1,4})[\s?？。!！]*$/iu.exec(confirmation.normalize("NFKC"));
+  const found = bare || PRIOR_QUOTED_SESSION_PRICE.exec(confirmation);
+  if (!found || (!bare && !PRICE_CONFIRMATION_QUESTION.test(confirmation))) return null;
+  if(allowDeliveredBareConfirmation&&!recentVerifiedPricingSession(conversationHistory,customerText,now))return null;
   const amount = Number(found[1]);
   const turns = Array.isArray(conversationHistory) ? conversationHistory : [];
   const before = turns.slice(0, -1);
@@ -222,6 +228,7 @@ function resolvePreviouslyQuotedSessionPrice({
   const quotePattern = new RegExp("\\b(?:RM|MYR)\\s*" + amount + "\\b", "iu");
   const assistantQuote = before.slice(selectedAt + 1).some(turn => {
     if (turn?.role !== "assistant" || isVerifiedStaffTurn(turn)) return false;
+    if(allowDeliveredBareConfirmation&&(turn.pricingDeliveredBotMessage!==true||turn.verifiedOutboundImageUrl))return false;
     const message = pricingMessageText(turn);
     if (!message.includes(service.name)) return false;
     if (prices.length === 1) return quotePattern.test(message);
