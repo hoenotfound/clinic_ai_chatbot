@@ -2421,7 +2421,11 @@ async function processIncomingMessage(
     // Recover only independently established, isolated price enquiries.
     const deliveredResultInformationReview = flagged && reviewRequired && reviewType==="information" &&
       !languageReviewRequired && !clinicalAcknowledgement;
-    let deliveredResultPriceCandidate = aiPricingEnabled && (!flagged || deliveredResultInformationReview) &&
+    let deliveredResultPriceHistory=commercialHistory;
+    const recoverDeliveredResultPrice=history=>resolveDeliveredResultPrice({customerText:text,conversationHistory:history,
+          services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
+          resultMedia:clinicConfig.resultMedia,complimentaryAssessmentExperienceEnabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true});
+    const deliveredResultEligible = aiPricingEnabled && (!flagged || deliveredResultInformationReview) &&
       !urgentSafety && !keywordReason && !marketingStopQuestion && !isActiveSafetyConcern(text) &&
       !hasClinicalMediaRisk(text) && !isExplicitStaffRequest(text) && !fixedAdFirstReply &&
       !verifiedFirstReadableAd && !twoTreatmentQuote && !numberedPricingSelection && !scopedPackagePrice &&
@@ -2433,12 +2437,12 @@ async function processIncomingMessage(
     if(deliveredResultPriceCandidate && (deliveredResultInformationReview || bookingReady || modelPricingStage==="subsequent_session")){
       const evidence=await readRoutineReviewEvidence();
       const proof=resolveApprovedPricingAssessment({mode:"enabled",aiDecision:deliveredResultPriceCandidate,
-        customerText:text,conversationHistory:commercialHistory,services:clinicConfig.services,
+        customerText:text,conversationHistory:deliveredResultPriceHistory,services:clinicConfig.services,
         serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,resultMedia:clinicConfig.resultMedia,
         complimentaryAssessmentExperienceEnabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true});
       if(evidence?.pendingClinicalReview===false && proof.decision && !acceptedStaffOffer &&
           !hasConflictingStaffPrice({treatment:deliveredResultPriceCandidate.treatment,
-            conversationHistory:commercialHistory,services:clinicConfig.services,
+            conversationHistory:deliveredResultPriceHistory,services:clinicConfig.services,
             serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions})){
         flagged=false;reviewRequired=false;reviewType=null;bookingReady=false;
         serviceQuery=false;serviceQuerySource=null;priceQuery=true;packageQuery=false;
@@ -2490,7 +2494,7 @@ async function processIncomingMessage(
       shadowException: shadowPriceException,
       scopedPackageDecision: scopedPackagePrice,
       numberedMenuDecision: numberedPricingDecision,
-      customerText: text, conversationHistory: protectedEngagedPrice ? engagedPriceHistory : commercialHistory,
+      customerText: text, conversationHistory: protectedEngagedPrice ? engagedPriceHistory : protectedDeliveredResultPrice ? deliveredResultPriceHistory : commercialHistory,
       services: clinicConfig.services, serviceAliases: clinicConfig.serviceAliases,
       resultMedia: clinicConfig.resultMedia,
       flagged, bookingReady, keywordReason, marketingStopQuestion,
@@ -2601,7 +2605,7 @@ async function processIncomingMessage(
       !isActiveSafetyConcern(text) && !fixedAdFirstReply && !twoTreatmentQuote &&
       !isExplicitStaffRequest(text) && modelPricingStage !== "subsequent_session" &&
       Boolean(conflictTreatment) && hasConflictingStaffPrice({
-        treatment:conflictTreatment,conversationHistory: protectedEngagedPrice ? engagedPriceHistory : commercialHistory,
+        treatment:conflictTreatment,conversationHistory: protectedEngagedPrice ? engagedPriceHistory : protectedDeliveredResultPrice ? deliveredResultPriceHistory : commercialHistory,
         services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
         promotions:clinicConfig.promotions,
       });
