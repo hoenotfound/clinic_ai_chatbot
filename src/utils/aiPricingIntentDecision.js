@@ -214,6 +214,7 @@ function isShortAdTreatmentPriceQuestion(text, { allowNaturalFee = false } = {})
   // A price objection, free assessment fee or broad catalogue enquiry does
   // not become a treatment-price question merely by mentioning "价钱".
   return isStandalonePriceQuestion(current) ||
+    (allowNaturalFee === true && isGenericChineseFeeQuestion(current)) ||
     (allowNaturalFee === true && AD_NATURAL_TREATMENT_FEE.test(current) &&
       hasExplicitPriceRequest(current) && !isPurePriceObjection(current)) ||
     AD_TREATMENT_PRICE_QUESTION.test(current) ||
@@ -289,25 +290,28 @@ function verifiedMetaAdPriceAnchor({
   const activeNames = new Set(getActivePromotions(promotions, new Date(now))
     .filter(p => p?.sendOnPriceQuery === true).map(p => p.linkedService));
   let hint = hasHint ? metaAdContext.serviceHint : null;
-  // A first-touch first-trial price enquiry can refer to a clearly titled
-  // offer in the actual ad body, even if its headline names an unpriced
-  // technique. Require an explicit bracketed offer title, exactly one
-  // advertised priced service and no previous customer/staff interaction.
-  // Never promote a CRM label, a model guess or a generic multi-service ad.
-  const firstTurn = Array.isArray(conversationHistory) &&
-    conversationHistory.length === 1 &&
-    conversationHistory[0]?.role === "user";
-  if (firstTurn && isFirstTrialAmountQuestion(customerText) &&
-      (!hint || (services.some(s => s?.name === hint) && !activeNames.has(hint)))) {
+  const headlineServices = matchingMetaAdCreativeServices(
+    {headline:metaAdContext.headline},services,serviceAliases);
+  let recoveredOffer = false;
+  // Recover the advertised primary offer from its explicit introduction,
+  // not from formatting, lead labels or the model's guess. A unique priced
+  // mention somewhere in a generic educational ad is not sufficient.
+  // The existing current enquiry and timestamped thread checks below still
+  // apply to every language and every customer turn.
+  if (!hint || (services.some(s => s?.name === hint) &&
+      !activeNames.has(hint) && headlineServices.includes(hint))) {
     const body = String(metaAdContext.body || "");
-    const titled = [...body.matchAll(/【([^】]{1,80})】/gu)]
-      .flatMap(m => matchingMetaAdCreativeServices({body:m[1]}, services, serviceAliases))
-      .filter(service => activeNames.has(service));
-    const named = [...new Set(titled)];
+    const offered = [...body.matchAll(/(?:特别为[^。！？!?]{0,40}准备了?|特别准备了?|特別為[^。！？!?]{0,40}準備了?|特別準備了?|推出|主打|(?:现|現)推出|\b(?:introducing|we (?:offer|present|introduce)|our (?:featured|special) (?:offer|package|treatment)(?: is)?|kami (?:menawarkan|memperkenalkan)|pakej (?:istimewa|promosi))\b)\s*[:：]?\s*([^。！？!?；;\n]{1,100})/giu)]
+      .map(m => m[1].split(/[】】✅✔️]/u)[0]);
+    const named = [...new Set(offered.flatMap(title =>
+      matchingMetaAdCreativeServices({body:title},services,serviceAliases)))];
     const creativePriced = matchingMetaAdCreativeServices(metaAdContext, services, serviceAliases)
       .filter(service => activeNames.has(service));
     if (named.length === 1 && creativePriced.length === 1 &&
-        named[0] === creativePriced[0]) hint = named[0];
+        named[0] === creativePriced[0]) {
+      hint = named[0];
+      recoveredOffer = true;
+    }
   }
   const adService = services.filter(s =>
     String(s?.name || "").trim() === hint);
@@ -327,6 +331,7 @@ function verifiedMetaAdPriceAnchor({
   if (name === "骨盆调理" &&
       differentBodyService.test(current) && !pelvicMention.test(current)) return null;
   if (!isShortAdTreatmentPriceQuestion(current, { allowNaturalFee: true }) ||
+      (recoveredOffer && /(?:第二次|下次|之后|之後|后续|後續|\b(?:next|second|subsequent|repeat)\s+(?:session|visit|treatment)|\b(?:normal|regular)\s+(?:price|rate)|\b(?:sesi|rawatan)\s+(?:kedua|seterusnya)\b)/iu.test(current)) ||
       UNRELATED.test(current) ||
       hasClinicalMediaRisk(current) || REFUSAL.test(current) ||
       RESET.test(current) || AD_BROAD_TOPIC.test(current) ||
@@ -385,6 +390,7 @@ function verifiedMetaAdPriceAnchor({
     if (turn.role === "assistant") {
       if (turn.pricingStaffAuthored === true ||
           STAFF_PREFIX.test(String(turn.content || "").trim())) return null;
+      if (recoveredOffer && assistantIntroducesCompetingPaidService(turn,name,candidates)) return null;
       continue;
     }
     if (i === history.length - 1) continue;
@@ -392,6 +398,7 @@ function verifiedMetaAdPriceAnchor({
     if (previousCustomers > 8) return null;
     const prior = String(turn.content || "").trim();
     if (!prior || RESET.test(prior) || REFUSAL.test(prior) ||
+        (recoveredOffer && /(?:其他护理|其他護理|别的护理|別的護理|\b(?:other|different)\s+(?:care|service|treatment)\b)/iu.test(prior)) ||
         AD_BROAD_TOPIC.test(prior) || AD_NEGATED_TOPIC.test(prior) ||
         hasClinicalMediaRisk(prior) || !allowedMentions(prior)) return null;
     // A fascia/neck/shoulder-specific enquiry is not a pelvic selection
@@ -490,6 +497,8 @@ function resolveAiPricingDecision({
   const monetary = Boolean((currentOfferService && !explicitOptions) || clarifiedPriceService || concernContinuation || bothContinuation) ||
     (explicitAmount && (priceQuery === true || hasExplicitPriceRequest(current))) ||
     (isStandalonePriceQuestion(current) && priceQuery === true) ||
+    (allowVerifiedAdPricing && hasExplicitPriceRequest(current) &&
+      isShortAdTreatmentPriceQuestion(current,{allowNaturalFee:true})) ||
     (isContinuedTreatmentPriceQuestion(current) && hasExplicitPriceRequest(current));
   const type = monetary ? "price" :
     allowOfferEnquiries && explicitOptions &&
@@ -1426,6 +1435,9 @@ function shouldBlockRejectedModelPricing({mode,modelIntent,semanticCandidate,
       .filter(p=>p.linkedService===modelIntent.treatment && p.sendOnPriceQuery===true);
     if(active.length===1 && promotionPackages(active[0]).length>1) return true;
   }
+  // An independently revalidated ad title can correct a model-only generic
+  // headline label, but never override a specific package or competing service.
+  if (legacy?.source==="meta_ad" && legacy.verifiedAdEchoServices?.includes(modelIntent.treatment)) return false;
   return Boolean(legacy && modelIntent.treatment && legacy.treatment!==modelIntent.treatment);
 }
 
