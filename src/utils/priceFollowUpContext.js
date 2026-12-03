@@ -78,7 +78,22 @@ function isVerifiedStaffTurn(turn) {
 // the CUSTOMER selected. That is not a second paid-treatment recommendation.
 // Accept this one narrow exception only when the same assistant reply also
 // names the chosen treatment. A different paid service still breaks context.
+// A delivered explanation of the practitioner's initial assessment is not
+// a new paid-service recommendation. Do not treat an actual standalone
+// introductory offer, quoted fee, different treatment or staff text this way.
+function isVerifiedRoutineAssessmentStep(turn,candidates){
+  if(turn?.role!=="assistant"||turn.pricingDeliveredBotMessage!==true||
+     turn.verifiedOutboundImageUrl||isVerifiedStaffTurn(turn))return false;
+  const copy=pricingMessageText(turn);
+  const names=[...new Set(findServicesInText(copy,candidates))];
+  return names.length===1&&names[0]==="1对1体态评估"&&
+    /\b(?:practitioner|therapist)\s+will\s+first\s+(?:do|carry out|conduct|perform|provide)\b[^.!?]{0,100}\b(?:posture|body)\s+assessment\b/iu.test(copy)&&
+    /\b(?:to\s+(?:see|understand|assess|evaluate|identify|determine)|so\s+(?:we|they)\s+can)\b/iu.test(copy)&&
+    !/(?:\b(?:RM|MYR)\s*\d|\b(?:free|complimentary|fee|fees|charges?|price|cost|separate|different treatment|another treatment|also offer|package)\b|免费|免費|收费|收費|另外|配套)/iu.test(copy);
+}
+
 function assistantIntroducesCompetingPaidService(turn, chosenService, candidates) {
+  if(chosenService!=="1对1体态评估"&&isVerifiedRoutineAssessmentStep(turn,candidates))return false;
   const message = pricingMessageText(turn);
   // "产后体态改变" describes a possible concern, not a customer or bot
   // selection of the separately configured "产后调理" paid treatment.
@@ -522,7 +537,7 @@ function resolveVerifiedPriceFollowUpService({
 module.exports = {
   isContextualPriceReference, isContinuedTreatmentPriceQuestion,
   pricingMessageText, isVerifiedStaffTurn, isRecentPricingThread,
-  assistantIntroducesCompetingPaidService,
+  assistantIntroducesCompetingPaidService, isVerifiedRoutineAssessmentStep,
   resolveContinuedTreatmentPriceService, resolveVerifiedPriceFollowUpService,
   resolveRecentFirstTreatmentPriceService, resolveBookingResponsePriceService,
   resolveAnsweredConcernPriceService, resolveAnsweredConcernBothContinuation,
