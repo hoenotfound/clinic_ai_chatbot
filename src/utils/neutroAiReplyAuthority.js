@@ -206,6 +206,15 @@ function reviewQuestionSlot(question){
   if(REVIEW_TREATMENT.test(q)&&/(?:哪|什么|甚麼|还是|還是|类型|類型|种类|種類|\b(?:what|which|type|kind|or|apa|jenis|atau)\b)/iu.test(q))return "type";
   return null;
 }
+function hasKnownReviewTreatment(value){
+  const text=String(value||"").normalize("NFKC").trim();
+  if(!REVIEW_TYPE_DETAIL.test(text))return false;
+  // Keep explicit patient history distinct from exclusions, speculation,
+  // interest, questions and uncertainty. Conservative false negatives ask
+  // for clarification rather than treating an unknown procedure as known.
+  if(/(?:不是|并非|並非|没有做|沒有做|没做|沒做|未做|不清楚|不知道|不确定|不確定|不记得|不記得|想了解|想做|想试|想試|考虑|考慮|请问|請問|适合|適合|可以|能不能|会不会|會不會|假如|如果|可能|\b(?:not|never|don't know|do not know|unsure|uncertain|not sure|maybe|might|want|interested|consider|could|should|would|can|whether|what|which|is it|if|suitable|prefer|bukan|tidak|tak|belum|mungkin|nak|ingin|berminat|sesuai|adakah|boleh|kalau|jika)\b)/iu.test(text))return false;
+  return true;
+}
 function recentTreatmentReviewContext(context,current){
   const turns=(Array.isArray(context.history)?context.history:[]).filter(t=>
     ["user","assistant"].includes(t?.role)&&typeof t.content==="string").slice(-10);
@@ -240,7 +249,7 @@ function recentTreatmentReviewContext(context,current){
   for(const value of userFacts){
     // A question mentioning alternatives is not proof of an answered field.
     const declarative=value.split(/[\n。.!！?？，,；;]/u).filter(part=>part.trim()&&!/(?:还是|還是|或者|是否|吗|嗎|\b(?:or|whether|can i|could i|should i|boleh tak|atau)\b)/iu.test(part));
-    if(declarative.some(v=>REVIEW_TYPE_DETAIL.test(v)))facts.add("type");
+    if(declarative.some(hasKnownReviewTreatment))facts.add("type");
     if(declarative.some(v=>REVIEW_TIME_DETAIL.test(v)))facts.add("timing");
     if(declarative.some(v=>REVIEW_SYMPTOM.test(v)&&/(?:没有|沒有|没|沒|无|無|还有|還有|已经|已經|不痛|不舒服|有点|有點|\b(?:no|not|still|have|had|none|gone|tidak|tiada|masih|sudah)\b)/iu.test(v)))facts.add("symptoms");
   }
@@ -254,7 +263,7 @@ function recentTreatmentReviewContext(context,current){
     const v=a.content.trim(),slot=reviewQuestionSlot(q.content);
     if(v.length>100||REVIEW_QUESTION.test(v)||/(?:不知道|不清楚|不记得|不記得|想|只是|瘦|改善|肚腩|\b(?:not sure|don't know|want|goal|slim|improve|tak tahu|nak|kurangkan)\b)/iu.test(v))continue;
     if(slot==="symptoms"&&(/^(?:有|没有|沒有|没|沒|无|無|是|不是|yes|no|none|ada|tiada|tak ada)[。.!！\s]*$/iu.test(v)||REVIEW_SYMPTOM.test(v)))facts.add(slot);
-    if(slot==="type"&&REVIEW_TYPE_DETAIL.test(v))facts.add(slot);
+    if(slot==="type"&&hasKnownReviewTreatment(v))facts.add(slot);
     if(slot==="timing"&&REVIEW_TIME_DETAIL.test(v))facts.add(slot);
   }
   return facts;
