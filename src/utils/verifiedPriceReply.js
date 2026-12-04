@@ -390,14 +390,16 @@ function nonPriceExplanation(reply,{strictClaims=false}={}) {
   const clauses = String(reply || "").split(/\n+|(?<=[。！？!?])\s*/u);
   const kept = clauses.map((line) => line.trim()).filter((line) =>
     line && !MEDIA_SEND_PROMISE.test(line) &&
-    // A bare commercial menu introduction is not an explanation. Retain
-    // substantive package details, never append an empty second heading.
-    !/^(?:[^:\n：]{0,90})(?:套餐|配套|packages?|offers?|pakej)(?:[^:\n：]{0,35})[:：]\s*$/iu.test(line) &&
     (!strictClaims || (!hasComplimentaryPriceClaim(line) && !hasUnsupportedOutcomePromise(line) && !hasClinicalMediaRisk(line) &&
       !scanMyrAmounts(line).length && !require("./unconfirmedMediaPromiseGuard").claimsMediaWasOrWillBeSent(line))) &&
     !hasCommercialReplyContent(line) && !hasTreatmentPriceContent(line) &&
     !/(?:[价價][钱錢格位]|收费|收費|费用|費用|原价|原價|优惠|優惠|折扣|voucher|discount|\b(?:price|pricing|cost|harga|promosi)\b)/iu.test(line)
   );
+  // Only remove a dangling menu introduction AFTER commercial cleanup.
+  // A heading followed by retained inclusions (e.g. Package A 包含：) is
+  // meaningful context, not an empty price heading. Leave legacy unchanged.
+  const emptyMenuHeading = /^(?:[^:\n：]{0,90})(?:(?:套餐|配套)(?:有|如下|包括以下)|(?:packages|offers)\s+(?:are|include the following)|(?:pakej|tawaran)\s+(?:adalah|seperti berikut))\s*[:：]$/iu;
+  if(strictClaims)while(kept.length&&emptyMenuHeading.test(kept.at(-1)))kept.pop();
   // The AI-first formatter removes unsupported claims, not valid information.
   // Every retained clause has passed the same checks; a fixed three-line or
   // character limit can silently remove verified package inclusions or cut
