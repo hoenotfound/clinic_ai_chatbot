@@ -398,7 +398,7 @@ function nonPriceExplanation(reply,{strictClaims=false}={}) {
   // Only remove a dangling menu introduction AFTER commercial cleanup.
   // A heading followed by retained inclusions (e.g. Package A 包含：) is
   // meaningful context, not an empty price heading. Leave legacy unchanged.
-  const emptyMenuHeading = /^(?:[^:\n：]{0,90})(?:(?:套餐|配套)(?:有|如下|包括以下)|(?:packages|offers)\s+(?:are|include the following)|(?:pakej|tawaran)\s+(?:adalah|seperti berikut))\s*[:：]$/iu;
+  const emptyMenuHeading = /^(?:[^:\n：]{0,90})(?:(?:套餐|配套)(?:有|如下|包括以下)|(?:packages|offers)\s+(?:are|include the following)|(?:pakej|tawaran)\s+(?:(?:kami|kita|ini|semasa|terkini)\s+){0,2}(?:adalah|seperti berikut))\s*[:：]$/iu;
   if(strictClaims)while(kept.length&&emptyMenuHeading.test(kept.at(-1)))kept.pop();
   // The AI-first formatter removes unsupported claims, not valid information.
   // Every retained clause has passed the same checks; a fixed three-line or
