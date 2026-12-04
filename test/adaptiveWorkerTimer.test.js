@@ -262,3 +262,30 @@ test("trigger follows the timer that wins when wakes arrive during a run", async
   await timers.advance(0);
   assert.equal(triggers.at(-1), "receipt");
 });
+
+test("wake deadlines stay absolute during a long running worker", async () => {
+ for (const elapsed of [20000,40000]) {
+  const timers=fakeTimers();
+  let release,runs=0;
+  const gate=new Promise(resolve=>{release=resolve;});
+  const worker=createAdaptiveWorkerTimer({
+   run:async()=>{if(++runs===1)await gate;},
+   delayForResult:()=>null,...timers,
+  });
+  worker.start();
+  const advancing=timers.advance(0);
+  await Promise.resolve();
+  worker.wake(30000);
+  await timers.advance(10000);
+  worker.wake(25000); // later absolute deadline, despite shorter relative delay
+  await timers.advance(elapsed-10000);
+  release();
+  await advancing;
+  if(elapsed<30000){
+   assert.equal(worker.state().dueAt,30000);
+   await timers.advance(30000-elapsed);
+  }
+  assert.equal(runs,2,"overdue wake runs as soon as the current job completes");
+  worker.stop();
+ }
+});
