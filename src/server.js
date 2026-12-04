@@ -40,7 +40,7 @@ const { resolveClarifiedPriceService } = require("./utils/priceClarificationCont
 const { resolveNumberedPricingMenuSelection } = require("./utils/numberedPricingMenuSelection");
 const { resolveShadowPriceException, recentVerifiedPricingSession } = require("./utils/shadowPriceException");
 const { clarifyFreeAssessmentAndPaidTrial } = require("./utils/returningTrialPriceContext");
-const {isGenericCurrentCommercialQuestion,isGenericCurrentPromotionQuestion,resolveReturningCurrentOfferDecision}=require("./utils/currentOfferEnquiry");
+const {isGenericCurrentCommercialQuestion,isGenericCurrentPromotionQuestion,isUnansweredOfferCallback,resolveReturningCurrentOfferDecision}=require("./utils/currentOfferEnquiry");
 const { resolveTwoTreatmentPriceReply, resolveFacialCategoryPriceReply,
   resolveVerifiedStaffFacialPriceReply, canRecoverTwoPriceInformationReview } = require("./utils/priceConversationRecovery");
 const { resolveNeutroPostpartumBudgetQuote } = require("./utils/neutroPostpartumBudgetQuote");
@@ -87,7 +87,7 @@ const { categorizeAiReview, hasClinicalMediaRisk, isUrinaryLeakageConcern,
   isBreastLumpConcern } =
   require("./utils/aiReviewPolicy");
 const { isComplimentaryAssessmentFeeQuestion, complimentaryAssessmentFeeReply, ambiguousAssessmentOrTreatmentFeeReply, unresolvedIntroAssessmentPriceReference, introAssessmentPriceClarification } = require("./utils/complimentaryAssessmentExperience");
-const { isUnanswerableCustomerReply } = require("./utils/aiSilentReviewPolicy");
+const { isUnanswerableCustomerReply, isIncompleteAnswer } = require("./utils/aiSilentReviewPolicy");
 const {recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,resolveReviewAcknowledgement,canHonorNoReply,salesFollowUpIntent,persistSalesFollowUpIntent,createReplyOverrideAudit,createClinicalReviewEvidenceReader}=require("./utils/neutroAiReplyAuthority");
 const { resolveNeutroFacialDeviceReview } = require("./utils/neutroFacialDeviceReview");
 const { isSimpleGreeting, safeGreetingReply } = require("./utils/simpleGreetingReviewRecovery");
@@ -1795,7 +1795,22 @@ async function processIncomingMessage(
             !campaignHasVerifiedNewService({history:commercialHistory,customerText:text,services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,resolveService:safeServiceFromCustomer}) ? campaignDay() : null,
         };
         const rawAiReply = await ai.getReply(modelReplyHistory, replyOptions);
-        const parsedReply = parseAiReplyResult(rawAiReply);
+        let parsedReply = parseAiReplyResult(rawAiReply);
+        // One bounded regeneration of an unusable normal draft. Keep the
+        // same trusted history and full downstream validation; never retry
+        // an explicit clinical/staff/booking outcome as a normal reply.
+        if(naturalReplyAuthority && parsedReply.outcome==="normal" &&
+          !keywordReason&&!urgentSafety&&!marketingStopQuestion&&!hasClinicalMediaRisk(text)&&
+          !isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&
+          isIncompleteAnswer(parsedReply.text,text)&&(!canSendAutomatedReply||canSendAutomatedReply())){
+          try{
+            const retry=parseAiReplyResult(await ai.getReply(modelReplyHistory,replyOptions));
+            if(retry.structured===true&&!isIncompleteAnswer(retry.text,text)){
+              parsedReply=retry;
+              replyOverrideAudit.note("incompleteModelAnswerRegenerated");
+            }
+          }catch(error){console.warn("[AI reply] incomplete-answer retry failed",error?.code||"unknown");}
+        }
         const modelLanguage = verifiedModelLanguageRequest(text,replyOptions.languageRequestCandidate,parsedReply.details);
         if (modelLanguage) {
           mediaLanguage=modelLanguage;
@@ -2178,7 +2193,8 @@ async function processIncomingMessage(
     const currentPromotionEnquiry=aiPricingEnabled && clinicConfig.aiPricingOfferEnquiriesEnabled===true &&
       (!flagged||(reviewRequired&&reviewType==="information"&&!languageReviewRequired&&!clinicalAcknowledgement))&&
       !keywordReason&&!urgentSafety&&!marketingStopQuestion&&!hasClinicalMediaRisk(text)&&
-      !isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&isGenericCurrentCommercialQuestion(text);
+      !isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&
+      (isGenericCurrentCommercialQuestion(text)||isUnansweredOfferCallback(text));
     let returningPricingHistory = null;
     let returningCurrentOfferHistory = null;
     if (["shadow","enabled"].includes(aiPricingMode) &&
@@ -2646,7 +2662,7 @@ async function processIncomingMessage(
       !acceptedStaffOffer &&
       // Do not turn a possibly real repeat-visit price request into a new
       // first-trial promotion. Only explicit current promo intent overrides it.
-      (modelPricingStage!=="subsequent_session"||isGenericCurrentPromotionQuestion(text))
+      (modelPricingStage!=="subsequent_session"||isGenericCurrentPromotionQuestion(text)||isUnansweredOfferCallback(text))
       ? resolveReturningCurrentOfferDecision({customerText:text,conversationHistory:returningCurrentOfferHistory,
         services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
         allowOfferEnquiries:true}) : null;
@@ -4301,6 +4317,15 @@ async function processIncomingMessage(
           }
         }
       }
+    }
+    // A later text cleanup can remove the substance of an otherwise valid
+    // draft. Do not send an emoji or empty heading as a completed answer.
+    if(naturalReplyAuthority&&!flagged&&!reviewRequired&&!bookingReady&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
+      isIncompleteAnswer(reply,text)){
+      await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),"information",{unansweredOnly:true});
+      replyOverrideAudit.note("incompleteFinalAnswerStaffReview");
+      replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"review_required"});
+      return {wasFirstMessage,keywordReason};
     }
     // The normal final quote validator has run. Existing unresolved clinical
     // review remains a text-only constraint, not a price authorization.
