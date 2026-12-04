@@ -12,7 +12,7 @@ const {
 const { resolveClarifiedPriceService } = require("./priceClarificationContext");
 const { resolveAiPricingDecision, verifiedMetaAdPriceAnchor } = require("./aiPricingIntentDecision");
 const { resolveIndependentRefusalPriceRequest } = require("./independentRefusalPriceRequest");
-const { verifiedPricesForService } = require("./verifiedPriceReply");
+const { verifiedPricesForService, verifiedSharedFacialOffer, sharedFacialOfferReply } = require("./verifiedPriceReply");
 const { safeServiceFromCustomer } = require("./initialOfferReplyGuard");
 const { resolveReturningFirstTrialPriceService } = require("./returningTrialPriceContext");
 const {
@@ -194,7 +194,13 @@ function resolvePreviouslyQuotedSessionPrice({
   // customer-led session with the exact amount previously delivered.
   const bare=allowDeliveredBareConfirmation &&
     /^(?:一|1)次\s*(?:是|要)?\s*(?:RM|MYR)?\s*([1-9]\d{1,4})[\s?？。!！]*$/iu.exec(confirmation.normalize("NFKC"));
-  const found = bare || PRIOR_QUOTED_SESSION_PRICE.exec(confirmation);
+  // A shared facial offer is two different treatments, not two visits.
+  // Recover only an explicit question matching the immediately preceding
+  // delivered, independently configured combination quote.
+  const sharedQuestion = /^(?:so\s+|is\s+it\s+)?(?:RM|MYR)?\s*([1-9]\d{1,5})\s*(?:for\s+(?:2|two|both)\s*(?:times|sessions|treatments|visits)|(?:两|兩|二|2)\s*(?:次|项|項)(?:护理|護理)?|untuk\s+(?:2|dua)\s*(?:kali|sesi|rawatan))\s*[?？]$/iu.exec(String(customerText||"").trim());
+  const shared = sharedQuestion && verifiedSharedFacialOffer(promotions,now);
+  if(sharedQuestion && (!shared || shared.price !== "RM"+sharedQuestion[1]))return null;
+  const found = sharedQuestion || bare || PRIOR_QUOTED_SESSION_PRICE.exec(confirmation);
   if (!found || (!bare && !PRICE_CONFIRMATION_QUESTION.test(confirmation))) return null;
   if(allowDeliveredBareConfirmation&&!recentVerifiedPricingSession(conversationHistory,customerText,now))return null;
   const amount = Number(found[1]);
@@ -216,6 +222,20 @@ function resolvePreviouslyQuotedSessionPrice({
     break;
   }
   if (!service) return null;
+  if(sharedQuestion){
+    const session=recentVerifiedPricingSession(turns,customerText,now);
+    if(!session || !session.includes(before[selectedAt]) || !shared.services.includes(service.name) ||
+       session.some(t=>t.role==="user"&&hasClinicalMediaRisk(pricingMessageText(t))))return null;
+    const earlier=session.slice(0,-1);
+    const previousCustomer=earlier.findLastIndex(t=>t.role==="user");
+    if(previousCustomer<0 || !hasExplicitPriceRequest(pricingMessageText(earlier[previousCustomer])))return null;
+    const answers=earlier.slice(previousCustomer+1);
+    const normalize=v=>String(v||"").normalize("NFKC").replace(/[😊🙂☺️]/gu,"").trim().replace(/\s+/gu," ").toLowerCase();
+    const canonical=["en","zh","ms"].map(l=>normalize(sharedFacialOfferReply(shared,l)));
+    const lastText=answers.filter(t=>t.role==="assistant"&&!t.verifiedOutboundImageUrl).at(-1);
+    if(lastText?.pricingDeliveredBotMessage!==true || !canonical.includes(normalize(pricingMessageText(lastText))) ||
+       answers.some(t=>t.role!=="assistant"||isVerifiedStaffTurn(t)))return null;
+  }
   const prices = verifiedPricesForService(
     service.name, promotions, customerText, turns,{now}
   );
@@ -226,7 +246,7 @@ function resolvePreviouslyQuotedSessionPrice({
   // customer is confirming. Promo original prices, staff captions and ads
   // are not evidence that the AI quoted this specific current offer.
   const quotePattern = new RegExp("\\b(?:RM|MYR)\\s*" + amount + "\\b", "iu");
-  const assistantQuote = before.slice(selectedAt + 1).some(turn => {
+  const assistantQuote = Boolean(sharedQuestion) || before.slice(selectedAt + 1).some(turn => {
     if (turn?.role !== "assistant" || isVerifiedStaffTurn(turn)) return false;
     if(allowDeliveredBareConfirmation&&(turn.pricingDeliveredBotMessage!==true||turn.verifiedOutboundImageUrl))return false;
     const message = pricingMessageText(turn);
@@ -246,6 +266,7 @@ function resolvePreviouslyQuotedSessionPrice({
   return Object.freeze({
     source: "confirmed_prior_quote", treatment: service.name,
     type: "price", prices: matched, clarifiedPriceService: null,
+    ...(sharedQuestion ? {sharedConfirmation:true} : {}),
   });
 }
 
