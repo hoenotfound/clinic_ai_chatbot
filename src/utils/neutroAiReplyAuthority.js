@@ -185,51 +185,120 @@ function independentlyCheckedNeutralReview(category,language,context={}){
 // Never the old repetitive sales-chat script.
 function safeReviewFailureReply(category,language="zh",{customerText,confirmedClinical=false}={}){
   const l=String(language).toLowerCase().slice(0,2);
-  if(category==="clinical"&&(confirmedClinical||hasClinicalMediaRisk(customerText)))return l==="en"?"A healthcare professional should assess whether this care is appropriate before you proceed.":l==="ms"?"Kesesuaian rawatan ini perlu dinilai oleh profesional kesihatan terlebih dahulu.":"这项护理是否适合你，需要先由专业人员评估哦。";
-  if(category==="clinical")return l==="en"?"Our practitioner will need to review the details of your concern.":l==="ms"?"Pengamal kami perlu menyemak butiran kebimbangan anda.":"您的情况需要请中医师进一步了解哦。";
+  if(category==="clinical")return l==="en"?"A healthcare professional should assess whether this care is appropriate before you proceed.":l==="ms"?"Kesesuaian rawatan ini perlu dinilai oleh profesional kesihatan terlebih dahulu.":"这项护理是否适合你，需要先由专业人员评估哦。";
   return l==="en"?"Our clinic team needs to confirm this detail for you.":l==="ms"?"Pihak pusat perlu mengesahkan butiran ini dahulu.":"这个细节需要请门店同事确认一下哦。";
 }
 
-// A review is a restriction on clinical clearance, not on gathering missing
-// facts. Keep this separate from the acknowledgement grammar: accept only
-// model-authored, question-only requests for relevant prior-treatment details.
-// The narrow grammar cannot assert suitability, recommend care or book it.
+// A clinical review prevents clearance and actions, not collection of facts.
+// Recognise question intent (type, timing, current symptoms), not a fixed
+// customer goal or a fixed sentence. Keep a conservative lexical boundary:
+// only fact-gathering vocabulary is permitted in these question clauses.
+const REVIEW_TREATMENT=/(?:体雕|體雕|塑形|溶脂|冷冻|冷凍|射频|射頻|护理|護理|疗程|療程|治疗|治療|手术|手術|注射|仪器|儀器|\b(?:body sculpting|contouring|fat freezing|treatment|procedure|surgery|injection|radiofrequency|massage|laser|hifu|botox|filler|rawatan|prosedur|pembedahan|suntikan|urut)\b)/iu;
+const REVIEW_PAST=/(?:上(?:个|個)?(?:星期|礼拜|禮拜|周|週|个月|個月)|之前|先前|昨天|前几天|前幾天|刚(?:刚|做|完成)|剛(?:剛|做|完成)|已经做|已經做|做过|做過|\b(?:last week|last month|yesterday|recently|previously|had|underwent|minggu lepas|minggu lalu|baru|sebelum ini|semalam|bulan lepas)\b)/iu;
+const REVIEW_TYPE_DETAIL=/(?:冷冻溶脂|冷凍溶脂|射频|射頻|超声|超聲|激光|镭射|鐳射|手法|按摩|抽脂|注射|电磁|電磁|\b(?:fat freezing|cryolipolysis|radiofrequency|rf|hifu|ultrasound|laser|massage|liposuction|botox|filler|injection|urut|laser|suntikan)\b)/iu;
+const REVIEW_SYMPTOM=/(?:酸痛|疼痛|不舒服|红肿|紅腫|淤青|瘀青|不适|不適|痛|肿|腫|\b(?:pain|soreness|redness|swelling|bruising|discomfort|sakit|bengkak|lebam|kemerahan|ketidakselesaan)\b)/iu;
+const REVIEW_TIME_DETAIL=/(?:上(?:个|個)?(?:星期|礼拜|禮拜|周|週)(?:[一二三四五六日天])?|昨天|前天|今天|[一二三四五六七八九十两兩\d]+(?:天|周|週|星期|礼拜|禮拜|个月|個月)前|\b(?:last (?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|yesterday|today|(?:\d+|one|two|three|four|five|six|seven) (?:days?|weeks?|months?) ago|minggu lepas|minggu lalu|semalam|hari ini)\b)/iu;
+const REVIEW_QUESTION= /[?？]/u;
+function reviewQuestionSlot(question){
+  const q=String(question||"").trim();
+  if(REVIEW_SYMPTOM.test(q))return "symptoms";
+  if(/(?:哪(?:一)?天|几时|幾時|何时|何時|什么时候|甚麼時候|什么时间|甚麼時間|多久|\b(?:when|how long ago|what day|bila|berapa lama)\b)/iu.test(q))return "timing";
+  if(REVIEW_TREATMENT.test(q)&&/(?:哪|什么|甚麼|还是|還是|类型|類型|种类|種類|\b(?:what|which|type|kind|or|apa|jenis|atau)\b)/iu.test(q))return "type";
+  return null;
+}
+function recentTreatmentReviewContext(context,current){
+  const turns=(Array.isArray(context.history)?context.history:[]).filter(t=>
+    ["user","assistant"].includes(t?.role)&&typeof t.content==="string").slice(-10);
+  // Caller histories normally include the current turn. Do not count it twice.
+  if(turns.at(-1)?.role==="user"&&turns.at(-1).content.trim()===current)turns.pop();
+  let anchor=-1;
+  for(let i=turns.length-1;i>=0;i--){
+    const t=turns[i];
+    if(t.role==="user"&&REVIEW_TREATMENT.test(t.content)&&REVIEW_PAST.test(t.content)){anchor=i;break;}
+  }
+  const ownAnchor=REVIEW_TREATMENT.test(current)&&REVIEW_PAST.test(current);
+  if(!ownAnchor){
+    const previous=turns.at(-1);
+    // Only inherit history within an active clarification exchange; an
+    // independent customer question or staff-authored turn is not an answer.
+    if(anchor<0||current.length>100||REVIEW_QUESTION.test(current)||
+       hasExplicitPriceRequest(current)||isExplicitStaffRequest(current)||
+       isActiveSafetyConcern(current)||previous?.role!=="assistant"||
+       previous.pricingStaffAuthored===true||
+       !REVIEW_QUESTION.test(previous.content))return null;
+    const lastSlot=reviewQuestionSlot(previous.content);
+    const oldGeneric=/(?:具体想了解护理的哪一方面|what you would like to know about the care|perkara yang ingin anda ketahui tentang rawatan)/iu.test(previous.content);
+    if(!lastSlot&&!oldGeneric)return null;
+    // No unrelated substantive customer enquiry between anchor and answer.
+    if(turns.slice(anchor+1).some(t=>t.role==="user"&&(REVIEW_QUESTION.test(t.content)||hasExplicitPriceRequest(t.content))))return null;
+  }
+  const related=anchor>=0?turns.slice(anchor):[];
+  const facts=new Set();
+  const userFacts=related.filter(t=>t.role==="user").map(t=>t.content).concat(current);
+  for(const value of userFacts){
+    // A question mentioning alternatives is not proof of an answered field.
+    const declarative=value.split(/[\n。.!！?？]/u).filter(part=>part.trim()&&!/(?:还是|還是|或者|是否|吗|嗎|\b(?:or|whether|can i|could i|should i|boleh tak|atau)\b)/iu.test(part));
+    if(declarative.some(v=>REVIEW_TYPE_DETAIL.test(v)))facts.add("type");
+    if(declarative.some(v=>REVIEW_TIME_DETAIL.test(v)))facts.add("timing");
+    if(declarative.some(v=>REVIEW_SYMPTOM.test(v)&&/(?:没有|沒有|没|沒|无|無|还有|還有|已经|已經|不痛|不舒服|有点|有點|\b(?:no|not|still|have|had|none|gone|tidak|tiada|masih|sudah)\b)/iu.test(v)))facts.add("symptoms");
+  }
+  // A specific, short answer to a prior question can provide a detail
+  // outside our known vocabulary (e.g. a device brand). Do not infer that
+  // a goal, uncertainty, or an unrelated reply has answered the field.
+  const exchange=related.concat({role:"user",content:current});
+  for(let i=1;i<exchange.length;i++){
+    const a=exchange[i],q=exchange[i-1];
+    if(a.role!=="user"||q.role!=="assistant"||q.pricingStaffAuthored===true||!REVIEW_QUESTION.test(q.content))continue;
+    const v=a.content.trim(),slot=reviewQuestionSlot(q.content);
+    if(v.length>100||REVIEW_QUESTION.test(v)||/(?:不知道|不清楚|不记得|不記得|想|只是|瘦|改善|肚腩|\b(?:not sure|don't know|want|goal|slim|improve|tak tahu|nak|kurangkan)\b)/iu.test(v))continue;
+    if(slot==="symptoms"&&(/^(?:有|没有|沒有|没|沒|无|無|是|不是|yes|no|none|ada|tiada|tak ada)[。.!！\s]*$/iu.test(v)||REVIEW_SYMPTOM.test(v)))facts.add(slot);
+    if(slot==="type"&&REVIEW_TYPE_DETAIL.test(v))facts.add(slot);
+    if(slot==="timing"&&REVIEW_TIME_DETAIL.test(v))facts.add(slot);
+  }
+  return facts;
+}
 function selectClinicalClarification(category,language,context={}){
   if(category!=="clinical"||context.persisted!==true||context.structuredReview!==true)return null;
   const draft=String(context.draft||"").trim(),current=String(context.customerText||"").trim();
-  if(!draft||draft.length>260||!current||/[<>{}\[\]\d]/u.test(draft)||
-     require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language))return null;
+  if(!draft||draft.length>350||!current||/[<>{}\[\]\d]/u.test(draft)||
+     require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language)||
+     isActiveSafetyConcern(current)||isExplicitStaffRequest(current))return null;
+  const facts=recentTreatmentReviewContext(context,current);
+  if(!facts)return null;
   const lang=String(language||"").slice(0,2);
-  const priorTreatment=/(?:体雕|體雕|溶脂|冷冻|冷凍|射频|射頻|护理|護理|疗程|療程|手术|手術|注射|\b(?:body sculpting|contouring|fat freezing|treatment|procedure|surgery|injection|radiofrequency|massage|rawatan|prosedur|pembedahan|suntikan|urut)\b)/iu;
-  const past=/(?:上(?:个|個)?(?:星期|礼拜|禮拜|周|週|个月|個月)|之前|先前|昨天|前几天|前幾天|刚(?:刚|做|完成)|剛(?:剛|做|完成)|已经做|已經做|\b(?:last week|last month|yesterday|recently|previously|had|underwent|minggu lepas|minggu lalu|baru|sebelum ini|semalam|bulan lepas)\b)/iu;
-  const shortGoal=/^(?:想?(?:瘦|改善|调理|調理)(?:小腹|肚子|腹部|腰部|大腿|脸|臉|身体|身體)|(?:slim|reduce|improve)\s+(?:my\s+)?(?:lower belly|belly|abdomen|waist|thighs?|face)|(?:kurangkan|kecilkan)\s+(?:perut|pinggang))[。.!！\s]*$/iu;
-  const recent=(Array.isArray(context.history)?context.history:[]).filter(t=>t?.role==="user"&&typeof t.content==="string").slice(-4);
-  const grounded=(priorTreatment.test(current)&&past.test(current))||
-    (shortGoal.test(current)&&recent.some(t=>priorTreatment.test(t.content)&&past.test(t.content)));
-  if(!grounded)return null;
-  const patterns={
-    zh:[
-      /^(?:请问|請問|想请问|想請問|方便问一下|方便問一下)?(?:您|你)(?:上(?:个|個)?(?:星期|礼拜|禮拜|周|週)|之前|先前|最近|上次|刚刚|剛剛)?(?:在(?:腹部|肚子|小腹))?做(?:过|過|的|的是|了)?(?:是)?(?:哪(?:一)?(?:种|種|项|項)|什么|甚麼)(?:的)?(?:体雕(?:护理|護理)?|體雕(?:护理|護理)?|护理|護理|疗程|療程|治疗|治療|项目|項目|手术|手術)(?:呢|呀|吗|嗎)?$/u,
-      /^(?:请问|請問)?(?:您|你)(?:之前|上次|上(?:个|個)?(?:星期|周|週))?(?:做的)?(?:体雕|體雕|护理|護理|疗程|療程)(?:是)?(?:哪(?:一)?(?:种|種|项|項)|什么|甚麼)(?:呢|呀|吗|嗎)?$/u,
-      /^(?:请问|請問)?(?:您|你)?(?:目前|现在|現在)?(?:的)?(?:腹部|肚子|小腹|护理部位|護理部位)?(?:还有|還有|有没有|有沒有|是否还有|是否還有|是否有|有)(?:酸痛|疼痛|红肿|紅腫|淤青|瘀青|不适|不適)(?:(?:、|或|或者|和)(?:酸痛|疼痛|红肿|紅腫|淤青|瘀青|不适|不適))*(?:的情况|的情況)?(?:呢|吗|嗎)?$/u
-    ],
-    en:[
-      /^(?:(?:could|can|would) you (?:please )?tell (?:us|me) )?what (?:type|kind) of (?:body sculpting(?: treatment)?|body contouring(?: treatment)?|treatment|procedure|massage|injection|surgery) did you (?:have|receive|undergo)(?: (?:last week|last month|previously|recently|yesterday))?$/iu,
-      /^(?:may i ask |could you tell us )?which (?:body sculpting|body contouring|treatment|procedure)(?: treatment)? did you (?:have|receive|undergo)(?: last week| recently| previously)?$/iu,
-      /^(?:do you (?:still )?have|are you (?:still )?experiencing) any (?:pain|soreness|redness|swelling|bruising|discomfort)(?:(?:, ?| or | and )(?:pain|soreness|redness|swelling|bruising|discomfort))*(?: (?:in|around|on) (?:your|the) (?:abdomen|belly|treated area))?$/iu
-    ],
-    ms:[
-      /^(?:boleh (?:saya|kami) tahu )?(?:apakah|apa|jenis apakah|jenis apa) (?:jenis )?(?:rawatan(?: badan)?|prosedur|urut|suntikan|pembedahan)(?: yang)? anda (?:buat|jalani|terima)(?: (?:minggu lepas|minggu lalu|sebelum ini|baru-baru ini|semalam))?$/iu,
-      /^(?:adakah|masihkah) anda (?:masih )?(?:mengalami|rasa|ada) (?:sakit|bengkak|lebam|kemerahan|ketidakselesaan)(?:(?:, ?| atau | dan )(?:sakit|bengkak|lebam|kemerahan|ketidakselesaan))*(?: di (?:perut|kawasan rawatan))?$/iu
-    ]
+  // Token-level positive boundary: no advice, assurance, action promises or
+  // arbitrary clauses can be hidden inside a question. Phrasing and order of
+  // these fact-gathering terms are model-controlled, not sentence templates.
+  const vocab={
+    zh:/(?:请问|請問|想请问|想請問|方便|问一下|問一下|可以告诉我们|可以告訴我們|能告诉我们|能告訴我們|您|你|上个星期|上個星期|上星期|上个礼拜|上個禮拜|上礼拜|上禮拜|上周|上週|之前|先前|最近|上次|刚刚|剛剛|目前|现在|現在|做完|做过|做過|做的是|做的|做了|做|接受|进行|進行|之后|之後|以后|以後|后|後|当时|當時|在|是|的|了|哪一种|哪一種|哪种|哪種|哪一项|哪一項|哪项|哪項|哪一天|哪天|什么|甚麼|什么时候|甚麼時候|什么时间|甚麼時間|多久|几时|幾時|何时|何時|哪|一种|一種|类型|類型|种类|種類|体雕|體雕|塑形|护理|護理|疗程|療程|治疗|治療|项目|項目|手术|手術|注射|仪器|儀器|冷冻|冷凍|溶脂|射频|射頻|超声|超聲|激光|镭射|鐳射|手法|按摩|抽脂|电磁|電磁|还是|還是|或者|或|和|腹部|肚子|小腹|部位|区域|區域|还有|還有|有没有|有沒有|是否|有|感到|感觉|感覺|出现|出現|任何|一些|酸痛|疼痛|不舒服|红肿|紅腫|淤青|瘀青|不适|不適|痛|肿|腫|情况|情況|呢|呀|吗|嗎|哦|啊|一下|时间|時間|距离|距離|到|今天|以来|以來|已经|已經|持续|持續|、|，|,|\s)/gu,
+    en:/\b(?:may|could|can|would|please|i|we|you|your|us|me|tell|ask|know|share|clarify|confirm|what|which|type|kind|of|the|a|an|body|sculpting|contouring|treatment|procedure|massage|injection|surgery|device|machine|equipment|fat|freezing|cryolipolysis|radiofrequency|rf|hifu|ultrasound|laser|liposuction|botox|filler|did|do|had|have|receive|received|undergo|underwent|get|got|done|was|were|is|are|it|last|week|month|previously|recently|yesterday|today|before|after|since|when|how|long|ago|day|or|and|any|still|currently|now|experiencing|experience|feel|feeling|notice|noticed|pain|soreness|redness|swelling|bruising|discomfort|in|on|around|over|abdomen|belly|treated|area|at|time|there|been|remain|remaining|with|about)\b|[\s,]/giu,
+    ms:/\b(?:boleh|saya|kami|tahu|beritahu|kongsi|apakah|apa|jenis|rawatan|badan|prosedur|urut|suntikan|pembedahan|alat|mesin|laser|rf|yang|anda|buat|jalani|terima|minggu|lepas|lalu|sebelum|ini|baru-baru|semalam|hari|bila|berapa|lama|selepas|atau|dan|adakah|masihkah|masih|mengalami|rasa|ada|sakit|bengkak|lebam|kemerahan|ketidakselesaan|di|perut|kawasan|sekarang|tersebut|pada|sejak|masa)\b|[\s,]/giu
   }[lang];
-  if(!patterns)return null;
-  // Accept an optional neutral courtesy, then one or two questions only.
-  const clean=draft.replace(/[😊🙂🙏❤️💚]/gu,"").trim().replace(/^(?:明白了|明白哦|了解了|understood|thank you|baik|faham)[，,。.!！]\s*/iu,"");
-  if(!/[?？]$/u.test(clean))return null;
-  const questions=clean.split(/[?？]/u).slice(0,-1).map(q=>q.trim());
-  if(!questions.length||questions.length>2||questions.some(q=>!patterns.some(p=>p.test(q))))return null;
-  return draft;
+  if(!vocab)return null;
+  let clean=draft.replace(/[😊🙂🙏❤️💚]/gu,"").trim().replace(/^(?:明白了|明白哦|了解了|understood|thank you|baik|faham)[，,。.!！]\s*/iu,"");
+  // A neutral explanation of why facts are needed is not medical clearance.
+  clean=clean.replace(/^(?:需要先了解(?:您|你)(?:之前|上次)?做的(?:护理|護理|疗程|療程|体雕|體雕)(?:类型|類型|种类|種類)?(?:哦|呀)?|(?:we|i) need to understand (?:the type of )?(?:your )?(?:previous treatment|procedure)(?: first)?|kami perlu memahami jenis rawatan anda dahulu)[，,。.!！]\s*/iu,"");
+  const parts=clean.match(/[^。.!！?？\n]+[。.!！?？]?/gu)||[];
+  if(!parts.length||parts.length>4)return null;
+  const slots=new Set();let reviewCount=0;
+  for(const part of parts){
+    const sentence=part.trim();
+    if(!sentence)continue;
+    if(!REVIEW_QUESTION.test(sentence)){
+      // Reuse the established strict professional-review grammar for any
+      // non-question sentence, rather than permitting free-form assertions.
+      if(++reviewCount>1||!selectReviewDraft("clinical",language,{...context,draft:sentence,requireContext:false}))return null;
+      continue;
+    }
+    const q=sentence.replace(/[?？]$/u,"").trim();
+    const slot=reviewQuestionSlot(q);
+    if(!slot||facts.has(slot)||slots.has(slot)||q.replace(vocab,"").trim())return null;
+    if(lang==="zh"&&!/(?:请问|請問|哪|什么|甚麼|还是|還是|有没有|有沒有|是否|还有|還有|吗|嗎|多久|几时|幾時|何时|何時)/u.test(q))return null;
+    if(lang==="en"&&!/^(?:(?:may|could|can|would) (?:i|we|you)|what|which|when|how|do you|did you|are you|is there|have you|was there)\b/iu.test(q))return null;
+    if(lang==="ms"&&!/^(?:boleh|apakah|apa|jenis|bila|berapa|adakah|masihkah)\b/iu.test(q))return null;
+    slots.add(slot);
+  }
+  return slots.size>0&&slots.size<=2?draft:null;
 }
 
 // Only one additional generation is requested by the caller; the correction
