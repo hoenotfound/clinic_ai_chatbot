@@ -10,12 +10,21 @@ const UNANSWERABLE = [
 ];
 const IDENTITY_QUESTION = /\b(?:are\s+you|is\s+this|am\s+i\s+(?:talking|speaking)\s+to)\s+(?:an?\s+)?(?:ai|bot|chatbot|robot|human|real\s+person)\b|(?:你是|妳是|是不是)(?:AI|人工智能|机器人|機器人|真人|人工客服)|\b(?:awak|anda)\s+(?:bot|ai)\b/iu;
 
+// A promise to explain is not an explanation. Restrict this check to
+// substantive customer requests so social acknowledgements remain natural.
+function isIncompleteAnswer(reply,customerText=""){
+  const value=String(reply||"").trim(), current=String(customerText||"").trim();
+  if(!current || /^(?:hi|hello|hey|ok(?:ay)?|thanks?|thank you|good night|bye|好的?|谢谢|謝謝|晚安|baik|terima kasih|selamat malam|[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D\s]+)[\s.!！。]*$/iu.test(current))return false;
+  if(!/[\p{L}\p{N}]/u.test(value))return true;
+  return /^(?:i can help (?:you )?(?:explain|introduce) (?:this|the) treatment|(?:我可以先帮你介绍|我可以先幫你介紹)(?:这|這)项?疗程(?:哦)?|boleh saya bantu terangkan rawatan ini)[\s.!！。\p{Extended_Pictographic}\uFE0F]*$/iu.test(value) ||
+    /(?:here are|we currently have|promotional packages|配套价格|配套價格|harga promosi)[^\n:：]{0,50}[:：]\s*$/iu.test(value);
+}
 function isUnanswerableCustomerReply(reply, customerText = "") {
   const value = String(reply || "").trim();
-  if (!value) return true;
+  if (!value || isIncompleteAnswer(value,customerText)) return true;
   if (IDENTITY_QUESTION.test(String(customerText || "")) &&
       /\b(?:as\s+an?\s+ai|as\s+a\s+(?:bot|chatbot))\b/i.test(value)) return false;
   return UNANSWERABLE.some((pattern) => pattern.test(value));
 }
 
-module.exports = { isUnanswerableCustomerReply };
+module.exports = { isUnanswerableCustomerReply, isIncompleteAnswer };
