@@ -386,7 +386,7 @@ test("both secondary schedulers ignore only proven unchanged status updates",asy
    events.publish("conversation_changed",secondaryReceipt);
    await Promise.resolve();await clock.advance(DELIVERY_RECEIPT_WAKE_DELAY_MS);
    assert.deepEqual(counts,{secondary_service:2,secondary_marketing:2},
-     "unknown or first-reply receipts still wake both workers after three seconds");
+     "unknown or first-reply receipts still wake both workers after the bounded receipt delay");
    events.publish("conversation_changed",{
      reason:"message",channel:"whatsapp",
      businessPhoneNumberId:env.WHATSAPP_SECONDARY_PHONE_NUMBER_ID,
@@ -713,4 +713,29 @@ test("only verified Inbox presentation writes skip secondary worker wakes",()=> 
   {reason:"whatsapp_marketing_opt_out",inboxPresentationOnly:true}
  ]) assert.equal(check("conversation_changed",payload),true,JSON.stringify(payload));
  assert.equal(check("pipeline_changed",{reason:"appointment_set",inboxPresentationOnly:true}),true);
+});
+
+test("receipt coalescing preserves immediate failure recovery and the original unknown-sender deadline",async()=>{
+ const clock=fakeClock("2026-12-04T00:00:00Z"),events=fakeEvents();
+ const env={WHATSAPP_SECONDARY_PHONE_NUMBER_ID:"123"};
+ let runs=0;
+ const scheduler=createSecondaryDueScheduler({
+  label:"Secondary receipt timing regression",env,database:{},events,
+  createTimer:clock.createTimer,now:clock.now,
+  run:async()=>{runs++;return{attempted:0,accepted:0};},
+  readNextDue:async()=>({next_due_at:null,has_overdue:false}),
+ });
+ const receipt={reason:"delivery_status",channel:"whatsapp",businessPhoneNumberId:"123",deliveryStatus:"delivered"};
+ scheduler.start();await clock.advance(0);
+ events.publish("conversation_changed",receipt);await Promise.resolve();
+ assert.equal(scheduler.state().dueAt,clock.now()+30000);
+ await clock.advance(10000);
+ events.publish("conversation_changed",{...receipt,deliveryStatus:"read"});await Promise.resolve();
+ assert.equal(scheduler.state().dueAt,time("2026-12-04T00:00:00Z")+30000);
+ events.publish("conversation_changed",{...receipt,deliveryStatus:"failed"});await Promise.resolve();
+ await clock.advance(0);assert.equal(runs,2);
+ events.publish("conversation_changed",{reason:"delivery_status"});await Promise.resolve();
+ assert.equal(scheduler.state().dueAt,clock.now()+3000);
+ await clock.advance(3000);assert.equal(runs,3);
+ scheduler.stop();
 });
