@@ -224,7 +224,7 @@ function resolvePreviouslyQuotedSessionPrice({
   if (!service) return null;
   if(sharedQuestion){
     const session=recentVerifiedPricingSession(turns,customerText,now);
-    if(!session || !shared.services.includes(service.name) ||
+    if(!session || !session.includes(before[selectedAt]) || !shared.services.includes(service.name) ||
        session.some(t=>t.role==="user"&&hasClinicalMediaRisk(pricingMessageText(t))))return null;
     const earlier=session.slice(0,-1);
     const previousCustomer=earlier.findLastIndex(t=>t.role==="user");
@@ -232,8 +232,8 @@ function resolvePreviouslyQuotedSessionPrice({
     const answers=earlier.slice(previousCustomer+1);
     const normalize=v=>String(v||"").normalize("NFKC").replace(/[😊🙂☺️]/gu,"").trim().replace(/\s+/gu," ").toLowerCase();
     const canonical=["en","zh","ms"].map(l=>normalize(sharedFacialOfferReply(shared,l)));
-    const delivered=answers.filter(t=>t.role==="assistant"&&!t.verifiedOutboundImageUrl&&t.pricingDeliveredBotMessage===true);
-    if(!delivered.length || !canonical.includes(normalize(pricingMessageText(delivered.at(-1)))) ||
+    const lastText=answers.filter(t=>t.role==="assistant"&&!t.verifiedOutboundImageUrl).at(-1);
+    if(lastText?.pricingDeliveredBotMessage!==true || !canonical.includes(normalize(pricingMessageText(lastText))) ||
        answers.some(t=>t.role!=="assistant"||isVerifiedStaffTurn(t)))return null;
   }
   const prices = verifiedPricesForService(
