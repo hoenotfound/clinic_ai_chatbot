@@ -742,3 +742,26 @@ test("manual care and fascia tool answers retain context and do not repeat treat
     assert.notEqual((await resolveReviewAcknowledgement({...args,context:{...context,draft}})).reply,draft);
   }
 });
+
+
+test("clinical clarification distinguishes actual previous treatment from negation, uncertainty and interest",async()=>{
+  const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+  const draft="请问您之前做的是哪种体雕护理？";
+  const base={category:"clinical",language:"zh",requireContext:true,allowGenericFallback:false};
+  for(const customerText of [
+    "上星期做了体雕护理，不是徒手，也不知道用什么仪器",
+    "上星期做了体雕护理，请问是筋膜刀，还是射频比较适合？",
+    "上星期做了体雕护理，想了解筋膜刀",
+    "上星期做了体雕护理，不确定是不是筋膜刀",
+  ]){
+    const result=await resolveReviewAcknowledgement({...base,context:{structuredReview:true,persisted:true,customerText,draft}});
+    assert.equal(result.reply,draft,customerText);
+  }
+  for(const customerText of [
+    "上星期做了徒手和筋膜刀护理，周末可以做脉冲波吗？",
+    "上星期做了体雕护理，用的是筋膜刀",
+  ]){
+    const result=await resolveReviewAcknowledgement({...base,context:{structuredReview:true,persisted:true,customerText,draft}});
+    assert.notEqual(result.reply,draft);
+  }
+});
