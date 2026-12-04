@@ -151,6 +151,13 @@ function resolveApprovedPricingAssessment({
     if(!proof||candidate.source!==proof.source||candidate.clarifiedPriceService!==proof.clarifiedPriceService||candidate.type!==proof.type||candidate.treatment!==proof.treatment||
        JSON.stringify(prices)!==JSON.stringify(proof.prices))return rejected("returning_current_offer_unverified");
   }
+  if(candidate.sharedConfirmation===true){
+    const proof=require("./shadowPriceException").resolvePreviouslyQuotedSessionPrice({
+      customerText,conversationHistory,services,serviceAliases,promotions,now});
+    if(candidate.source!=="confirmed_prior_quote"||!proof?.sharedConfirmation||
+       proof.treatment!==candidate.treatment||JSON.stringify(proof.prices)!==JSON.stringify(prices))
+      return rejected("shared_confirmation_unverified");
+  }
   if (candidate.source === "customer_delivered_result_price") {
     const proof=resolveDeliveredResultPrice({customerText,conversationHistory,services,serviceAliases,promotions,resultMedia,complimentaryAssessmentExperienceEnabled,now});
     if(!proof || proof.treatment!==candidate.treatment || candidate.clarifiedPriceService!==proof.treatment ||
