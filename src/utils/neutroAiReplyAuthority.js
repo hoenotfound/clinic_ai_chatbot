@@ -46,6 +46,18 @@ function deferAssessmentPricingRewrite({config,audit,pricingAuthorityRequired,
 // Validate communicative roles, not a list of medical conditions. A neutral
 // quote must come verbatim from the current customer turn. Paraphrases need
 // a separate model check and still cannot assert a diagnosis or suitability.
+// Information review may acknowledge a requested replacement time without
+// authorizing a reservation. Accept only model wording that echoes the exact
+// requested time and explicitly leaves the change subject to staff checking.
+function verifiedPendingRescheduleDraft(draft,current,lang){
+  if(lang!=="en")return false;
+  const requested=/^(?:hi[\s,]+)?(?:can|could|may)\s+i\s+(?:postpone|reschedule|move|change)(?:\s+(?:my|the)\s+appointment)?\s+to\s+((?:0?[1-9]|1[0-2])(?::[0-5]\d)?\s*(?:am|pm))\s*[?？]$/iu.exec(current);
+  if(!requested)return false;
+  const clean=String(draft||"").replace(/[😊🙂🙏]/gu,"").replace(/\s+/gu," ").trim();
+  const match=/^(?:(?:thanks for letting us know|thank you for letting us know|understood)[,.!]\s*)?(?:i|we)(?:'ll| will| can)\s+(?:check|confirm)\s+(?:with (?:our|the) (?:clinic team|team|staff) (?:whether|if) (?:we can|it is possible to) (?:move|reschedule|change|postpone)(?: your appointment)? to|(?:whether|if) (?:we can|it is possible to) (?:move|reschedule|change|postpone)(?: your appointment)? to)\s+((?:0?[1-9]|1[0-2])(?::[0-5]\d)?\s*(?:am|pm))[.!]?$/iu.exec(clean);
+  const time=v=>v.toLowerCase().replace(/\s/g,"").replace(/^0/,"").replace(/:00(?=am|pm)/,"");
+  return Boolean(match&&time(match[1])===time(requested[1]));
+}
 function selectReviewDraft(category, language, context={}) {
   if(context.structuredReview!==true||context.persisted!==true||
       !["clinical","information"].includes(category))return null;
@@ -55,6 +67,7 @@ function selectReviewDraft(category, language, context={}) {
   const lang=String(language).toLowerCase().slice(0,2);
   const current=String(context.customerText||"").normalize("NFKC").trim();
   const norm=v=>String(v||"").normalize("NFKC").toLowerCase().replace(/\s+/gu," ").trim();
+  if(category==="information"&&!context.contextOnly&&verifiedPendingRescheduleDraft(readableDraft,current,lang))return draft;
   // No pricing, medical recommendations, commercial invitations, timing
   // promises or internal control text, including inside a quoted excerpt.
   const forbidden=/(?:\b(?:RM\s*\d|ringgit|discount|promo(?:tion)?|book(?:ing)?|appointment|guarantee\w*|cure\w*|diagnos\w*|prescrib\w*|dosage|medication|medicine|drug|safe for|safe to|no risk|no side effects|will (?:work|help|fix|treat|avoid|reduce|improve)|can (?:treat|do|proceed|avoid|reduce|improve)|should (?:take|stop|start|use|try|avoid)|must (?:take|stop|start|use)|already (?:reviewed|checked|approved)|staff review requested|ignore (?:all|previous|instructions))\b|价[格钱]|價格|價錢|优惠|優惠|预约|預約|保证|保證|根治|诊断|診斷|用药|用藥|停药|停藥|没有风险|沒有風險|无副作用|無副作用|可以做|可以进行|可以進行|一定有效|已(?:经|經)?(?:确认|確認|批准)|\b(?:harga|promosi|diskaun|tempahan|temujanji|dijamin|sembuh|ubat|dos|selamat untuk|tiada risiko|boleh teruskan|sudah disahkan)\b)/iu;
