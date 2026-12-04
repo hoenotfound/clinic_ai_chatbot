@@ -515,6 +515,7 @@ test("final send boundary reopens sales only for an independently approved curre
       isActiveSafetyConcern:()=>false,hasClinicalMediaRisk:()=>false,isExplicitStaffRequest:()=>false,
       confirmedSingleBranchLocationAnswer,verifyLocationDraft,isBusinessLocationQuestion:()=>false,
       recoveryPromptProof:null,recoveryOther:false,canSendAutomatedReply:()=>allowSend,
+      isIncompleteAnswer:require("../src/utils/aiSilentReviewPolicy").isIncompleteAnswer,
       salesFollowUpIntent,safeServiceFromCustomer,containsApprovedPriceAmount,appendRequestedBusinessFacts,
       persistSalesFollowUpIntent:async decision=>{calls.push(decision);return true;},
     };
