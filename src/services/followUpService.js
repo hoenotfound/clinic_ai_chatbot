@@ -42,6 +42,7 @@ const mediaStorage = require("./mediaStorageService");
 const followUpAiService = require("./followUpAiService");
 const { normalizeFollowUpDecision } = require("../utils/followUpDecisionSql");
 const { customerRequestsNearbyAlternative } = require("../utils/followUpLocationIntent");
+const { isGenericCurrentPromotionQuestion, isUnansweredOfferCallback, unresolvedOfferForFollowUp } = require("../utils/currentOfferEnquiry");
 const { pool } = require("../db/db");
 const { previouslySentVideo, textOnlyVideoFallback } = require("../utils/followUpVideoPolicy");
 const followUpAiLeaseRepo = require("../db/followUpAiLeaseRepo");
@@ -1396,6 +1397,31 @@ async function sendCandidate(candidate) {
       activatedAt: settings.activatedAt,
     });
     return Boolean(stopped);
+  }
+
+  // Do not send generic sales material over a demonstrably unanswered
+  // current promotion request. Keep the bounded context read restricted to
+  // contacts with recent commercial/callback evidence. The existing atomic
+  // decision write rechecks the anchor and staff/customer races.
+  if (isNeutroBusiness(clinicConfig) && clinicConfig.aiPricingOfferEnquiriesEnabled===true &&
+      (candidate.recent_service_messages||[]).some(value=>
+        isGenericCurrentPromotionQuestion(value)||isUnansweredOfferCallback(value))) {
+    const openContext=await followUpRepo.getAiFollowUpContext({contactId:candidate.contact_id});
+    const unresolved=unresolvedOfferForFollowUp(openContext?.messages);
+    if(unresolved){
+      const recorded=await followUpRepo.recordAiDecisionIfStillEligible({
+        contactId:candidate.contact_id,triggerMessageId:candidate.trigger_message_id,
+        stepIndex,action:"human_review",reason:"Customer's current promotion question is still unanswered.",
+        topic:"unresolved_current_promotion_enquiry",delayMinutes:step.delayMinutes,
+        previousDelayMinutes:stepIndex>1?settings.steps[stepIndex-2].delayMinutes:0,
+        timingMode:step.timingMode,beforeWindowExpiryMinutes:step.beforeWindowExpiryMinutes,
+        quietHours:settings.quietHours,triggerMode:settings.triggerMode,activatedAt:settings.activatedAt,
+      });
+      if(recorded && Number.isSafeInteger(Number(unresolved.id)) && Number(unresolved.id)>0)
+        await contactsRepo.setAiReviewAttention(candidate.contact_id,unresolved.id,
+          String(unresolved.content||"Unanswered promotion enquiry").slice(0,350),"information",{unansweredOnly:true});
+      return Boolean(recorded);
+    }
   }
 
   // A sweep can begin just before quiet hours start. Re-check before claiming
