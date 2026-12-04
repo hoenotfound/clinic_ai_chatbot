@@ -293,6 +293,11 @@ function selectClinicalClarification(category,language,context={}){
     const q=sentence.replace(/[?？]$/u,"").trim();
     const slot=reviewQuestionSlot(q);
     if(!slot||facts.has(slot)||slots.has(slot)||q.replace(vocab,"").trim())return null;
+    // Fact collection must ask about a past event or present symptom, not
+    // invite the customer to choose their next treatment or self-clear.
+    if(slot==="type"&&!/(?:做|接受|之前|上次|仪器|儀器|\b(?:did|had|received|underwent|got|previous|previously|device|machine|equipment|last|buat|jalani|terima|alat|mesin|lepas|lalu)\b)/iu.test(q))return null;
+    if(slot==="symptoms"&&!/(?:目前|现在|現在|还有|還有|有没有|有沒有|是否有|感到|感觉|感覺|出现|出現|做完|\b(?:still|currently|now|any|experiencing|feel|feeling|notice|noticed|remain|remaining|masih|masihkah|mengalami|rasa|ada|sekarang)\b)/iu.test(q))return null;
+    if(/(?:\b(?:can|could|would) you (?:do|have|receive|undergo|get) (?:a |an |the )?(?:treatment|procedure|massage|surgery|injection|laser|radiofrequency|fat freezing)\b|(?:您|你)(?:可以|能够|能夠)(?:做|接受|进行|進行)|\b(?:boleh|dapat) anda (?:buat|jalani|terima) (?:rawatan|prosedur)\b)/iu.test(q))return null;
     if(lang==="zh"&&!/(?:请问|請問|哪|什么|甚麼|还是|還是|有没有|有沒有|是否|还有|還有|吗|嗎|多久|几时|幾時|何时|何時)/u.test(q))return null;
     if(lang==="en"&&!/^(?:(?:may|could|can|would) (?:i|we|you)|what|which|when|how|do you|did you|are you|is there|have you|was there)\b/iu.test(q))return null;
     if(lang==="ms"&&!/^(?:boleh|apakah|apa|jenis|bila|berapa|adakah|masihkah)\b/iu.test(q))return null;
@@ -326,12 +331,18 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
         // after semantic review. A newly generated draft must independently
         // ground its concern in the exact current customer text. Neither
         // path may bypass the deterministic medical/action boundary.
-        const sameDraft=proof.structuredReview===true&&typeof proof.draft==="string"&&
+        const sameDraft=proof.structuredReview===true&&typeof proof.draft==="string"&&typeof corrected.text==="string"&&
           corrected.text.trim()===proof.draft.trim();
         const correctedProof={...proof,structuredReview:true,draft:corrected.text,verifiedParaphrase:sameDraft};
         const reply=(!requiredSafetyText && selectClinicalClarification(category,language,correctedProof)) || selectReviewDraft(category,language,correctedProof)||
           (!allowGenericFallback&&!requiredSafetyText&&sameDraft?independentlyCheckedNeutralReview(category,language,correctedProof):null);
         if(reply){const result=finish(reply,sameDraft?"verified_model":"corrected_model",correctedProof);if(result)return result;}
+        // If all facts are known, a validated model-authored assessment
+        // acknowledgement is useful even without another quotation.
+        if(category==="clinical"&&!allowGenericFallback&&!requiredSafetyText){
+          const neutral=selectReviewDraft(category,language,{...correctedProof,requireContext:false});
+          if(neutral)return {reply:neutral,source:"corrected_neutral_model"};
+        }
       }
     }catch(error){/* Fall back without clearing the durable review. */}
   }
