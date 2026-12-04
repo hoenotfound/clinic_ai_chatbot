@@ -247,3 +247,14 @@ test("a global recovery deadline cannot swallow contacts due at the same time", 
   assert.equal(h.remaining.size, 0);
   assert.deepEqual(h.completed, [1,2,3,4,5,6]);
 });
+
+test("Neutro routine scoring batching is bounded and can be disabled independently",()=>{
+ const {routineLeadScoringDelay}=require("../src/services/leadScoringService");
+ assert.equal(routineLeadScoringDelay({}),0);
+ const enabled={NEUTRO_IDLE_MAINTENANCE_ALIGN_ENABLED:"true"};
+ assert.equal(routineLeadScoringDelay(enabled),30000);
+ assert.equal(routineLeadScoringDelay({...enabled,NEUTRO_ROUTINE_SCORING_BATCH_MS:"0"}),0);
+ assert.equal(routineLeadScoringDelay({...enabled,NEUTRO_ROUTINE_SCORING_BATCH_MS:"15000"}),15000);
+ for(const value of ["-1","999999","invalid","Infinity"])
+  assert.equal(routineLeadScoringDelay({...enabled,NEUTRO_ROUTINE_SCORING_BATCH_MS:value}),30000);
+});

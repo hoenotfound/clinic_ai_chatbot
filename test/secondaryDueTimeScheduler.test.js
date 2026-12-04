@@ -386,7 +386,7 @@ test("both secondary schedulers ignore only proven unchanged status updates",asy
    events.publish("conversation_changed",secondaryReceipt);
    await Promise.resolve();await clock.advance(DELIVERY_RECEIPT_WAKE_DELAY_MS);
    assert.deepEqual(counts,{secondary_service:2,secondary_marketing:2},
-     "unknown or first-reply receipts still wake both workers after three seconds");
+     "unknown or first-reply receipts still wake both workers after the bounded receipt delay");
    events.publish("conversation_changed",{
      reason:"message",channel:"whatsapp",
      businessPhoneNumberId:env.WHATSAPP_SECONDARY_PHONE_NUMBER_ID,
@@ -713,4 +713,70 @@ test("only verified Inbox presentation writes skip secondary worker wakes",()=> 
   {reason:"whatsapp_marketing_opt_out",inboxPresentationOnly:true}
  ]) assert.equal(check("conversation_changed",payload),true,JSON.stringify(payload));
  assert.equal(check("pipeline_changed",{reason:"appointment_set",inboxPresentationOnly:true}),true);
+});
+
+test("eligibility-changing receipts keep three seconds and failure acceleration is independently opted in",async()=>{
+ for(const enabled of [false,true]){
+  const clock=fakeClock("2026-12-04T00:00:00Z"),events=fakeEvents();
+  const env={WHATSAPP_SECONDARY_PHONE_NUMBER_ID:"123",
+   NEUTRO_SECONDARY_RECEIPT_FAST_FAILURE_ENABLED:String(enabled)};
+  let runs=0;
+  const scheduler=createSecondaryDueScheduler({
+   label:"Secondary receipt timing regression",env,database:{},events,
+   createTimer:clock.createTimer,now:clock.now,
+   run:async()=>{runs++;return{attempted:0,accepted:0};},
+   readNextDue:async()=>({next_due_at:null,has_overdue:false}),
+  });
+  const receipt={reason:"delivery_status",channel:"whatsapp",businessPhoneNumberId:"123",deliveryStatus:"delivered"};
+  scheduler.start();await clock.advance(0);
+  events.publish("conversation_changed",receipt);await Promise.resolve();
+  assert.equal(scheduler.state().dueAt,clock.now()+3000);
+  await clock.advance(1000);
+  events.publish("conversation_changed",{...receipt,deliveryStatus:"read"});await Promise.resolve();
+  assert.equal(scheduler.state().dueAt,time("2026-12-04T00:00:00Z")+3000);
+  events.publish("conversation_changed",{...receipt,deliveryStatus:"failed"});await Promise.resolve();
+  await clock.advance(enabled?0:2000);assert.equal(runs,2);
+  const idleDeadline=scheduler.state().dueAt;
+  events.publish("conversation_changed",{...receipt,followUpStateUnchanged:true});await Promise.resolve();
+  assert.equal(scheduler.state().dueAt,idleDeadline);
+  events.publish("conversation_changed",{reason:"delivery_status"});await Promise.resolve();
+  assert.equal(scheduler.state().dueAt,clock.now()+3000);
+  await clock.advance(3000);assert.equal(runs,3);
+  scheduler.stop();
+ }
+});
+
+test("midnight inbound processing does not wait for secondary follow-up quiet hours or routine scoring",async()=>{
+ const {processClaimedBatch}=require("../src/services/inboundProcessingService");
+ const {routineLeadScoringDelay}=require("../src/services/leadScoringService");
+ const clock=fakeClock("2026-12-03T16:00:00Z"),events=fakeEvents(); // 00:00 MYT
+ const env={NEUTRO_IDLE_MAINTENANCE_ALIGN_ENABLED:"true",WHATSAPP_SECONDARY_PHONE_NUMBER_ID:"123"};
+ let scans=0,reads=0;
+ const scheduler=createSecondaryDueScheduler({
+  label:"Secondary midnight regression",env,database:{},events,
+  createTimer:clock.createTimer,now:clock.now,quietHoursPreflight:true,
+  preflightDueHint:true,
+  run:async()=>{scans++;return{attempted:0,accepted:0};},
+  readNextDue:async()=>{reads++;return{next_due_at:null,has_overdue:false};},
+ });
+ scheduler.start();await clock.advance(0);
+ const seen=[],completed=[];
+ // Model/provider are mocked; exercise the real durable inbound batch handoff.
+ const items=[{processingJobId:1,incoming:{id:"primary-midnight",channel:"whatsapp"}},
+  {processingJobId:2,incoming:{id:"secondary-midnight",channel:"whatsapp"}}];
+ assert.equal(routineLeadScoringDelay(env),30000);
+ for(const item of items){
+  events.publish("conversation_changed",{reason:"message",channel:"whatsapp"});
+  await processClaimedBatch([item],async batch=>seen.push(batch[0].incoming.id),{
+   markCompleted:async id=>{completed.push(id);return{id,status:"completed"};},
+   markFailed:async()=>assert.fail("live inbound must not be blocked"),
+  });
+ }
+ await Promise.resolve();await clock.advance(0);
+ assert.deepEqual(seen,["primary-midnight","secondary-midnight"]);
+ assert.deepEqual(completed,[1,2]);
+ assert.equal(clock.now(),time("2026-12-03T16:00:00Z"),"no scoring or follow-up delay in inbound handoff");
+ assert.equal(scans,0);assert.equal(reads,0);
+ assert.equal(scheduler.state().dueAt,time("2026-12-03T23:00:00Z"));
+ scheduler.stop();
 });

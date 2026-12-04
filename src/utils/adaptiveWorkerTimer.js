@@ -30,7 +30,7 @@ function createAdaptiveWorkerTimer({
   let timerDueAt = null;
   let running = false;
   let stopped = true;
-  let pendingWakeDelay = null;
+  let pendingWakeDueAt = null;
   let pendingWakeTrigger = null;
   let runCount = 0;
 
@@ -61,8 +61,9 @@ function createAdaptiveWorkerTimer({
     if (stopped || delay === null) return false;
 
     if (running) {
-      if (pendingWakeDelay === null || delay < pendingWakeDelay) {
-        pendingWakeDelay = delay;
+      const dueAt = now() + delay;
+      if (pendingWakeDueAt === null || dueAt < pendingWakeDueAt) {
+        pendingWakeDueAt = dueAt;
         pendingWakeTrigger = trigger;
       }
       return true;
@@ -76,8 +77,9 @@ function createAdaptiveWorkerTimer({
     clearScheduledTimer();
 
     if (running) {
-      if (pendingWakeDelay === null || pendingWakeDelay > 0) {
-        pendingWakeDelay = 0;
+      const dueAt = now();
+      if (pendingWakeDueAt === null || pendingWakeDueAt > dueAt) {
+        pendingWakeDueAt = dueAt;
         pendingWakeTrigger = trigger;
       }
       return;
@@ -117,11 +119,14 @@ function createAdaptiveWorkerTimer({
       // An event arriving during a sweep must not postpone an earlier
       // deadline calculated by that same sweep. Null means the worker
       // otherwise sleeps, in which case a pending event still wakes it.
-      const wakeWins = pendingWakeDelay !== null
-        && (nextDelay === null || pendingWakeDelay < nextDelay);
-      const delay = wakeWins ? pendingWakeDelay : nextDelay;
+      // Pending event deadlines are absolute: time spent in the running job
+      // must not restart the event's batching interval.
+      const pendingDelay = pendingWakeDueAt === null ? null : Math.max(0, pendingWakeDueAt - now());
+      const wakeWins = pendingDelay !== null
+        && (nextDelay === null || pendingDelay < nextDelay);
+      const delay = wakeWins ? pendingDelay : nextDelay;
       const nextTrigger = wakeWins ? pendingWakeTrigger : failed ? "error_retry" : "scheduled";
-      pendingWakeDelay = null;
+      pendingWakeDueAt = null;
       pendingWakeTrigger = null;
       schedule(delay, nextTrigger);
     }
@@ -131,7 +136,7 @@ function createAdaptiveWorkerTimer({
     if (!stopped) return stop;
     stopped = false;
     runCount = 0;
-    pendingWakeDelay = null;
+    pendingWakeDueAt = null;
     pendingWakeTrigger = null;
     schedule(initialDelayMs, "startup");
     return stop;
@@ -139,7 +144,7 @@ function createAdaptiveWorkerTimer({
 
   function stop() {
     stopped = true;
-    pendingWakeDelay = null;
+    pendingWakeDueAt = null;
     pendingWakeTrigger = null;
     clearScheduledTimer();
   }

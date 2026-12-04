@@ -747,7 +747,10 @@ test("temporary private image preparation failure requeues only a proven rejecte
  assert.equal(args.calls.filter(c=>c.upload||c.sendMediaById).length,0);
 });
 
-test("actual post-reply promotion boundary queues approved localized artwork through real secondary enqueue, independent of neutral wording",async()=>{
+test("actual post-reply promotion boundary queues approved localized artwork through real secondary enqueue at midnight",async(t)=>{
+ // Node 22 Date mock applies to imported pricing helpers and real enqueue;
+ // VM fragments also receive this same clock explicitly.
+ t.mock.timers.enable({apis:["Date"],now:new Date("2026-12-04T00:00:00+08:00")});
  const fs=require("node:fs"),vm=require("node:vm");
  const {resolveModelLedPricingDecision,hasCustomerRequestedPriceReply,resolveDeliveredResultPrice}=require("../src/utils/aiPricingIntentDecision");
  const {resolveApprovedPricingAssessment}=require("../src/utils/approvedPricingDecision");
@@ -801,7 +804,7 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
    services,serviceAliases,promotions:expired?promotions.map(p=>({...p,validUntil:"2000-01-02"})):promotions,resultMedia:[]};
   const messageRepo={wasMediaRecentlySent:async()=>duplicate,wasPromoRecentlySent:async()=>duplicate,
     hasUnconfirmedMediaDelivery:async()=>unconfirmed};
-  const context={reply,text,channel:"whatsapp",mediaLanguage:language,clinicConfig,commercialHistory,
+  const context={Date,reply,text,channel:"whatsapp",mediaLanguage:language,clinicConfig,commercialHistory,
    contact:{id:21},savedInbound:{id:41},wasFirstMessage:false,keywordReason:null,marketingStopQuestion:optOut,
    fixedAdFirstReply:null,rm68CampaignContinuationTextOnly:false,rm68RecoveredOpening:null,urgentSafety:false,reviewContinuationTextOnly:textOnly,
    repeatVisitPriceReply:null,pelvicPackageComparison:null,twoTreatmentQuote:null,comboOfferDecision:null,
@@ -995,4 +998,24 @@ test("RM68 enqueue deduplicates concurrent requests for the same sender/contact/
  assert.ok(checks.every(x=>x.sql.includes("sender_id=$1")&&x.sql.includes("state='pending'")&&x.sql.includes("state='claimed'")&&x.sql.includes("state='accepted'")));
  assert.equal(await worker.enqueue({...input,contactId:22,inboundMessageId:44},opts),true);
  assert.equal(records.length,2);
+});
+
+test("midnight solicited pricing queue retains its real retry deadline and secondary transport",async(t)=>{
+ t.mock.timers.enable({apis:["Date"],now:new Date("2026-12-04T02:00:00+08:00")});
+ const now=Date.now();
+ const args=mocks();
+ const query=args.database.query;
+ args.database.query=async(sql,params)=>{
+  const result=await query(sql,params);
+  if(sql===worker.READY_SQL)result.rows=result.rows.map(row=>({...row,solicited_pricing:true}));
+  return result;
+ };
+ const state={has_claimed:false,has_pending:true,has_pending_jobs:true,
+  has_solicited_pending:true,next_solicited_at:new Date(now).toISOString(),
+  next_pending_at:new Date(now).toISOString(),has_direct_result_pending:false};
+ assert.equal(worker.nextMediaRecoveryDelay(state,now,approved),60000);
+ const sent=await worker.runOnce({...args,env:approved,recoveryState:state});
+ assert.equal(sent.accepted,1);
+ assert.equal(args.calls.filter(x=>x.send).length,1);
+ assert.equal(args.calls.find(x=>x.send).send.contact.whatsapp_sender_key,"ariel");
 });

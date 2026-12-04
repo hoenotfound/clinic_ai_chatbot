@@ -37,7 +37,11 @@ function realHandlerSource() {
     source.slice(handlerStart, handlerEnd) + "\nprocessIncomingMessage;";
 }
 
-function harness({ failDelivery = false } = {}) {
+function harness({ failDelivery = false, now = null } = {}) {
+  const RuntimeDate = now === null ? Date : class extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  };
   const services = [{ name: "骨盆调理" }, { name: "3D 小颜术" }];
   const aliases = [
     { alias: "pelvic adjustment", officialService: "骨盆调理" },
@@ -71,7 +75,7 @@ function harness({ failDelivery = false } = {}) {
       alreadyStarted: false,
       message: {
         id: 1000 + processingJobId, contact_id: 7, role: "assistant",
-        content, created_at: new Date(),
+        content, created_at: new RuntimeDate(),
       },
     }),
     finalizeOutboundAttempt: async (id, value) => { state.finalizations.push(value); },
@@ -81,7 +85,7 @@ function harness({ failDelivery = false } = {}) {
   const context = {
     ...require("../src/utils/neutroAiReplyAuthority"),
     console: { error: (...args) => state.errors.push(args.join(" ")), log: () => {}, warn: () => {}, info: () => {} },
-    process, setTimeout, clearTimeout, Buffer,
+    process, setTimeout, clearTimeout, Buffer, Date: RuntimeDate,
     resolveContactPricingMode: args => require("../src/utils/pricingTestContact").resolveContactPricingMode({...args,env:{}}),
     scopeForPersistedContact,
     needsUnverifiedPulseDepthReview,
@@ -237,4 +241,15 @@ test("provider rejection preserves staff attention and never counts as accepted 
   assert.equal(state.reviews.length, 2);
   assert.equal(state.outgoing.filter(r => /arrange a 1-to-1 assessment/i.test(r)).length, 2,
     "failed invitations should not suppress a later attempt");
+});
+
+test("actual primary reply and tracked provider send execute during Malaysia midnight", async () => {
+  for (const localTime of ["2026-12-04T00:00:00+08:00", "2026-12-04T03:00:00+08:00", "2026-12-04T06:59:59+08:00"]) {
+    const {state,receive}=harness({now:Date.parse(localTime)});
+    await receive("Lumber spine 4 + 5", 71);
+    await receive("Pelvic adjustment", 72);
+    assert.deepEqual(state.errors, []);
+    assert.equal(state.accepted.length, 2, localTime);
+    assert.ok(state.finalizations.every(r=>r.outcome==="accepted"));
+  }
 });

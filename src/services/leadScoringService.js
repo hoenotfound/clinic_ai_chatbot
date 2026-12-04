@@ -594,12 +594,23 @@ function createLeadScoringActivitySignal({
     scheduleInactivity();
   }, scheduleMicrotask);
 }
+// Routine CRM analysis is not part of inbound AI reply generation. On the
+// already opted-in Neutro savings deployment, collect nearby conversation
+// changes for at most 30 seconds. Existing inactivity, pinned retries,
+// terminal Telegram and manual/config wakes still take precedence.
+function routineLeadScoringDelay(env = process.env) {
+  if (env.NEUTRO_IDLE_MAINTENANCE_ALIGN_ENABLED !== "true") return 0;
+  const raw = env.NEUTRO_ROUTINE_SCORING_BATCH_MS;
+  if (raw === undefined || raw === "") return 30_000;
+  const delay = Number(raw);
+  return Number.isFinite(delay) && delay >= 0 && delay <= 30_000 ? delay : 30_000;
+}
 const activitySignal = createLeadScoringActivitySignal({
-  wake: () => leadScoringTimer?.wake(0),
+  wake: () => leadScoringTimer?.wake(routineLeadScoringDelay()),
   scheduleInactivity: () => {},
 });
 function noteLeadScoringActivity(contactId) {
-  // Run promptly for new message-count ceilings and once after inactivity.
+  // Batch routine message-count checks briefly and run once after inactivity.
   // Real future turns, scheduled retries and manual/config wakes are unchanged.
   pendingScoringScope.noteContact(contactId);
   const id = Number(contactId);
@@ -673,6 +684,7 @@ module.exports = {
   createLeadScoringRunner,
   createPinnedWakeScheduler,
   createLeadScoringActivitySignal,
+  routineLeadScoringDelay,
   delayUntilTelegramRetry,
   ensureConversationAnalysisActivation,
   getActiveSettings,

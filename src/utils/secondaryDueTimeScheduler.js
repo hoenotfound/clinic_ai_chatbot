@@ -214,7 +214,13 @@ function createSecondaryDueScheduler({
     }
     const statusOnly = type === "conversation_changed" &&
       payload?.reason === "delivery_status";
-    const signal = statusOnly ? coalescedReceiptWake : coalescedWake;
+    // Successful/unknown receipts can establish first-reply or billing evidence.
+    // Keep their original short delay. Proven unchanged receipts are already
+    // excluded by secondaryEventRequiresWake; never infer that from status alone.
+    // Only the independently opted-in Neutro failure wake changes timing.
+    const fastFailure = env?.NEUTRO_SECONDARY_RECEIPT_FAST_FAILURE_ENABLED === "true" &&
+      statusOnly && payload?.deliveryStatus === "failed";
+    const signal = !statusOnly || fastFailure ? coalescedWake : coalescedReceiptWake;
     const queued = signal();
     if (statusOnly && !queued) recordDecision("receipt_coalesced");
     recordWorkerWake(lane, type, payload,
