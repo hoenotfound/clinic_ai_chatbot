@@ -13,7 +13,7 @@ const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 
 const OFFER = /(?:优惠|優惠|促销|促銷|特价|特價|折扣|体验价|體驗價|好康|\b(?:promos?|promosi|tawaran|diskaun|promotions?|offers?|discounts?|deals?|first[\s-]*(?:try|trial)|trial[\s-]*(?:offer|price))\b)/iu;
 const SHORT_OFFER = /^(?:优惠|優惠|促销|促銷|特价|特價|first[\s-]*(?:try|trial)|promo|promosi|promotion|offer|discount)[\s?？!！。~]*$/iu;
-const DIRECT_REQUEST = /(?:[?？]|吗|嗎|呢|(?:有|有什么|有什麼|有没有|有沒有|想|请问|請問|麻烦|麻煩|发我|發我|给我|給我).{0,65}(?:优惠|優惠|促销|促銷|特价|特價|折扣|first[\s-]*(?:try|trial))|\b(?:any|have|has|got|available|what|which|show|send|tell|explain|share|can|could|do|does|ada|boleh|nak|mahu)\b)/iu;
+const DIRECT_REQUEST = /(?:[?？]|吗|嗎|呢|(?:有|有什么|有什麼|有没有|有沒有|想|请问|請問|麻烦|麻煩|发我|發我|给我|給我).{0,65}(?:优惠|優惠|促销|促銷|特价|特價|折扣|first[\s-]*(?:try|trial))|\b(?:any|have|has|got|available|what|which|show|send|tell|explain|share|let\s+me\s+know|can|could|do|does|ada|boleh|nak|mahu)\b)/iu;
 const FUTURE_ONLY = /(?:以后|以後|之后|之後|将来|將來|未来|未來|下个月|下個月|下次有|有优惠再|有優惠再|到时候|到時候|\b(?:next\s+(?:month|time)|later|in\s+the\s+future|when\s+(?:there(?:'s| is)|available))\b)/iu;
 const DECLINE = /(?:不要|不用|不需要|不想|拒绝|拒絕|别发|別發|别给|別給).{0,28}(?:优惠|優惠|促销|促銷|折扣|特价|特價|promo|offer|first[\s-]*trial)|\b(?:no|don't|do\s+not|not)\b.{0,24}\b(?:offers?|promos?|discounts?)\b/iu;
 const COMMENT_ONLY = /(?:优惠|優惠|折扣|促销|促銷).{0,14}(?:太贵|太貴|太少|不错|不錯|很好|还行|還行|已经看过|已經看過|看过了|看過了|收到了|收到啦)|(?:已经|已經|刚|剛|之前).{0,20}(?:看过|看過|收到)(?:优惠|優惠|促销|促銷)|\b(?:already\s+(?:seen|received)|too\s+expensive|looks\s+good)\b/iu;
@@ -234,13 +234,13 @@ function resolveClarifiedCurrentOfferService({customerText,conversationHistory=[
   return named?.terms.some(term=>key(term.value)===key(current))?selected:null;
 }
 // These turns do not select a different service or a separate paid fee.
- // Keep this bounded and whole-message based; arbitrary questions and
- // unsupported messages still invalidate historical pricing evidence.
+// Keep this bounded and whole-message based; arbitrary questions and
+// unsupported messages still invalidate historical pricing evidence.
 function neutralReturningOfferTurn(value) {
   const t=String(value||"").normalize("NFKC").trim();
   if(!t||t.length>240)return false;
   return /^(?:where\s+(?:are\s+(?:you|u)(?:\s+located)?|is\s+(?:your|the)\s+(?:clinic|centre|center))|(?:what(?:'s| is)\s+)?(?:your\s+)?(?:address|location|opening hours|business hours)|(?:is\s+)?(?:your\s+|the\s+)?(?:shop\s*lot|clinic|centre|center|unit)\s+(?:on\s+)?(?:the\s+)?(?:ground|first|second|\d+(?:st|nd|rd|th)?)\s+floor(?:\s+or)?|(?:an?\s+)?office\s+building|(?:which|what)\s+floor|(?:is\s+there\s+)?(?:parking|lift|elevator)|(?:你们|你們|诊所|診所)?(?:在哪里|在哪裡|在哪|地址|几楼|幾樓|有停车位吗|有停車位嗎|营业时间|營業時間)|alamat(?:\s+di\s+mana)?|lokasi|tingkat\s+berapa|waktu\s+operasi)[\s?？.!！。]*$/iu.test(t) ||
-    /^(?:(?:english|chinese|mandarin|malay|bahasa melayu)(?:\s+(?:info|information|please|pls|plz))?|(?:in|speak)\s+(?:english|chinese|mandarin|malay)|华语|華語|中文|英文|马来文|馬來文)[\s?？.!！。]*$/iu.test(t) ||
+    /^(?:(?:english|chinese|mandarin|malay|bahasa melayu)(?:\s+(?:info|information))?(?:\s+(?:please|pls|plz))?|(?:in|speak)\s+(?:english|chinese|mandarin|malay)|华语|華語|中文|英文|马来文|馬來文)[\s?？.!！。]*$/iu.test(t) ||
     /^(?:thank you for your message[.!]?\s+we(?:’|'| a)re unavailable right now,?\s+but rest assured,?\s+we will respond as soon as possible[!\s.\p{Extended_Pictographic}\uFE0F]*?)$/iu.test(t);
 }
 function resolveReturningCurrentOfferService({customerText,conversationHistory=[],services=[],serviceAliases=[],now=Date.now()}={}){
