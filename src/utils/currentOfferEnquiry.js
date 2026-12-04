@@ -317,7 +317,7 @@ function resolveReturningCurrentOfferService({customerText,conversationHistory=[
     if(RESET.test(raw)||DECLINE.test(raw)||
        /(?:不要|不想|不用|退订|退訂|取消|退款|订金|訂金|押金|评估费|評估費|咨询费|諮詢費|\b(?:cancel|refund|deposit|consultation fee|assessment fee|stop|unsubscribe|not interested)\b)/iu.test(raw))return null;
     if(neutralReturningOfferTurn(raw)||isGenericCurrentPromotionQuestion(raw)||
-      (isUnansweredOfferCallback(raw)&&i>pendingIndex&&pendingIndex>=0))continue;
+      (isUnansweredOfferCallback(raw)&&pendingOfferRequestIndex(turns.slice(0,i+1),now)>=0))continue;
     if(/(?:停车费|停車費|挂号费|掛號費|运费|運費|会员费|會員費|\b(?:parking|registration|delivery|shipping|membership|booking|cancellation)\s+(?:fee|charge|cost|price)|\b(?:caj|bayaran)\s+(?:parkir|parking|pendaftaran)\b)/iu.test(raw))return null;
     if(!hasExplicitPriceRequest(raw)||
        /(?:按摩|皮肤|皮膚|胸部|乳房|其他|另外|疗程以外|\b(?:massage|breast|different|another|other treatment)\b)/iu.test(raw))return null;
