@@ -239,7 +239,7 @@ function recentTreatmentReviewContext(context,current){
   const userFacts=related.filter(t=>t.role==="user").map(t=>t.content).concat(current);
   for(const value of userFacts){
     // A question mentioning alternatives is not proof of an answered field.
-    const declarative=value.split(/[\n。.!！?？]/u).filter(part=>part.trim()&&!/(?:还是|還是|或者|是否|吗|嗎|\b(?:or|whether|can i|could i|should i|boleh tak|atau)\b)/iu.test(part));
+    const declarative=value.split(/[\n。.!！?？，,；;]/u).filter(part=>part.trim()&&!/(?:还是|還是|或者|是否|吗|嗎|\b(?:or|whether|can i|could i|should i|boleh tak|atau)\b)/iu.test(part));
     if(declarative.some(v=>REVIEW_TYPE_DETAIL.test(v)))facts.add("type");
     if(declarative.some(v=>REVIEW_TIME_DETAIL.test(v)))facts.add("timing");
     if(declarative.some(v=>REVIEW_SYMPTOM.test(v)&&/(?:没有|沒有|没|沒|无|無|还有|還有|已经|已經|不痛|不舒服|有点|有點|\b(?:no|not|still|have|had|none|gone|tidak|tiada|masih|sudah)\b)/iu.test(v)))facts.add("symptoms");
