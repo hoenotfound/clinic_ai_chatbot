@@ -229,6 +229,8 @@ function recentTreatmentReviewContext(context,current){
     const lastSlot=reviewQuestionSlot(previous.content);
     const oldGeneric=/(?:具体想了解护理的哪一方面|what you would like to know about the care|perkara yang ingin anda ketahui tentang rawatan)/iu.test(previous.content);
     if(!lastSlot&&!oldGeneric)return null;
+    if(!oldGeneric&&/(?:预约|預約|价格|價格|价钱|價錢|优惠|優惠|\b(?:book|booking|appointment|price|promotion|temujanji|tempahan|harga|promosi)\b)/iu.test(previous.content))return null;
+    if(lastSlot==="timing"&&!oldGeneric&&!/(?:做|接受|护理|護理|疗程|療程|治疗|治療|\b(?:treatment|procedure|had|received|underwent|rawatan|jalani|buat)\b)/iu.test(previous.content))return null;
     // No unrelated substantive customer enquiry between anchor and answer.
     if(turns.slice(anchor+1).some(t=>t.role==="user"&&(REVIEW_QUESTION.test(t.content)||hasExplicitPriceRequest(t.content))))return null;
   }
@@ -271,7 +273,7 @@ function selectClinicalClarification(category,language,context={}){
   // these fact-gathering terms are model-controlled, not sentence templates.
   const vocab={
     zh:/(?:请问|請問|想请问|想請問|方便|问一下|問一下|可以告诉我们|可以告訴我們|能告诉我们|能告訴我們|您|你|上个星期|上個星期|上星期|上个礼拜|上個禮拜|上礼拜|上禮拜|上周|上週|之前|先前|最近|上次|刚刚|剛剛|目前|现在|現在|做完|做过|做過|做的是|做的|做了|做|接受|进行|進行|之后|之後|以后|以後|后|後|当时|當時|在|是|的|了|哪一种|哪一種|哪种|哪種|哪一项|哪一項|哪项|哪項|哪一天|哪天|什么|甚麼|什么时候|甚麼時候|什么时间|甚麼時間|多久|几时|幾時|何时|何時|哪|一种|一種|类型|類型|种类|種類|体雕|體雕|塑形|护理|護理|疗程|療程|治疗|治療|项目|項目|手术|手術|注射|仪器|儀器|冷冻|冷凍|溶脂|射频|射頻|超声|超聲|激光|镭射|鐳射|手法|按摩|抽脂|电磁|電磁|还是|還是|或者|或|和|腹部|肚子|小腹|部位|区域|區域|还有|還有|有没有|有沒有|是否|有|感到|感觉|感覺|出现|出現|任何|一些|酸痛|疼痛|不舒服|红肿|紅腫|淤青|瘀青|不适|不適|痛|肿|腫|情况|情況|呢|呀|吗|嗎|哦|啊|一下|时间|時間|距离|距離|到|今天|以来|以來|已经|已經|持续|持續|、|，|,|\s)/gu,
-    en:/\b(?:may|could|can|would|please|i|we|you|your|us|me|tell|ask|know|share|clarify|confirm|what|which|type|kind|of|the|a|an|body|sculpting|contouring|treatment|procedure|massage|injection|surgery|device|machine|equipment|fat|freezing|cryolipolysis|radiofrequency|rf|hifu|ultrasound|laser|liposuction|botox|filler|did|do|had|have|receive|received|undergo|underwent|get|got|done|was|were|is|are|it|last|week|month|previously|recently|yesterday|today|before|after|since|when|how|long|ago|day|or|and|any|still|currently|now|experiencing|experience|feel|feeling|notice|noticed|pain|soreness|redness|swelling|bruising|discomfort|in|on|around|over|abdomen|belly|treated|area|at|time|there|been|remain|remaining|with|about)\b|[\s,]/giu,
+    en:/\b(?:may|could|can|would|please|i|we|you|your|us|me|tell|ask|know|share|clarify|confirm|what|which|type|kind|of|the|a|an|body|sculpting|contouring|treatment|procedure|massage|injection|surgery|device|machine|equipment|that|previous|fat|freezing|cryolipolysis|radiofrequency|rf|hifu|ultrasound|laser|liposuction|botox|filler|did|do|had|have|receive|received|undergo|underwent|get|got|done|was|were|is|are|it|last|week|month|previously|recently|yesterday|today|before|after|since|when|how|long|ago|day|or|and|any|still|currently|now|experiencing|experience|feel|feeling|notice|noticed|pain|soreness|redness|swelling|bruising|discomfort|in|on|around|over|abdomen|belly|treated|area|at|time|there|been|remain|remaining|with|about)\b|[\s,]/giu,
     ms:/\b(?:boleh|saya|kami|tahu|beritahu|kongsi|apakah|apa|jenis|rawatan|badan|prosedur|urut|suntikan|pembedahan|alat|mesin|laser|rf|yang|anda|buat|jalani|terima|minggu|lepas|lalu|sebelum|ini|baru-baru|semalam|hari|bila|berapa|lama|selepas|atau|dan|adakah|masihkah|masih|mengalami|rasa|ada|sakit|bengkak|lebam|kemerahan|ketidakselesaan|di|perut|kawasan|sekarang|tersebut|pada|sejak|masa)\b|[\s,]/giu
   }[lang];
   if(!vocab)return null;
@@ -299,7 +301,7 @@ function selectClinicalClarification(category,language,context={}){
     if(slot==="symptoms"&&!/(?:目前|现在|現在|还有|還有|有没有|有沒有|是否有|感到|感觉|感覺|出现|出現|做完|\b(?:still|currently|now|any|experiencing|feel|feeling|notice|noticed|remain|remaining|masih|masihkah|mengalami|rasa|ada|sekarang)\b)/iu.test(q))return null;
     if(/(?:\b(?:can|could|would) you (?:do|have|receive|undergo|get) (?:a |an |the )?(?:treatment|procedure|massage|surgery|injection|laser|radiofrequency|fat freezing)\b|(?:您|你)(?:可以|能够|能夠)(?:做|接受|进行|進行)|\b(?:boleh|dapat) anda (?:buat|jalani|terima) (?:rawatan|prosedur)\b)/iu.test(q))return null;
     if(lang==="zh"&&!/(?:请问|請問|哪|什么|甚麼|还是|還是|有没有|有沒有|是否|还有|還有|吗|嗎|多久|几时|幾時|何时|何時)/u.test(q))return null;
-    if(lang==="en"&&!/^(?:(?:may|could|can|would) (?:i|we|you)|what|which|when|how|do you|did you|are you|is there|have you|was there)\b/iu.test(q))return null;
+    if(lang==="en"&&!/^(?:(?:may|could|can|would) (?:i|we|you)|what|which|when|how|do you|did you|are you|is there|have you|was there|was it)\b/iu.test(q))return null;
     if(lang==="ms"&&!/^(?:boleh|apakah|apa|jenis|bila|berapa|adakah|masihkah)\b/iu.test(q))return null;
     slots.add(slot);
   }
