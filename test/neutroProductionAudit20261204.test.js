@@ -53,7 +53,17 @@ test("shared confirmation refuses unsupported amount, absent delivery, staff, ch
 });
 test("an empty package heading cannot be appended as an explanation",()=>{
  assert.equal(nonPriceExplanation("亲爱的，我们目前的骨盆调理套餐有：",{strictClaims:true}),"");
- assert.equal(nonPriceExplanation("Our current packages are:\nThe treatment includes posture assessment.",{strictClaims:true}),"The treatment includes posture assessment.");
+ for(const heading of ["Our current packages are:","亲爱的，我们目前的骨盆调理套餐有：","Pakej kami seperti berikut:"]){
+  assert.equal(nonPriceExplanation(heading+"\nPrice RM999",{strictClaims:true}),"");
+  const complete=heading+"\nThe treatment includes posture assessment.";
+  assert.equal(nonPriceExplanation(complete,{strictClaims:true}),complete);
+ }
+ for(const heading of ["Package A 包含：","Package A（尊享护理配套｜全程约2小时30分钟）包含：","Package A (2 hours 30 minutes) includes:","Pakej A termasuk:"]){
+  const items="✅骨盆调整与体态矫正疗程\n✅全身通十二经络按摩\n✅子宫草药护理\n✅AI 身体检测";
+  const complete=heading+"\n"+items;
+  assert.equal(nonPriceExplanation(complete+"\nPrice RM999",{strictClaims:true}),complete);
+ }
+ assert.equal(nonPriceExplanation("Our current packages are:",{strictClaims:false}),"Our current packages are:");
 });
 test("preserve a model's pending reschedule acknowledgement only for the exact requested time",async()=>{
  const customerText="Hi , can I postpone to 2pm?";
