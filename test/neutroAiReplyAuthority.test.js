@@ -717,3 +717,51 @@ test("clinical clarification asks only missing timing/type/symptoms and retains 
     assert.notEqual((await run(inbound,unsafe,[])).reply,unsafe);
   }
 });
+
+
+test("manual care and fascia tool answers retain context and do not repeat treatment type questions",async()=>{
+  const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+  const user=content=>({role:"user",content});
+  const bot=content=>({role:"assistant",content,pricingDeliveredBotMessage:true});
+  const inbound="上星期有做体雕护理在肚子\n如果这个周末做脉冲波调理 会有问题吗";
+  const legacy="想请问你具体想了解护理的哪一方面呢？";
+  const typeQuestion="请问您之前做的是哪种体雕护理？";
+  const symptoms="了解哦，请问您做完体雕后，腹部还有不舒服吗？";
+  const history=[user(inbound),bot(legacy),user("瘦小腹"),bot(legacy),user("全程徒手和用筋膜刀")];
+  const args={category:"clinical",language:"zh",requireContext:true,allowGenericFallback:false};
+  const context={structuredReview:true,persisted:true,customerText:history.at(-1).content,history};
+  assert.equal((await resolveReviewAcknowledgement({...args,context:{...context,draft:symptoms}})).reply,symptoms);
+  assert.notEqual((await resolveReviewAcknowledgement({...args,context:{...context,draft:typeQuestion}})).reply,typeQuestion);
+  const direct="上星期做了徒手和筋膜刀护理，周末可以做脉冲波吗？";
+  assert.equal((await resolveReviewAcknowledgement({...args,context:{...context,customerText:direct,history:[],draft:symptoms}})).reply,symptoms);
+  assert.notEqual((await resolveReviewAcknowledgement({...args,context:{...context,customerText:direct,history:[],draft:typeQuestion}})).reply,typeQuestion);
+  const corrected="请问您做完体雕后，腹部还有不舒服吗？";
+  assert.equal((await resolveReviewAcknowledgement({...args,context:{...context,draft:legacy,allowCorrection:true},
+    regenerate:async()=>({structured:true,outcome:"review_required",reviewType:"clinical",text:corrected})})).reply,corrected);
+  for(const draft of [symptoms+" 可以做脉冲波哦。",symptoms+" 预约吧。"]){
+    assert.notEqual((await resolveReviewAcknowledgement({...args,context:{...context,draft}})).reply,draft);
+  }
+});
+
+
+test("clinical clarification distinguishes actual previous treatment from negation, uncertainty and interest",async()=>{
+  const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+  const draft="请问您之前做的是哪种体雕护理？";
+  const base={category:"clinical",language:"zh",requireContext:true,allowGenericFallback:false};
+  for(const customerText of [
+    "上星期做了体雕护理，不是徒手，也不知道用什么仪器",
+    "上星期做了体雕护理，请问是筋膜刀，还是射频比较适合？",
+    "上星期做了体雕护理，想了解筋膜刀",
+    "上星期做了体雕护理，不确定是不是筋膜刀",
+  ]){
+    const result=await resolveReviewAcknowledgement({...base,context:{structuredReview:true,persisted:true,customerText,draft}});
+    assert.equal(result.reply,draft,customerText);
+  }
+  for(const customerText of [
+    "上星期做了徒手和筋膜刀护理，周末可以做脉冲波吗？",
+    "上星期做了体雕护理，用的是筋膜刀",
+  ]){
+    const result=await resolveReviewAcknowledgement({...base,context:{structuredReview:true,persisted:true,customerText,draft}});
+    assert.notEqual(result.reply,draft);
+  }
+});

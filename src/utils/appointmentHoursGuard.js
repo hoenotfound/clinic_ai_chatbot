@@ -66,6 +66,49 @@ function compactAppointmentClock(text,{allowInvalid=false}={}){
     ? match[1].trimEnd()+" "+match[2]+":"+match[3]+match[4] : null;
 }
 function isBareTimePreference(text){return BARE_TIME.test(preferenceText(text));}
+// Recognize an entire bare clock range, not a price, duration or arbitrary
+// prose. In a scheduling thread even an invalid range is a time answer.
+function isBareAppointmentRange(text){
+  return /^(?:\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\s*(?:[-–—~]|to|until|至|到|hingga|sampai)\s*\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?))[。.!?！？\s]*$/iu.test(preferenceText(text));
+}
+function ambiguousNoonRange(text){
+  // Do not reinterpret midnight as noon. Ask before using a range in CRM.
+  const m=/^(\d{1,2})(?::(\d{2}))?\s*a\.?m\.?\s*(?:[-–—~]|to|until|至|到|hingga|sampai)\s*12(?::00)?\s*a\.?m\.?[。.!?！？\s]*$/iu.exec(preferenceText(text));
+  if(!m||+m[1]<1||+m[1]>11||+(m[2]||0)>59)return null;
+  return (m[1]+(m[2]?":"+m[2]:"")+"am");
+}
+
+
+// Validate only a question that explicitly contrasts noon and midnight and
+// preserves the same morning start. No booking/availability claims allowed.
+function noonClarificationStart(text){
+  const value=String(text||"").normalize("NFKC").replace(/[😊🙂☺️🙏]/gu,"").trim();
+  if(value.length>180||!/[?？]$/u.test(value)||claimsConfirmedAppointment(value))return null;
+  const patterns=[
+    /^(?:想确认一下|想確認一下|请问|請問|确认一下|確認一下|您是指|你是指|您的意思是|你的意思是)(?:[，,：:\s]*(?:您|你)(?:是指|指|的意思是))?\s*(\d{1,2}(?::\d{2})?\s*am)\s*(?:到|至|[-–])\s*(?:中午12点\s*\(?12pm\)?|12pm\s*(?:\(中午\))?)\s*[，,、\s]*(?:不是|而不是)\s*(?:凌晨12点\s*\(?12am\)?|12am\s*(?:\(凌晨\))?)\s*[，,\s]*(?:对吗|對嗎|是吗|是嗎|吗|嗎)?[?？]$/iu,
+    /^(?:(?:just to check|just to clarify|to clarify|may i confirm)[,:\s]+)?(?:do you mean|did you mean|is that)\s+(\d{1,2}(?::\d{2})?\s*am)\s*(?:to|[-–])\s*12pm\s*(?:\(noon\))?\s*[, ]*(?:not|rather than)\s*12am\s*(?:\(midnight\))?\s*[?？]$/iu,
+    /^(?:(?:untuk kepastian|sekadar memastikan)[,:\s]+)?(?:maksud anda|adakah maksud anda)\s+(\d{1,2}(?::\d{2})?\s*am)\s*(?:hingga|sampai|[-–])\s*12pm\s*(?:\(tengah hari\))?\s*[, ]*bukan\s*12am\s*(?:\(tengah malam\))?\s*[?？]$/iu
+  ];
+  for(const pattern of patterns){
+    const match=pattern.exec(value);
+    if(match){const start=match[1].replace(/\s/g,"").toLowerCase();return ambiguousNoonRange(start+"-12am");}
+  }
+  return null;
+}
+function resolvedNoonRange({customerText,previousVerifiedSchedulingPrompt,recentCustomerMessages=[],recentCustomerTexts=[],receivedAt=new Date(),now=new Date()}={}){
+  const start=noonClarificationStart(previousVerifiedSchedulingPrompt);
+  if(!start||rejectsPreference(customerText))return null;
+  // Require the immediately preceding customer message and a matching
+  // delivered clarification. Never derive a range from model/staff text.
+  const history=appointmentHistory({recentCustomerMessages,recentCustomerTexts,receivedAt,now});
+  const prior=history[0];
+  if(!prior||ambiguousNoonRange(prior.content)!==start)return null;
+  const answer=preferenceText(customerText).replace(/[。.!！\s]+$/u,"").trim();
+  if(/^(?:对|對|是|是的|对的|對的|没错|沒錯|yes|correct|that's right|ya|betul|tepat|12\s*p\.?m\.?|中午12点|中午12點|12 tengah hari|noon)$/iu.test(answer))return start+"-12pm";
+  const shorthand=/^(\d{1,2}(?::\d{2})?)\s*(?:[-–—~]|to|until|至|到|hingga|sampai)\s*12\s*p\.?m\.?$/iu.exec(answer);
+  return shorthand&&shorthand[1]+"am"===start?start+"-12pm":null;
+}
+
 // A day number is never a date by itself; resolve only against customer evidence.
 function partialCalendarDay(text){
   const match=/^(\d{1,2})\s*[号號日]\s*(?:哦|噢|喔|啊|呀|啦|呢|哈)?[。.!?！？\s]*$/u.exec(preferenceText(text));
@@ -112,7 +155,7 @@ function appointmentHistory({recentCustomerMessages,recentCustomerTexts,received
     current-item.timestamp<=maxAgeMs).sort((a,b)=>b.timestamp-a.timestamp).slice(0,APPOINTMENT_HISTORY_LIMIT);
 }
 function schedulingEvidence(content,anchorDate){
-  const visit=/(?:预约|預約|安排|过来|過來|来店|來店|有空|方便|可以(?:吗|嗎)|几点|幾點|几时|幾時|\b(?:appointment|booking|book|visit|slot|available|come|temujanji|janji temu)\b)/iu;
+  const visit=/(?:预约|預約|安排|过来|過來|来店|來店|有空|还有位置|還有位置|有位置|有位|空位|空档|空檔|方便|可以(?:吗|嗎)|几点|幾點|几时|幾時|\b(?:appointment|booking|book|visit|slot|available|come|temujanji|janji temu)\b)/iu;
   const promo=/(?:优惠|促销|价格|价钱|活动|promotion|discount|promo|price|offer|diskaun)/iu;
   return (!promo.test(content)||/(?:预约|預約|\b(?:appointment|book|visit)\b)/iu.test(content))&&
     (visit.test(content)||isBareCalendarPreference(content,anchorDate)||isBareTimePreference(content));
@@ -333,7 +376,9 @@ function evaluateAppointmentHours({hours,customerText="",recentCustomerTexts=[],
   if(!anchor||!today)return {status:"unknown"};
   // An isolated four-digit number needs independent recent date evidence;
   // the existing date selection and booking-ready guards still apply.
+  const resolvedRange=resolvedNoonRange({customerText,previousVerifiedSchedulingPrompt,recentCustomerMessages,recentCustomerTexts,receivedAt,now});
   const originalCustomerText=customerText;
+  if(resolvedRange)customerText=resolvedRange;
   const compact=compactAppointmentClock(customerText);
   const compactShape=compactAppointmentClock(customerText,{allowInvalid:true});
   const current=parseCalendar(customerText,anchor.date);
@@ -355,7 +400,7 @@ function evaluateAppointmentHours({hours,customerText="",recentCustomerTexts=[],
   const activeHistory=boundary<0?history:history.slice(0,boundary);
   const dayOnly=partialCalendarDay(customerText);
   const modelDate=parseCalendar(appointmentPreference,anchor.date)?.date;
-  const continuation=isBareTimePreference(compact||customerText)||dayOnly!==null;
+  const continuation=isBareTimePreference(compact||customerText)||(trustedPrompt&&isBareAppointmentRange(customerText))||dayOnly!==null;
   // Authenticated staff text corroborates the thread, not customer consent.
   const staffHistory=appointmentHistory({recentCustomerMessages:recentStaffMessages,
     recentCustomerTexts:[],receivedAt,now,maxAgeMs:MAX_CONTEXT_MS});
@@ -426,9 +471,9 @@ function evaluateAppointmentHours({hours,customerText="",recentCustomerTexts=[],
         !activeHistory.slice(1).some(x=>parseCalendar(x.content,x.local.date)))matchingHistory.push({...item,content:normalizedHistory});
     }
   }
-  let timeText=compact||originalCustomerText;
+  let timeText=resolvedRange||compact||originalCustomerText;
   const invalidClock=text=>{const clock=parseClockPreference(text);return clock.invalid||(clock.hasClock&&!clock.times.length);};
-  if(invalidClock(timeText))return {status:"valid_day",...info};
+  if(invalidClock(timeText))return trustedPrompt&&isBareAppointmentRange(timeText)?{status:"invalid_time",...info,hasTime:true,ambiguousNoonStart:ambiguousNoonRange(timeText)}:{status:"valid_day",...info};
   if(!timesInText(timeText).length&&!DAYPART.test(timeText)){
     for(const {content} of matchingHistory){
       if(parseClockPreference(content).hasClock||DAYPART.test(content)){timeText=content;break;}
@@ -462,7 +507,7 @@ function evaluateAppointmentHours({hours,customerText="",recentCustomerTexts=[],
       Math.max(from,open,selected===today.date?today.minute+1:0),
       Math.min(to,close-Math.max(1,length))
     ]).filter(([start,end])=>start<=end);
-    if(windows.length)return {status:"valid_preference",...info,range:clock.range,validWindows:windows};
+    if(windows.length)return {status:"valid_preference",...info,range:clock.range,validWindows:windows,...(resolvedRange?{resolvedNoonRange:true}:{})};
     const overlaps=opening.some(([open,close])=>Math.max(from,open)<=Math.min(to,close-Math.max(1,length)));
     return {status:overlaps?"past":"outside_hours",...info,range:clock.range};
   }
@@ -515,6 +560,8 @@ function canRecoverBookingReady({customerText,previousAssistantText,issue}={}){
   const promptDate=parseCalendar(prompt,issue.date)?.date;
   const datedOffer=promptDate===issue.date&&parseClockPreference(prompt).times.length>0&&
     /(?:可以吗|可以嗎|方便|[?？]|\b(?:can|would|could|boleh)\b)/iu.test(prompt);
+  if(issue.resolvedNoonRange===true&&issue.range&&noonClarificationStart(prompt))return true;
+  if(issue.range&&isBareAppointmentRange(customerText)&&isVerifiedSchedulingPrompt(prompt))return true;
   return (asksSchedulingQuestion(prompt)||datedOffer)&&
     (isBareCalendarPreference(customerText,issue.date)||isBareTimePreference(compactAppointmentClock(customerText)||customerText)||
       partialCalendarDay(customerText)===+issue.date.slice(8));
@@ -735,7 +782,12 @@ function guardAppointmentReply({hours,reply,customerText="",recentCustomerTexts=
 // intent. Date evidence is independently validated by the existing guard.
 function isVerifiedSchedulingPrompt(text){
   const value=String(text||"");
-  return asksSchedulingQuestion(value) &&
+  if(noonClarificationStart(value))return true;
+  const offeredClock= parseClockPreference(value).times.length>0&&
+    /(?:方便(?:吗|嗎)|[?？]|\b(?:suit|convenient|work for you|boleh|sesuai)\b)/iu.test(value)&&
+    /(?:预约|預約|诊所|診所|空档|空檔|时段|時段|星期|明天|appointment|slot|clinic|temujanji|pusat)/iu.test(value)&&
+    !claimsConfirmedAppointment(value);
+  return (asksSchedulingQuestion(value)||offeredClock) &&
     !/(?:收费|收費|价格|價格|价钱|價錢|费用|費用|\b(?:price|cost|budget|fee|harga)\b)/iu.test(value) &&
     /(?:预约|預約|空档|空檔|过来|過來|方便|当天|當天|星期|哪天|哪一天|appointment|slot|book|visit|convenient|sesuai|temujanji)/iu.test(value);
 }
@@ -754,9 +806,10 @@ function guardAiAppointmentReply(options={}){
   const previousPrompt=options.previousVerifiedSchedulingPrompt;
   const compact=compactAppointmentClock(options.customerText);
   const compactShape=compactAppointmentClock(options.customerText,{allowInvalid:true});
+  const resolvedRange=resolvedNoonRange(options);
   const contextualTime=Boolean(previousPrompt && isVerifiedSchedulingPrompt(previousPrompt) &&
-    (compactShape || (isBareTimePreference(options.customerText) && parseClockPreference(options.customerText).times.length)) &&
-    !proposal);
+    (resolvedRange || compactShape || isBareAppointmentRange(options.customerText) || (isBareTimePreference(options.customerText) && parseClockPreference(options.customerText).times.length)) &&
+    (!proposal||resolvedRange||isBareAppointmentRange(options.customerText)));
   const recoveredIssue=contextualTime?evaluateAppointmentHours(options):null;
   const recoveredScheduling=Boolean(recoveredIssue && (recoveredIssue.status==="invalid_time" ||
     recoveredIssue.date && ["valid_preference","valid_day","closed","past","outside_hours"].includes(recoveredIssue.status)));
@@ -774,7 +827,19 @@ function guardAiAppointmentReply(options={}){
   const askBoth=()=>lang==="en"?"Which date and time would you prefer? I can check with the clinic 😊":
     lang==="ms"?"Tarikh dan masa mana yang sesuai? Kami boleh semak kekosongan dahulu 😊":
     "请问您想预约哪一天、几点呢？我帮您向诊所确认空档哦☺️";
-  if(issue.status==="invalid_time")return {reply:askTime(),blocked:true,issue};
+  if(issue.status==="invalid_time"){
+    if(issue.date&&issue.ambiguousNoonStart){
+      const start=issue.ambiguousNoonStart;
+      // Keep the literal ambiguous value visible; never confirm availability
+      // or execute a booking before the customer clarifies the endpoint.
+      const clarification=lang==="en"?"Just to check, do you mean "+start+" to 12pm (noon), not 12am (midnight)?":
+        lang==="ms"?"Untuk kepastian, maksud anda "+start+" hingga 12pm (tengah hari), bukan 12am (tengah malam)?":
+        "想确认一下，您是指 "+start+" 到中午12点（12pm），不是凌晨12点（12am），对吗？";
+      const preserve=preserveNaturalReply&&noonClarificationStart(original)===start;
+      return {reply:preserve?original:clarification,blocked:true,issue};
+    }
+    return {reply:askTime(),blocked:true,issue};
+  }
   const invalid=["closed","past","outside_hours"];
   if(invalid.includes(issue.status)){
     // Correct objective customer evidence only, not words in a model draft.
