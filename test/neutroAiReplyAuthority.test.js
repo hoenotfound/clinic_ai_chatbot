@@ -611,3 +611,109 @@ test("multilingual contextual review permits neutral wording without implying su
   assert.equal(selectReviewDraft("clinical",lang,{...context,draft:affirmative+draft}),null,lang);
  }
 });
+
+
+test("prior-treatment clinical review keeps a targeted AI question, including a short goal continuation",async()=>{
+  const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+  const inbound="上星期有做体雕护理在肚子\n如果这个周末做脉冲波调理 会有问题吗";
+  const draft="请问您上个星期做的是哪一种体雕护理呢？";
+  const context={structuredReview:true,persisted:true,allowCorrection:true,draft,customerText:inbound};
+  const args={category:"clinical",language:"zh",requireContext:true,allowGenericFallback:false};
+  let calls=0;
+  const result=await resolveReviewAcknowledgement({...args,context,regenerate:async()=>{calls++;throw Error("unneeded");}});
+  assert.equal(result.reply,draft);
+  assert.equal(result.source,"model");
+  assert.equal(calls,0);
+  const correction={structured:true,outcome:"review_required",reviewType:"clinical",text:draft};
+  const followUp={...context,draft:"想请问你具体想了解护理的哪一方面呢？",customerText:"瘦小腹",history:[{role:"user",content:inbound},{role:"assistant",content:"想请问你具体想了解护理的哪一方面呢？"},{role:"user",content:"瘦小腹"}]};
+  const corrected=await resolveReviewAcknowledgement({...args,context:followUp,regenerate:async()=>correction});
+  assert.equal(corrected.reply,draft);
+  assert.equal(corrected.source,"corrected_model");
+  for(const bad of [
+    {...correction,text:draft+" 可以做。"},
+    {...correction,text:"可以做吗？"},
+    {...correction,text:"想请问你具体想了解护理的哪一方面呢？"},
+    {...correction,text:draft,bookingReady:true},
+    {...correction,text:draft,priceQuery:true},
+    {...correction,text:draft,outcome:"normal"}
+  ]){
+    const rejected=await resolveReviewAcknowledgement({...args,context:followUp,regenerate:async()=>bad});
+    assert.notEqual(rejected.reply,bad.text);
+    assert.doesNotMatch(rejected.reply,/具体想了解护理的哪一方面/u);
+  }
+  const ungrounded=await resolveReviewAcknowledgement({...args,context:{...context,customerText:"瘦小腹",history:[]}});
+  assert.notEqual(ungrounded.reply,draft);
+  const safety="请先寻求医疗评估。";
+  assert.equal((await resolveReviewAcknowledgement({...args,context,requiredSafetyText:safety,regenerate:async()=>correction})).reply,safety);
+});
+
+test("prior-treatment clinical clarification is multilingual and never implies clearance",async()=>{
+  const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+  for(const [language,customerText,draft] of [
+    ["en","I had body sculpting last week. Can I do pulse wave this weekend?","What type of body sculpting treatment did you have last week?"],
+    ["ms","Saya buat rawatan badan minggu lepas. Boleh buat rawatan lagi?","Apakah jenis rawatan yang anda jalani minggu lepas?"],
+    ["zh","上星期有做体雕护理在肚子","请问您之前做的是哪种体雕护理？目前腹部还有酸痛或红肿吗？"]
+  ]){
+    const args={category:"clinical",language,requireContext:true,allowGenericFallback:false,context:{structuredReview:true,persisted:true,customerText,draft}};
+    assert.equal((await resolveReviewAcknowledgement(args)).reply,draft);
+    assert.notEqual((await resolveReviewAcknowledgement({...args,context:{...args.context,persisted:false}})).reply,draft);
+  }
+});
+
+
+test("clinical clarification accepts natural wording and advances through known facts",async()=>{
+  const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+  const inbound="上星期有做体雕护理在肚子\n如果这个周末做脉冲波调理 会有问题吗";
+  const user=content=>({role:"user",content});
+  const bot=content=>({role:"assistant",content,pricingDeliveredBotMessage:true});
+  const typeQuestion="您之前做的是冷冻溶脂还是射频体雕呢？";
+  const symptomQuestion="请问您做完体雕后，腹部还有不舒服吗？";
+  const review="是否适合护理仍需由中医师评估。";
+  const base={category:"clinical",language:"zh",requireContext:true,allowGenericFallback:false};
+  const run=(customerText,draft,history=[],extra={})=>resolveReviewAcknowledgement({...base,context:{structuredReview:true,persisted:true,allowCorrection:true,customerText,draft,history},...extra});
+  for(const draft of [typeQuestion,symptomQuestion,"需要先了解您之前做的护理类型哦，请问是什么仪器呢？",typeQuestion+review]){
+    assert.equal((await run(inbound,draft)).reply,draft,draft);
+  }
+  for(const answer of ["瘦小腹","只是想改善肚腩","不清楚"]){
+    const history=[user(inbound),bot(typeQuestion),user(answer)];
+    assert.equal((await run(answer,typeQuestion,history)).reply,typeQuestion,answer);
+  }
+  const answered=[user(inbound),bot(typeQuestion),user("冷冻溶脂")];
+  assert.equal((await run("冷冻溶脂",symptomQuestion,answered)).reply,symptomQuestion);
+  assert.notEqual((await run("冷冻溶脂",typeQuestion,answered)).reply,typeQuestion);
+  const timing=[user(inbound),bot("请问您之前是哪一天做的护理？"),user("上个礼拜五做的")];
+  assert.equal((await run("上个礼拜五做的",typeQuestion,timing)).reply,typeQuestion);
+  for(const answer of ["已经没有痛了","没有淤青","没有"]){
+    const history=[...answered,bot(symptomQuestion),user(answer)];
+    assert.notEqual((await run(answer,symptomQuestion,history)).reply,symptomQuestion);
+    let calls=0;
+    const complete=await run(answer,symptomQuestion,history,{regenerate:async()=>{calls++;return {structured:true,outcome:"review_required",reviewType:"clinical",text:review};}});
+    assert.equal(complete.reply,review);
+    assert.equal(complete.source,"corrected_neutral_model");
+    assert.equal(calls,1);
+  }
+  for(const draft of ["您可以进行射频还是冷冻溶脂呢？","请问您做的是哪一种护理呢？保证有效。","您之前做的护理可以马上进行吗？",typeQuestion+"预约吧。"]){
+    assert.notEqual((await run(inbound,draft)).reply,draft);
+  }
+  assert.notEqual((await run("瘦小腹",typeQuestion,[user(inbound),bot("请问您想预约哪一天？"),user("瘦小腹")])).reply,typeQuestion);
+  assert.notEqual((await run("瘦小腹",typeQuestion,[user(inbound),user("你们在哪里？"),bot(typeQuestion),user("瘦小腹")])).reply,typeQuestion);
+  assert.notEqual((await run("瘦小腹",typeQuestion,[user(inbound),{...bot(typeQuestion),pricingStaffAuthored:true},user("瘦小腹")])).reply,typeQuestion);
+});
+
+test("clinical clarification asks only missing timing/type/symptoms and retains review across languages",async()=>{
+  const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+  const user=content=>({role:"user",content});
+  const bot=content=>({role:"assistant",content,pricingDeliveredBotMessage:true});
+  for(const [language,inbound,first,answer,next,unsafe] of [
+    ["en","I had body sculpting last week. Can I do pulse wave this weekend?","Was it fat freezing or radiofrequency treatment that you had last week?","Fat freezing","Do you still have any discomfort around the treated area?","Can you have radiofrequency or laser treatment?"],
+    ["ms","Saya buat rawatan badan minggu lepas. Boleh buat rawatan lagi?","Apakah jenis rawatan yang anda jalani minggu lepas?","Suntikan","Adakah anda masih mengalami sakit atau bengkak di kawasan rawatan?","Boleh anda buat rawatan laser atau suntikan?"]
+  ]){
+    const args={category:"clinical",language,requireContext:true,allowGenericFallback:false};
+    const run=(customerText,draft,history)=>resolveReviewAcknowledgement({...args,context:{structuredReview:true,persisted:true,customerText,draft,history}});
+    assert.equal((await run(inbound,first,[])).reply,first);
+    const history=[user(inbound),bot(first),user(answer)];
+    assert.equal((await run(answer,next,history)).reply,next);
+    assert.notEqual((await run(answer,first,history)).reply,first);
+    assert.notEqual((await run(inbound,unsafe,[])).reply,unsafe);
+  }
+});
