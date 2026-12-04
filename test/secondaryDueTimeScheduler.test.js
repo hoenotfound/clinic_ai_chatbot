@@ -739,3 +739,38 @@ test("receipt coalescing preserves immediate failure recovery and the original u
  await clock.advance(3000);assert.equal(runs,3);
  scheduler.stop();
 });
+
+test("midnight inbound processing does not wait for secondary follow-up quiet hours or routine scoring",async()=>{
+ const {processClaimedBatch}=require("../src/services/inboundProcessingService");
+ const {routineLeadScoringDelay}=require("../src/services/leadScoringService");
+ const clock=fakeClock("2026-12-03T16:00:00Z"),events=fakeEvents(); // 00:00 MYT
+ const env={NEUTRO_IDLE_MAINTENANCE_ALIGN_ENABLED:"true",WHATSAPP_SECONDARY_PHONE_NUMBER_ID:"123"};
+ let scans=0,reads=0;
+ const scheduler=createSecondaryDueScheduler({
+  label:"Secondary midnight regression",env,database:{},events,
+  createTimer:clock.createTimer,now:clock.now,quietHoursPreflight:true,
+  preflightDueHint:true,
+  run:async()=>{scans++;return{attempted:0,accepted:0};},
+  readNextDue:async()=>{reads++;return{next_due_at:null,has_overdue:false};},
+ });
+ scheduler.start();await clock.advance(0);
+ const seen=[],completed=[];
+ // Model/provider are mocked; exercise the real durable inbound batch handoff.
+ const items=[{processingJobId:1,incoming:{id:"primary-midnight",channel:"whatsapp"}},
+  {processingJobId:2,incoming:{id:"secondary-midnight",channel:"whatsapp"}}];
+ assert.equal(routineLeadScoringDelay(env),30000);
+ for(const item of items){
+  events.publish("conversation_changed",{reason:"message",channel:"whatsapp"});
+  await processClaimedBatch([item],async batch=>seen.push(batch[0].incoming.id),{
+   markCompleted:async id=>{completed.push(id);return{id,status:"completed"};},
+   markFailed:async()=>assert.fail("live inbound must not be blocked"),
+  });
+ }
+ await Promise.resolve();await clock.advance(0);
+ assert.deepEqual(seen,["primary-midnight","secondary-midnight"]);
+ assert.deepEqual(completed,[1,2]);
+ assert.equal(clock.now(),time("2026-12-03T16:00:00Z"),"no scoring or follow-up delay in inbound handoff");
+ assert.equal(scans,0);assert.equal(reads,0);
+ assert.equal(scheduler.state().dueAt,time("2026-12-03T23:00:00Z"));
+ scheduler.stop();
+});
