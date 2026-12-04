@@ -18,8 +18,7 @@ const BACKLOG_RECHECK_MS = 10 * 1000;
 // A signed delivery receipt can complete the first AI reply's eligibility,
 // but multiple status ticks need only one short deferred check. Booking,
 // opt-out, new messages and rule changes still wake immediately.
-const DELIVERY_RECEIPT_WAKE_DELAY_MS = 30 * 1000;
-const UNKNOWN_RECEIPT_WAKE_DELAY_MS = 3 * 1000;
+const DELIVERY_RECEIPT_WAKE_DELAY_MS = 3 * 1000;
 const CLINIC_UTC_OFFSET_MS = 8 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -200,8 +199,6 @@ function createSecondaryDueScheduler({
   const coalescedWake = createCoalescedImmediateWake(() => wake(0));
   const coalescedReceiptWake = createCoalescedImmediateWake(
     () => wake(DELIVERY_RECEIPT_WAKE_DELAY_MS));
-  const coalescedUnknownReceiptWake = createCoalescedImmediateWake(
-    () => wake(UNKNOWN_RECEIPT_WAKE_DELAY_MS));
   const lane = label === "Secondary WhatsApp marketing followup scheduler"
     ? "secondary_marketing" : "secondary_service";
   function recordDecision(decision) {
@@ -217,15 +214,13 @@ function createSecondaryDueScheduler({
     }
     const statusOnly = type === "conversation_changed" &&
       payload?.reason === "delivery_status";
-    // Only known successful receipts can share the longer maintenance window.
-    // Failed receipts (including recovery) and real conversation changes keep
-    // immediate wakes; unknown receipts retain the original three-second bound.
-    const successful = ["sent", "delivered", "read"].includes(payload?.deliveryStatus);
-    const verifiedScope = payload?.channel === "whatsapp" &&
-      Boolean(env?.WHATSAPP_SECONDARY_PHONE_NUMBER_ID) &&
-      String(payload?.businessPhoneNumberId || "") === String(env.WHATSAPP_SECONDARY_PHONE_NUMBER_ID);
-    const signal = !statusOnly || payload?.deliveryStatus === "failed" ? coalescedWake
-      : successful && verifiedScope ? coalescedReceiptWake : coalescedUnknownReceiptWake;
+    // Successful/unknown receipts can establish first-reply or billing evidence.
+    // Keep their original short delay. Proven unchanged receipts are already
+    // excluded by secondaryEventRequiresWake; never infer that from status alone.
+    // Only the independently opted-in Neutro failure wake changes timing.
+    const fastFailure = env?.NEUTRO_SECONDARY_RECEIPT_FAST_FAILURE_ENABLED === "true" &&
+      statusOnly && payload?.deliveryStatus === "failed";
+    const signal = !statusOnly || fastFailure ? coalescedWake : coalescedReceiptWake;
     const queued = signal();
     if (statusOnly && !queued) recordDecision("receipt_coalesced");
     recordWorkerWake(lane, type, payload,
@@ -336,7 +331,7 @@ function createSecondaryDueScheduler({
 
 module.exports = {
   IDLE_RECHECK_MS, ERROR_RETRY_MS, BACKLOG_RECHECK_MS,
-  DELIVERY_RECEIPT_WAKE_DELAY_MS, UNKNOWN_RECEIPT_WAKE_DELAY_MS,
+  DELIVERY_RECEIPT_WAKE_DELAY_MS,
   deriveSecondaryPotentialDueSql, nextAllowedClinicTime,
   hasSecondaryClinicQuietHoursGuard, quietHoursNextOpenHint,
   validSecondaryDueHint, noPotentialDueNow, nextSecondaryDueDelay,
