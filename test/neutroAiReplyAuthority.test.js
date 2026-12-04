@@ -659,3 +659,61 @@ test("prior-treatment clinical clarification is multilingual and never implies c
     assert.notEqual((await resolveReviewAcknowledgement({...args,context:{...args.context,persisted:false}})).reply,draft);
   }
 });
+
+
+test("clinical clarification accepts natural wording and advances through known facts",async()=>{
+  const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+  const inbound="上星期有做体雕护理在肚子\n如果这个周末做脉冲波调理 会有问题吗";
+  const user=content=>({role:"user",content});
+  const bot=content=>({role:"assistant",content,pricingDeliveredBotMessage:true});
+  const typeQuestion="您之前做的是冷冻溶脂还是射频体雕呢？";
+  const symptomQuestion="请问您做完体雕后，腹部还有不舒服吗？";
+  const review="是否适合护理仍需由中医师评估。";
+  const base={category:"clinical",language:"zh",requireContext:true,allowGenericFallback:false};
+  const run=(customerText,draft,history=[],extra={})=>resolveReviewAcknowledgement({...base,context:{structuredReview:true,persisted:true,allowCorrection:true,customerText,draft,history},...extra});
+  for(const draft of [typeQuestion,symptomQuestion,"需要先了解您之前做的护理类型哦，请问是什么仪器呢？",typeQuestion+review]){
+    assert.equal((await run(inbound,draft)).reply,draft,draft);
+  }
+  for(const answer of ["瘦小腹","只是想改善肚腩","不清楚"]){
+    const history=[user(inbound),bot(typeQuestion),user(answer)];
+    assert.equal((await run(answer,typeQuestion,history)).reply,typeQuestion,answer);
+  }
+  const answered=[user(inbound),bot(typeQuestion),user("冷冻溶脂")];
+  assert.equal((await run("冷冻溶脂",symptomQuestion,answered)).reply,symptomQuestion);
+  assert.notEqual((await run("冷冻溶脂",typeQuestion,answered)).reply,typeQuestion);
+  const timing=[user(inbound),bot("请问您之前是哪一天做的护理？"),user("上个礼拜五做的")];
+  assert.equal((await run("上个礼拜五做的",typeQuestion,timing)).reply,typeQuestion);
+  for(const answer of ["已经没有痛了","没有淤青","没有"]){
+    const history=[...answered,bot(symptomQuestion),user(answer)];
+    assert.notEqual((await run(answer,symptomQuestion,history)).reply,symptomQuestion);
+    let calls=0;
+    const complete=await run(answer,symptomQuestion,history,{regenerate:async()=>{calls++;return {structured:true,outcome:"review_required",reviewType:"clinical",text:review};}});
+    assert.equal(complete.reply,review);
+    assert.equal(complete.source,"corrected_neutral_model");
+    assert.equal(calls,1);
+  }
+  for(const draft of ["您可以进行射频还是冷冻溶脂呢？","请问您做的是哪一种护理呢？保证有效。","您之前做的护理可以马上进行吗？",typeQuestion+"预约吧。"]){
+    assert.notEqual((await run(inbound,draft)).reply,draft);
+  }
+  assert.notEqual((await run("瘦小腹",typeQuestion,[user(inbound),bot("请问您想预约哪一天？"),user("瘦小腹")])).reply,typeQuestion);
+  assert.notEqual((await run("瘦小腹",typeQuestion,[user(inbound),user("你们在哪里？"),bot(typeQuestion),user("瘦小腹")])).reply,typeQuestion);
+  assert.notEqual((await run("瘦小腹",typeQuestion,[user(inbound),{...bot(typeQuestion),pricingStaffAuthored:true},user("瘦小腹")])).reply,typeQuestion);
+});
+
+test("clinical clarification asks only missing timing/type/symptoms and retains review across languages",async()=>{
+  const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+  const user=content=>({role:"user",content});
+  const bot=content=>({role:"assistant",content,pricingDeliveredBotMessage:true});
+  for(const [language,inbound,first,answer,next,unsafe] of [
+    ["en","I had body sculpting last week. Can I do pulse wave this weekend?","Was it fat freezing or radiofrequency treatment that you had last week?","Fat freezing","Do you still have any discomfort around the treated area?","Can you have radiofrequency or laser treatment?"],
+    ["ms","Saya buat rawatan badan minggu lepas. Boleh buat rawatan lagi?","Apakah jenis rawatan yang anda jalani minggu lepas?","Suntikan","Adakah anda masih mengalami sakit atau bengkak di kawasan rawatan?","Boleh anda buat rawatan laser atau suntikan?"]
+  ]){
+    const args={category:"clinical",language,requireContext:true,allowGenericFallback:false};
+    const run=(customerText,draft,history)=>resolveReviewAcknowledgement({...args,context:{structuredReview:true,persisted:true,customerText,draft,history}});
+    assert.equal((await run(inbound,first,[])).reply,first);
+    const history=[user(inbound),bot(first),user(answer)];
+    assert.equal((await run(answer,next,history)).reply,next);
+    assert.notEqual((await run(answer,first,history)).reply,first);
+    assert.notEqual((await run(inbound,unsafe,[])).reply,unsafe);
+  }
+});
