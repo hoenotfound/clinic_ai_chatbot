@@ -390,6 +390,9 @@ function nonPriceExplanation(reply,{strictClaims=false}={}) {
   const clauses = String(reply || "").split(/\n+|(?<=[。！？!?])\s*/u);
   const kept = clauses.map((line) => line.trim()).filter((line) =>
     line && !MEDIA_SEND_PROMISE.test(line) &&
+    // A bare commercial menu introduction is not an explanation. Retain
+    // substantive package details, never append an empty second heading.
+    !/^(?:[^:\n：]{0,90})(?:套餐|配套|packages?|offers?|pakej)(?:[^:\n：]{0,35})[:：]\s*$/iu.test(line) &&
     (!strictClaims || (!hasComplimentaryPriceClaim(line) && !hasUnsupportedOutcomePromise(line) && !hasClinicalMediaRisk(line) &&
       !scanMyrAmounts(line).length && !require("./unconfirmedMediaPromiseGuard").claimsMediaWasOrWillBeSent(line))) &&
     !hasCommercialReplyContent(line) && !hasTreatmentPriceContent(line) &&
