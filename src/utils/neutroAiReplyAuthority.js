@@ -186,8 +186,50 @@ function independentlyCheckedNeutralReview(category,language,context={}){
 function safeReviewFailureReply(category,language="zh",{customerText,confirmedClinical=false}={}){
   const l=String(language).toLowerCase().slice(0,2);
   if(category==="clinical"&&(confirmedClinical||hasClinicalMediaRisk(customerText)))return l==="en"?"A healthcare professional should assess whether this care is appropriate before you proceed.":l==="ms"?"Kesesuaian rawatan ini perlu dinilai oleh profesional kesihatan terlebih dahulu.":"这项护理是否适合你，需要先由专业人员评估哦。";
-  if(category==="clinical")return l==="en"?"Could you clarify what you would like to know about the care?":l==="ms"?"Boleh jelaskan perkara yang ingin anda ketahui tentang rawatan ini?":"想请问你具体想了解护理的哪一方面呢？";
+  if(category==="clinical")return l==="en"?"Our practitioner will need to review the details of your concern.":l==="ms"?"Pengamal kami perlu menyemak butiran kebimbangan anda.":"您的情况需要请中医师进一步了解哦。";
   return l==="en"?"Our clinic team needs to confirm this detail for you.":l==="ms"?"Pihak pusat perlu mengesahkan butiran ini dahulu.":"这个细节需要请门店同事确认一下哦。";
+}
+
+// A review is a restriction on clinical clearance, not on gathering missing
+// facts. Keep this separate from the acknowledgement grammar: accept only
+// model-authored, question-only requests for relevant prior-treatment details.
+// The narrow grammar cannot assert suitability, recommend care or book it.
+function selectClinicalClarification(category,language,context={}){
+  if(category!=="clinical"||context.persisted!==true||context.structuredReview!==true)return null;
+  const draft=String(context.draft||"").trim(),current=String(context.customerText||"").trim();
+  if(!draft||draft.length>260||!current||/[<>{}\[\]\d]/u.test(draft)||
+     require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language))return null;
+  const lang=String(language||"").slice(0,2);
+  const priorTreatment=/(?:体雕|體雕|溶脂|冷冻|冷凍|射频|射頻|护理|護理|疗程|療程|手术|手術|注射|\b(?:body sculpting|contouring|fat freezing|treatment|procedure|surgery|injection|radiofrequency|massage|rawatan|prosedur|pembedahan|suntikan|urut)\b)/iu;
+  const past=/(?:上(?:个|個)?(?:星期|礼拜|禮拜|周|週|个月|個月)|之前|先前|昨天|前几天|前幾天|刚(?:刚|做|完成)|剛(?:剛|做|完成)|已经做|已經做|\b(?:last week|last month|yesterday|recently|previously|had|underwent|minggu lepas|minggu lalu|baru|sebelum ini|semalam|bulan lepas)\b)/iu;
+  const shortGoal=/^(?:想?(?:瘦|改善|调理|調理)(?:小腹|肚子|腹部|腰部|大腿|脸|臉|身体|身體)|(?:slim|reduce|improve)\s+(?:my\s+)?(?:lower belly|belly|abdomen|waist|thighs?|face)|(?:kurangkan|kecilkan)\s+(?:perut|pinggang))[。.!！\s]*$/iu;
+  const recent=(Array.isArray(context.history)?context.history:[]).filter(t=>t?.role==="user"&&typeof t.content==="string").slice(-4);
+  const grounded=(priorTreatment.test(current)&&past.test(current))||
+    (shortGoal.test(current)&&recent.some(t=>priorTreatment.test(t.content)&&past.test(t.content)));
+  if(!grounded)return null;
+  const patterns={
+    zh:[
+      /^(?:请问|請問|想请问|想請問|方便问一下|方便問一下)?(?:您|你)(?:上(?:个|個)?(?:星期|礼拜|禮拜|周|週)|之前|先前|最近|上次|刚刚|剛剛)?(?:在(?:腹部|肚子|小腹))?做(?:过|過|的|的是|了)?(?:是)?(?:哪(?:一)?(?:种|種|项|項)|什么|甚麼)(?:的)?(?:体雕(?:护理|護理)?|體雕(?:护理|護理)?|护理|護理|疗程|療程|治疗|治療|项目|項目|手术|手術)(?:呢|呀|吗|嗎)?$/u,
+      /^(?:请问|請問)?(?:您|你)(?:之前|上次|上(?:个|個)?(?:星期|周|週))?(?:做的)?(?:体雕|體雕|护理|護理|疗程|療程)(?:是)?(?:哪(?:一)?(?:种|種|项|項)|什么|甚麼)(?:呢|呀|吗|嗎)?$/u,
+      /^(?:请问|請問)?(?:您|你)?(?:目前|现在|現在)?(?:的)?(?:腹部|肚子|小腹|护理部位|護理部位)?(?:还有|還有|有没有|有沒有|是否还有|是否還有|是否有|有)(?:酸痛|疼痛|红肿|紅腫|淤青|瘀青|不适|不適)(?:(?:、|或|或者|和)(?:酸痛|疼痛|红肿|紅腫|淤青|瘀青|不适|不適))*(?:的情况|的情況)?(?:呢|吗|嗎)?$/u
+    ],
+    en:[
+      /^(?:(?:could|can|would) you (?:please )?tell (?:us|me) )?what (?:type|kind) of (?:body sculpting(?: treatment)?|body contouring(?: treatment)?|treatment|procedure|massage|injection|surgery) did you (?:have|receive|undergo)(?: (?:last week|last month|previously|recently|yesterday))?$/iu,
+      /^(?:may i ask |could you tell us )?which (?:body sculpting|body contouring|treatment|procedure)(?: treatment)? did you (?:have|receive|undergo)(?: last week| recently| previously)?$/iu,
+      /^(?:do you (?:still )?have|are you (?:still )?experiencing) any (?:pain|soreness|redness|swelling|bruising|discomfort)(?:(?:, ?| or | and )(?:pain|soreness|redness|swelling|bruising|discomfort))*(?: (?:in|around|on) (?:your|the) (?:abdomen|belly|treated area))?$/iu
+    ],
+    ms:[
+      /^(?:boleh (?:saya|kami) tahu )?(?:apakah|apa|jenis apakah|jenis apa) (?:jenis )?(?:rawatan(?: badan)?|prosedur|urut|suntikan|pembedahan)(?: yang)? anda (?:buat|jalani|terima)(?: (?:minggu lepas|minggu lalu|sebelum ini|baru-baru ini|semalam))?$/iu,
+      /^(?:adakah|masihkah) anda (?:masih )?(?:mengalami|rasa|ada) (?:sakit|bengkak|lebam|kemerahan|ketidakselesaan)(?:(?:, ?| atau | dan )(?:sakit|bengkak|lebam|kemerahan|ketidakselesaan))*(?: di (?:perut|kawasan rawatan))?$/iu
+    ]
+  }[lang];
+  if(!patterns)return null;
+  // Accept an optional neutral courtesy, then one or two questions only.
+  const clean=draft.replace(/[😊🙂🙏❤️💚]/gu,"").trim().replace(/^(?:明白了|明白哦|了解了|understood|thank you|baik|faham)[，,。.!！]\s*/iu,"");
+  if(!/[?？]$/u.test(clean))return null;
+  const questions=clean.split(/[?？]/u).slice(0,-1).map(q=>q.trim());
+  if(!questions.length||questions.length>2||questions.some(q=>!patterns.some(p=>p.test(q))))return null;
+  return draft;
 }
 
 // Only one additional generation is requested by the caller; the correction
@@ -202,7 +244,7 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
     const prefix=selectReviewDraft(category,language,{...validatedProof,contextOnly:true});
     return prefix?{reply:prefix+" "+requiredSafetyText,source}:null;
   };
-  const direct=selectReviewDraft(category,language,proof);
+  const direct=(!requiredSafetyText && selectClinicalClarification(category,language,proof)) || selectReviewDraft(category,language,proof);
   if(direct){const result=finish(direct,"model",proof);if(result)return result;}
   if(typeof regenerate==="function"&&proof.persisted===true&&proof.allowCorrection===true){
     try{
@@ -218,7 +260,7 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
         const sameDraft=proof.structuredReview===true&&typeof proof.draft==="string"&&
           corrected.text.trim()===proof.draft.trim();
         const correctedProof={...proof,structuredReview:true,draft:corrected.text,verifiedParaphrase:sameDraft};
-        const reply=selectReviewDraft(category,language,correctedProof)||
+        const reply=(!requiredSafetyText && selectClinicalClarification(category,language,correctedProof)) || selectReviewDraft(category,language,correctedProof)||
           (!allowGenericFallback&&!requiredSafetyText&&sameDraft?independentlyCheckedNeutralReview(category,language,correctedProof):null);
         if(reply){const result=finish(reply,sameDraft?"verified_model":"corrected_model",correctedProof);if(result)return result;}
       }
