@@ -275,7 +275,7 @@ function pendingOfferRequestIndex(turns,now) {
 // social farewell does not silently resolve a customer's unanswered request.
 function unresolvedOfferForFollowUp(messages,now=Date.now()){
   const turns=Array.isArray(messages)?messages.slice(-20):[];
-  let latestRequest=null, sawReply=false;
+  let latestRequest=null, sawReply=false, inadequateReply=false;
   for(let i=turns.length-1;i>=0;i--){
     const t=turns[i],raw=String(t?.content||"").trim();
     const at=new Date(t?.created_at??t?.pricingCreatedAtMs??NaN).getTime();
@@ -285,14 +285,17 @@ function unresolvedOfferForFollowUp(messages,now=Date.now()){
       if(t.is_automated_follow_up===true)continue;
       if(!["delivered","read"].includes(t.delivery_status)&&t.pricingDeliveredBotMessage!==true)return null;
       if(/(?:\b(?:RM|MYR)\s*\d|(?:免费|免費|complimentary|free of charge|percuma))/iu.test(raw))return null;
-      sawReply=true;continue;
+      sawReply=true;
+      inadequateReply ||= require("./aiSilentReviewPolicy").isIncompleteAnswer(raw,"Explain the promotion") ||
+        /^(?:which day would be convenient|what day (?:is|would be) convenient|when (?:are you|would you be) free|你(?:什么时候|哪天)方便|bila anda lapang)[^?？]{0,100}[?？\s]*$/iu.test(raw);
+      continue;
     }
     if(t.role!=="user")return null;
     if(/^(?:good night|bye|晚安|再见|再見|selamat malam|ok(?:ay)?|thanks?|thank you|谢谢|謝謝|terima kasih)[\s.!！。\p{Extended_Pictographic}\uFE0F]*$/iu.test(raw))continue;
     if(isUnansweredOfferCallback(raw)){latestRequest??=t;continue;}
     if(isGenericCurrentPromotionQuestion(raw)){
       if(!sawReply)return null;
-      return latestRequest||t;
+      return latestRequest||inadequateReply ? (latestRequest||t) : null;
     }
     return null;
   }
