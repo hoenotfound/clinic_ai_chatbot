@@ -40,7 +40,7 @@ const { resolveClarifiedPriceService } = require("./utils/priceClarificationCont
 const { resolveNumberedPricingMenuSelection } = require("./utils/numberedPricingMenuSelection");
 const { resolveShadowPriceException, recentVerifiedPricingSession } = require("./utils/shadowPriceException");
 const { clarifyFreeAssessmentAndPaidTrial } = require("./utils/returningTrialPriceContext");
-const {isGenericCurrentCommercialQuestion,isGenericCurrentPromotionQuestion,resolveReturningCurrentOfferDecision}=require("./utils/currentOfferEnquiry");
+const {isGenericCurrentCommercialQuestion,isGenericCurrentPromotionQuestion,isUnansweredOfferCallback,resolveReturningCurrentOfferDecision}=require("./utils/currentOfferEnquiry");
 const { resolveTwoTreatmentPriceReply, resolveFacialCategoryPriceReply,
   resolveVerifiedStaffFacialPriceReply, canRecoverTwoPriceInformationReview } = require("./utils/priceConversationRecovery");
 const { resolveNeutroPostpartumBudgetQuote } = require("./utils/neutroPostpartumBudgetQuote");
@@ -2178,7 +2178,8 @@ async function processIncomingMessage(
     const currentPromotionEnquiry=aiPricingEnabled && clinicConfig.aiPricingOfferEnquiriesEnabled===true &&
       (!flagged||(reviewRequired&&reviewType==="information"&&!languageReviewRequired&&!clinicalAcknowledgement))&&
       !keywordReason&&!urgentSafety&&!marketingStopQuestion&&!hasClinicalMediaRisk(text)&&
-      !isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&isGenericCurrentCommercialQuestion(text);
+      !isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&
+      (isGenericCurrentCommercialQuestion(text)||isUnansweredOfferCallback(text));
     let returningPricingHistory = null;
     let returningCurrentOfferHistory = null;
     if (["shadow","enabled"].includes(aiPricingMode) &&
@@ -2646,7 +2647,7 @@ async function processIncomingMessage(
       !acceptedStaffOffer &&
       // Do not turn a possibly real repeat-visit price request into a new
       // first-trial promotion. Only explicit current promo intent overrides it.
-      (modelPricingStage!=="subsequent_session"||isGenericCurrentPromotionQuestion(text))
+      (modelPricingStage!=="subsequent_session"||isGenericCurrentPromotionQuestion(text)||isUnansweredOfferCallback(text))
       ? resolveReturningCurrentOfferDecision({customerText:text,conversationHistory:returningCurrentOfferHistory,
         services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
         allowOfferEnquiries:true}) : null;
