@@ -855,3 +855,40 @@ test("verified compact-time recovery can preserve safe AI acknowledgement withou
  const closed=guardAiAppointmentReply({...common,appointmentScheduling:false,customerText:"下星期一1030",reply:"我帮你确认空档哦"});
  assert.equal(closed.blocked,true);
 });
+
+
+test("production appointment range retains tomorrow and clarifies ambiguous midnight endpoint",()=>{
+  const {guardAiAppointmentReply,verifiedAppointmentPreference,canRecoverBookingReady,isVerifiedSchedulingPrompt}=require("../src/utils/appointmentHoursGuard");
+  const now="2026-12-04T12:23:03Z";
+  const prompt="好的，明天周六我们最早是 10am 开始，10am 或 10:30am 左右对你方便吗？我帮你跟诊所确认明天早上的时段 😊";
+  const common={hours,receivedAt:now,now,customerText:"10am-12am",
+    previousVerifiedSchedulingPrompt:prompt,recentCustomerMessages:[
+      {content:"早一点的时间",createdAt:"2026-12-04T12:22:57Z"},
+      {content:"请问明天还有位置吗",createdAt:"2026-12-04T12:22:24Z"}],
+    reply:"请问您哪一天方便呢？",preserveNaturalReply:true};
+  assert.equal(isVerifiedSchedulingPrompt(prompt),true);
+  for(const flags of [{appointmentScheduling:true,requireValidPreference:true},{appointmentScheduling:false},{appointmentScheduling:true,appointmentProposal:"2026-12-05 10:00"}]){
+    for(const language of ["zh","en","ms"]){
+      const result=guardAiAppointmentReply({...common,...flags,language});
+      assert.equal(result.issue.date,"2026-12-05");
+      assert.equal(result.issue.status,"invalid_time");
+      assert.equal(result.blocked,true);
+      assert.match(result.reply,/12pm/);
+      assert.match(result.reply,/12am/);
+      assert.equal(verifiedAppointmentPreference(result.issue),null);
+      assert.equal(canRecoverBookingReady({customerText:common.customerText,previousAssistantText:prompt,issue:result.issue}),false);
+    }
+  }
+  const valid=guardAiAppointmentReply({...common,appointmentScheduling:true,customerText:"10am-12pm"});
+  assert.equal(valid.issue.status,"valid_preference");
+  assert.deepEqual(valid.issue.range,[600,720]);
+  assert.equal(valid.issue.date,"2026-12-05");
+  assert.notEqual(valid.reply,common.reply);
+  const untrusted=guardAiAppointmentReply({...common,appointmentScheduling:false,previousVerifiedSchedulingPrompt:null});
+  assert.equal(untrusted.issue.status,"not_appointment");
+  const noDate=guardAiAppointmentReply({...common,appointmentScheduling:true,requireValidPreference:true,recentCustomerMessages:[]});
+  assert.notEqual(noDate.issue.status,"valid_preference");
+  const confirmed=guardAiAppointmentReply({...common,reply:"Your appointment is confirmed."});
+  assert.equal(confirmed.issue.status,"unverified_confirmation");
+  assert.equal(confirmed.blocked,true);
+});
