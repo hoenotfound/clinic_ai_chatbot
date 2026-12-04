@@ -87,7 +87,11 @@ test("secondary ad restriction cannot be bypassed by disabling sender-scoped ing
   assert.deepEqual(calls.errors,[]);
 });
 
-async function trackedSend({eligible=false, origin="ai_reply", durable=true}={}) {
+async function trackedSend({eligible=false, origin="ai_reply", durable=true, now=null, anchor=null}={}) {
+  const RuntimeDate=now===null?Date:class extends Date {
+    constructor(...args){super(...(args.length?args:[now]));}
+    static now(){return now;}
+  };
   const calls={queries:0,supervised:0,reservations:0,appended:0,dispatched:0,
     attention:0,finalized:0};
   const contact={id:8885,whatsapp_number:"601125187705",channel:"whatsapp",
@@ -96,7 +100,7 @@ async function trackedSend({eligible=false, origin="ai_reply", durable=true}={})
     whatsapp_sender_account_id:"1852014482431209"};
   const sendTrackedText=realServerFunction(
     "async function sendTrackedText(", "function unwrapIncoming(", "sendTrackedText",{
-      process:{env:{WHATSAPP_PRIMARY_SENDER_KEY:"neutro"}},
+      Date:RuntimeDate, process:{env:{WHATSAPP_PRIMARY_SENDER_KEY:"neutro"}},
       isSecondaryAiReplyEligible:async()=>{calls.queries++;return eligible;},
       isSecondarySupervisedAiTextTestEligible:async()=>{calls.supervised++;return false;},
       inboundProcessingRepo:{
@@ -110,10 +114,13 @@ async function trackedSend({eligible=false, origin="ai_reply", durable=true}={})
           id:90011,contact_id:contact.id
         };},
       },
-      messagesRepo:{socialProviderAliasRecorder:()=>null},
+      automatedRepliesEnabled:()=>true,
+      messagesRepo:{socialProviderAliasRecorder:()=>null,canSendTrackedAiReply:async(id,inbound)=>id===contact.id&&inbound===anchor},
       realtimeEvents:{publish:()=>{}},
       scopeForPersistedContact:()=>({channel:"whatsapp"}),
-      sendSecondaryStaffText:async()=>{calls.dispatched++;return {
+      sendSecondaryStaffText:async(payload)=>{
+        if(anchor!==null){assert.equal(payload.anchorMessageId,anchor);assert.equal(await payload.preSendCheck(),true);}
+        calls.dispatched++;return {
         success:true,wamid:"wamid.verified-secondary"
       };},
       channelMessaging:{
@@ -125,7 +132,7 @@ async function trackedSend({eligible=false, origin="ai_reply", durable=true}={})
       recordReadinessSendEvidence:()=>{},
     });
   const result=await sendTrackedText(contact,"AI text",origin,
-    durable?{processingJobId:1164}:{});
+    {...(durable?{processingJobId:1164}:{}),...(anchor===null?{}:{reviewReplyToInboundMessageId:anchor})});
   return {calls,result};
 }
 
@@ -153,4 +160,14 @@ test("eligible secondary ad still reaches its original guarded delivery path",as
   assert.equal(calls.dispatched,1);
   assert.equal(calls.finalized,1);
   assert.equal(result.sendResult.success,true);
+});
+
+test("actual secondary tracked AI send keeps fresh inbound routing at midnight",async()=>{
+ for(const hour of ["00:00:00","03:00:00","06:59:59"]){
+  const {calls,result}=await trackedSend({eligible:true,durable:true,
+   now:Date.parse("2026-12-04T"+hour+"+08:00"),anchor:16381});
+  assert.equal(result.sendResult.success,true);
+  assert.equal(calls.reservations,1);assert.equal(calls.dispatched,1);
+  assert.equal(calls.finalized,1);
+ }
 });
