@@ -270,6 +270,34 @@ function pendingOfferRequestIndex(turns,now) {
   }
   return -1;
 }
+// This is a review signal, never independent authority to quote or send media.
+// A new topic, staff response or actual quoted price closes the scan. A
+// social farewell does not silently resolve a customer's unanswered request.
+function unresolvedOfferForFollowUp(messages,now=Date.now()){
+  const turns=Array.isArray(messages)?messages.slice(-20):[];
+  let latestRequest=null, sawReply=false;
+  for(let i=turns.length-1;i>=0;i--){
+    const t=turns[i],raw=String(t?.content||"").trim();
+    const at=new Date(t?.created_at??t?.pricingCreatedAtMs??NaN).getTime();
+    if(!raw||!Number.isFinite(at)||at>now+60000||now-at>MAX_AGE_MS)return null;
+    if(t.role==="assistant"){
+      if(t.sent_by_username||isVerifiedStaffTurn(t))return null;
+      if(t.is_automated_follow_up===true)continue;
+      if(!["delivered","read"].includes(t.delivery_status)&&t.pricingDeliveredBotMessage!==true)return null;
+      if(/(?:\b(?:RM|MYR)\s*\d|(?:免费|免費|complimentary|free of charge|percuma))/iu.test(raw))return null;
+      sawReply=true;continue;
+    }
+    if(t.role!=="user")return null;
+    if(/^(?:good night|bye|晚安|再见|再見|selamat malam|ok(?:ay)?|thanks?|thank you|谢谢|謝謝|terima kasih)[\s.!！。\p{Extended_Pictographic}\uFE0F]*$/iu.test(raw))continue;
+    if(isUnansweredOfferCallback(raw)){latestRequest??=t;continue;}
+    if(isGenericCurrentPromotionQuestion(raw)){
+      if(!sawReply)return null;
+      return latestRequest||t;
+    }
+    return null;
+  }
+  return null;
+}
 function resolveReturningCurrentOfferService({customerText,conversationHistory=[],services=[],serviceAliases=[],now=Date.now()}={}){
   const current=String(customerText||"").normalize("NFKC").trim();
   if(!Number.isFinite(now)||!(isGenericCurrentCommercialQuestion(current)||isUnansweredOfferCallback(current)))return null;
@@ -354,4 +382,4 @@ function resolveReturningCurrentOfferDecision({customerText,conversationHistory=
 }
 
 module.exports = { isCurrentOfferEnquiry, currentOfferRequestText, resolveCurrentOfferService,
-  isGenericCurrentPromotionQuestion, isUnansweredOfferCallback, neutralReturningOfferTurn, isGenericCurrentPriceQuestion, isGenericCurrentCommercialQuestion, isBroadCommercialQuestion, isMultipleTreatmentCommercialQuestion, isCurrentPromotionClarification, resolveClarifiedCurrentOfferService, resolveReturningCurrentOfferService, resolveReturningCurrentOfferDecision, RETURNING_OFFER_DAYS };
+  isGenericCurrentPromotionQuestion, isUnansweredOfferCallback, unresolvedOfferForFollowUp, neutralReturningOfferTurn, isGenericCurrentPriceQuestion, isGenericCurrentCommercialQuestion, isBroadCommercialQuestion, isMultipleTreatmentCommercialQuestion, isCurrentPromotionClarification, resolveClarifiedCurrentOfferService, resolveReturningCurrentOfferService, resolveReturningCurrentOfferDecision, RETURNING_OFFER_DAYS };
