@@ -318,3 +318,134 @@ test("quiet routine scoring preserves queued contacts for the existing inactivit
  assert.equal(shouldDeferRoutineScoring({...input,trigger:"routine",env:{...env,NEUTRO_ROUTINE_SCORING_BATCH_MS:"0"}}),false);
  assert.equal(shouldDeferRoutineScoring({...input,trigger:"routine",snapshot:{}}),false);
 });
+
+// Execute timers in registration order at equal deadlines, with the option to
+// simulate a busy event loop delivering both callbacks after their deadlines.
+function scoringCollisionHarness() {
+  const { createAdaptiveWorkerTimer } = require("../src/utils/adaptiveWorkerTimer");
+  const { shouldDeferRoutineScoring } = require("../src/services/leadScoringService");
+  let time = 0, nextId = 0;
+  const timers = new Map(), runs = [];
+  const fake = {
+    now: () => time,
+    setTimeoutImpl(fn, delay) { const id = ++nextId; timers.set(id, {fn, at: time + delay}); return id; },
+    clearTimeoutImpl(id) { timers.delete(id); },
+  };
+  const scope = createLeadScoringWorkScope();
+  let blockNextRun = null;
+  const worker = createAdaptiveWorkerTimer({
+    ...fake, includeRunTrigger: true,
+    run: createLeadScoringBatchRun({
+      scope,
+      run: async ({contactIds}) => {
+        runs.push({time, contactIds});
+        const block = blockNextRun; blockNextRun = null;
+        if (block) await block;
+        return {};
+      },
+      wake: () => worker.wake(0),
+      shouldDefer: ({trigger}) => shouldDeferRoutineScoring({
+        trigger, env: {NEUTRO_IDLE_MAINTENANCE_ALIGN_ENABLED: "true"},
+        nowMs: time, hasInactivityWake: inactivity.hasPending(),
+        snapshot: {observedSinceProcessStart: true, lastAcquireAt: new Date(0).toISOString()},
+      }),
+    }),
+  });
+  const inactivity = createInactivityWakeScheduler({...fake, wake: ids => {
+    ids.forEach(id => scope.noteContact(id));
+    scope.requireRun();
+    worker.wake(0);
+  }});
+  function nextTimer() { return [...timers].sort((a,b) => a[1].at - b[1].at)[0]; }
+  async function advance(ms, overdue = false) {
+    const end = time + ms;
+    if (overdue) time = end;
+    for (;;) {
+      const entry = nextTimer();
+      if (!entry || entry[1].at > end) break;
+      if (!overdue) time = entry[1].at;
+      timers.delete(entry[0]);
+      await entry[1].fn();
+    }
+    time = end;
+  }
+  return {scope, worker, inactivity, runs, advance,
+    blockNext(promise) { blockNextRun = promise; },
+    fireNext() {
+      const [id, timer] = nextTimer(); timers.delete(id);
+      time = Math.max(time, timer.at);
+      return timer.fn();
+    },
+    stop() { worker.stop(); inactivity.clear(); },
+  };
+}
+
+for (const order of ["inactivity-first", "routine-first"]) {
+  for (const overdue of [false, true]) {
+    test(`required scoring survives ${order} scheduled collision, overdue=${overdue}`, async () => {
+      const h = scoringCollisionHarness();
+      h.worker.start(); await h.advance(0); h.runs.length = 0;
+      h.scope.noteContact(1);
+      const routine = () => h.worker.wake(300000, "routine");
+      const required = () => h.inactivity.schedule(300000, 1);
+      if (order === "inactivity-first") { required(); routine(); }
+      else { routine(); required(); }
+      h.inactivity.schedule(360000, 2);
+      await h.advance(overdue ? 310000 : 300000, overdue);
+      assert.deepEqual(h.runs, [{time: overdue ? 310000 : 300000, contactIds: [1]}]);
+      assert.equal(h.inactivity.hasPending(), true, "a later contact must not defer expired work");
+      assert.equal(h.scope.hasRequiredWork(), false, "urgency is consumed after actual selection");
+      h.scope.noteContact(3); h.worker.wake(0, "routine");
+      await h.advance(0);
+      assert.equal(h.runs.length, 1, "subsequent quiet routine work still defers");
+      await h.advance(overdue ? 50000 : 60000);
+      assert.deepEqual(h.runs.at(-1), {time: 360000, contactIds: [3,2]});
+      h.stop();
+    });
+  }
+  test(`required scoring survives ${order} pending collision during a running batch`, async () => {
+    const h = scoringCollisionHarness();
+    h.worker.start(); await h.advance(0); h.runs.length = 0;
+    await h.advance(300000);
+    let release;
+    h.blockNext(new Promise(resolve => { release = resolve; }));
+    h.scope.noteContact(1); h.worker.wake(0);
+    const running = h.fireNext();
+    assert.equal(h.worker.state().running, true);
+    const routine = () => { h.scope.noteContact(3); h.worker.wake(0, "routine"); };
+    const required = () => { h.inactivity.schedule(0, 2); h.fireNext(); };
+    if (order === "inactivity-first") { required(); routine(); }
+    else { routine(); required(); }
+    h.inactivity.schedule(60000, 4);
+    release(); await running; await h.advance(0);
+    assert.equal(h.runs.length, 2);
+    assert.deepEqual([...h.runs[1].contactIds].sort(), [2,3]);
+    assert.equal(h.scope.hasPending(), false);
+    h.stop();
+  });
+}
+
+test("full recovery and bounded continuations cannot be deferred by a retained routine trigger", async () => {
+  const scope = createLeadScoringWorkScope(), selections = [];
+  let wakes = 0;
+  const run = createLeadScoringBatchRun({scope, shouldDefer: () => true,
+    run: async ({contactIds}) => {selections.push(contactIds); return {};},
+    wake: () => {wakes++;},
+  });
+  await run({trigger: "routine"}); // startup/global work
+  for (let id = 1; id <= 12; id++) scope.noteContact(id);
+  scope.requireRun();
+  await run({trigger: "routine"});
+  await run({trigger: "routine"});
+  await run({trigger: "routine"});
+  assert.deepEqual(selections, [undefined, [1,2,3,4,5], [6,7,8,9,10], [11,12]]);
+  assert.equal(wakes, 2);
+  assert.equal(scope.hasRequiredWork(), false);
+  scope.requestFull();
+  await run({trigger: "routine"});
+  assert.equal(selections.length, 5);
+  assert.equal(selections.at(-1), undefined);
+  scope.noteContact(13);
+  assert.deepEqual(await run({trigger: "routine"}), {deferred: true});
+  assert.equal(scope.hasPending(), true);
+});

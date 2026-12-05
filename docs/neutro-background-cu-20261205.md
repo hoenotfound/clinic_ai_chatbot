@@ -14,6 +14,8 @@ Customer replies on both numbers, requested pricing/result images, actual follow
 
 Unit tests exercise the real signed-receipt handler with fake database/provider dependencies, durable commit ordering, delivery/failure transitions, proof expiry/eviction, scoring batch draining and inactivity priority, and appointment recovery timers. Existing overnight inbound and requested-media regression tests remain applicable. These checks are not live delivery tests.
 
+Required scoring work is marked in the queue independently of timer trigger labels. Inactivity expiry, global recovery and batch continuations therefore survive a routine timer at the same or an overdue deadline, including events arriving during an active batch. Tests cover both callback orders, delayed event-loop execution, bounded batch draining and clearing the marker so later quiet routine work can still defer.
+
 After CI passes and deployment is approved, verify the deployed commit and existing alignment flag. If `NEUTRO_ROUTINE_SCORING_BATCH_MS` is explicitly `30000`, the override retains the old delay; use `300000` to opt into the larger batch. No environment variables were changed as part of this PR.
 
 Compare passive application logs and Neon management counters over comparable 24-hour windows. Do not run production SQL or generate customer messages to measure savings. Query counts are not CU-hours and no percentage reduction is promised. The approximately 7.88 CU-hours/day observed before this change still exceeds the roughly 2.6/day remaining budget.

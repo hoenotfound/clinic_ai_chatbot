@@ -26,6 +26,7 @@ const pendingScoringScope = createLeadScoringWorkScope();
 const inactivityWakes = createInactivityWakeScheduler({
   wake: contactIds => {
     contactIds.forEach(id => pendingScoringScope.noteContact(id));
+    pendingScoringScope.requireRun();
     leadScoringTimer?.wake(0);
   },
 });

@@ -2,9 +2,12 @@
 // configuration changes and durable retries still request an unrestricted run.
 function createLeadScoringWorkScope() {
   let full = true;
+  let required = false;
   const contacts = new Set();
   return {
     requestFull() { full = true; },
+    requireRun() { required = true; },
+    hasRequiredWork() { return full || required; },
     noteContact(contactId) {
       const id = Number(contactId);
       if (!Number.isSafeInteger(id) || id <= 0) {
@@ -17,6 +20,7 @@ function createLeadScoringWorkScope() {
     take(limit = 5) {
       const contactIds = full || !contacts.size ? undefined : [...contacts].slice(0, limit);
       full = false;
+      required = false;
       if (contactIds) contactIds.forEach(id => contacts.delete(id));
       // A global selector also has a batch limit. It cannot prove that every
       // recently changed contact was included, so retain those explicit wakes.
@@ -31,7 +35,10 @@ function createLeadScoringBatchRun({ scope, run, wake, batchSize = 5, shouldDefe
   return async (context = {}) => {
     // Keep all queued contacts intact when an existing inactivity deadline
     // can do this routine work without adding a separate database wake.
-    if (shouldDefer(context)) return { deferred: true };
+    // A timer can retain an earlier routine trigger when a required wake
+    // arrives at the same deadline or during a run. Keep urgency on the work
+    // itself so coalescing timer callbacks cannot postpone required work.
+    if (!scope.hasRequiredWork() && shouldDefer(context)) return { deferred: true };
     const contactIds = scope.take(batchSize);
     const result = await run({ contactIds });
     if (result?.pausedUntil) {
@@ -43,7 +50,10 @@ function createLeadScoringBatchRun({ scope, run, wake, batchSize = 5, shouldDefe
       if (contactIds === undefined) scope.requestFull();
       else contactIds.forEach(id => scope.noteContact(id));
     }
-    if (scope.hasPending()) wake();
+    if (scope.hasPending()) {
+      scope.requireRun();
+      wake();
+    }
     return result;
   };
 }
