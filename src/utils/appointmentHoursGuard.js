@@ -135,7 +135,7 @@ function isBareCalendarPreference(text,anchorDate){
     .replace(new RegExp(MONTH_FIRST,"giu"),"")
     .replace(/\b(?:20\d{2}[/-]\d{1,2}[/-]\d{1,2}|\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?)\b/gu,"")
     .replace(/(?:20\d{2}年\s*)?\d{1,2}月\s*\d{1,2}[日号號]?/gu,"")
-    .replace(/(?:今天|今日|明天|后天|後天|(?:下|这|這|本)?(?:个|個)?(?:星期|周|週|礼拜)[一二三四五六日天1-7])/gu,"")
+    .replace(/(?:今天|今日|明天|后天|後天|(?:下|这|這|本)?(?:个|個)?(?:星期|周|週|礼拜|禮拜)[一二三四五六日天1-7])/gu,"")
     .replace(/\b(?:day after tomorrow|today|tomorrow|hari ini|esok|lusa)\b/giu,"")
     .replace(new RegExp("\\b(?:(?:next|this|coming|hari)\\s+)?(?:"+WEEK_ALIASES.flat().join("|")+")\\b","giu"),"")
     .replace(/^(?:或者|或|還是|还是|or\b|atau\b)\s*/iu,"")
@@ -490,6 +490,20 @@ function evaluateAppointmentHours({hours,customerText="",recentCustomerTexts=[],
     }
   }
   let timeText=resolvedRange||compact||originalCustomerText;
+  // An answer choosing one of the dates in our immediately preceding
+  // clarification retains the customer's preceding daypart. The prompt
+  // must contain both dates and that same daypart; no old date/time guessing.
+  const priorChoice=activeHistory[0];
+  const offeredDates=trustedPrompt?parseCalendar(previousVerifiedSchedulingPrompt,anchor.date):null;
+  if(current?.date===selected && isBareCalendarPreference(originalCustomerText,anchor.date) &&
+      !DAYPART.test(originalCustomerText) && !currentClock.hasClock &&
+      offeredDates?.ambiguous && offeredDates.dates?.length===2 &&
+      offeredDates.dates.includes(selected) && priorChoice &&
+      new Date(now).getTime()-priorChoice.timestamp<=SHORT_CONTEXT_MS &&
+      isBareTimePreference(priorChoice.content) && daypartInText(priorChoice.content) &&
+      daypartInText(priorChoice.content)===daypartInText(previousVerifiedSchedulingPrompt)){
+    timeText=priorChoice.content;
+  }
   const invalidClock=text=>{const clock=parseClockPreference(text);return clock.invalid||(clock.hasClock&&!clock.times.length);};
   if(invalidClock(timeText))return trustedPrompt&&isBareAppointmentRange(timeText)?{status:"invalid_time",...info,hasTime:true,ambiguousNoonStart:ambiguousNoonRange(timeText)}:{status:"valid_day",...info};
   if(!timesInText(timeText).length&&!DAYPART.test(timeText)){
@@ -829,9 +843,14 @@ function guardAiAppointmentReply(options={}){
   const compact=compactAppointmentClock(options.customerText);
   const compactShape=compactAppointmentClock(options.customerText,{allowInvalid:true});
   const resolvedRange=resolvedNoonRange(options);
+  const anchor=localParts(options.receivedAt||options.now||new Date());
+  const choiceDates=anchor&&parseCalendar(previousPrompt,anchor.date);
+  const choosingClarifiedDate=Boolean(choiceDates?.ambiguous&&choiceDates.dates?.length===2 &&
+    DAYPART.test(previousPrompt||"") && isBareCalendarPreference(options.customerText,anchor.date) &&
+    choiceDates.dates.includes(parseCalendar(options.customerText,anchor.date)?.date));
   const contextualTime=Boolean(previousPrompt && isVerifiedSchedulingPrompt(previousPrompt) &&
-    (resolvedRange || compactShape || isBareAppointmentRange(options.customerText) || isBareTimePreference(options.customerText)) &&
-    (!proposal||resolvedRange||isBareAppointmentRange(options.customerText)));
+    (resolvedRange || compactShape || isBareAppointmentRange(options.customerText) || isBareTimePreference(options.customerText) || choosingClarifiedDate) &&
+    (!proposal||resolvedRange||isBareAppointmentRange(options.customerText)||choosingClarifiedDate));
   const recoveredIssue=contextualTime?evaluateAppointmentHours(options):null;
   const recoveredScheduling=Boolean(recoveredIssue && (recoveredIssue.status==="invalid_time" || recoveredIssue.staffWeekConflict===true ||
     recoveredIssue.date && ["valid_preference","valid_day","closed","past","outside_hours"].includes(recoveredIssue.status)));
