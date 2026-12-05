@@ -274,7 +274,23 @@ function detectConversationLanguage(recentMessages, fallback = "en", savedPrefer
 
 // Keep the named entry point for the live reply path, but share exactly the
 // same customer-language rules with follow-up template selection.
-function detectReplyConversationLanguage(recentMessages, fallback = "en", savedPreference = null) {
+function detectReplyConversationLanguage(recentMessages, fallback = "en", savedPreference = null, context={}) {
+  const current=String(recentMessages?.[0]||"").trim();
+  if(!savedPreference && ENGLISH_ADMIN_SHORTHAND.test(current) && /[?？]$/u.test(current)){
+    const users=(context.history||[]).filter(row=>row?.role==="user").slice().reverse();
+    const latest=users[0]?.pricingCreatedAtMs, prior=users[1]?.pricingCreatedAtMs;
+    // A new enquiry after a long gap is not a language switch inside
+    // an ongoing Chinese conversation. Honor the current question.
+    if(Number.isFinite(latest)&&Number.isFinite(prior)&&latest-prior>7*86400000)return "en";
+    const attributed=Date.parse(context.metaAdContext?.attributedAt||"");
+    const initial=users.at(-1);
+    // A verified recent ad can identify a stock introduction without
+    // requiring one exact brand-specific sentence. Do not discard real
+    // subsequent customer language, or a saved preference.
+    if(users.length===2&&Number.isFinite(attributed)&&Number.isFinite(initial?.pricingCreatedAtMs)&&
+      Math.abs(initial.pricingCreatedAtMs-attributed)<=10*60000 &&
+      /(?:可以(?:\s*whatsapp\s*)?跟[进進]我|有[优優]惠也[发發]我|[发發]相关[优優]惠)/iu.test(initial.content||""))return "en";
+  }
   return detectConversationLanguage(recentMessages, fallback, savedPreference);
 }
 
