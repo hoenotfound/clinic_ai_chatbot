@@ -3670,7 +3670,7 @@ async function processIncomingMessage(
         const requiredSafetyText=clinicalAcknowledgement &&
           (specialtySafety || category==="information") ? clinicalAcknowledgement : null;
         const selected=await resolveReviewAcknowledgement({
-          category,language:mediaLanguage,requireContext:true,allowGenericFallback:false,
+          category,language:mediaLanguage,requireContext:true,allowGenericFallback:false,preferNaturalWording:true,
           context:{structuredReview,persisted:true,draft:languageCheckedModelReply,
             customerText:text,history:commercialHistory,allowCorrection:Boolean(reviewCorrectionInput),confirmedClinical:modelPricingIntent?.currentRoutineClinicalVeto===true},
           fallback:clinicalAcknowledgement,requiredSafetyText,
@@ -3691,7 +3691,11 @@ async function processIncomingMessage(
         if (clearReplyLanguageMismatch(clinicalAcknowledgement,mediaLanguage)) {
           clinicalAcknowledgement = urgentSafety
             ? fallbackHandoffReply(text, null, {urgent:true,language:mediaLanguage})
-            : naturalReplyAuthority ? safeReviewFailureReply(category,mediaLanguage,{customerText:text,confirmedClinical:modelPricingIntent?.currentRoutineClinicalVeto===true}) : recordedReviewAcknowledgement(category,mediaLanguage);
+            : naturalReplyAuthority
+              ? (hasClinicalMediaRisk(text)||modelPricingIntent?.currentRoutineClinicalVeto===true
+                 ? safeReviewFailureReply(category,mediaLanguage,{customerText:text,confirmedClinical:modelPricingIntent?.currentRoutineClinicalVeto===true})
+                 : null)
+              : recordedReviewAcknowledgement(category,mediaLanguage);
         }
         if(!clinicalAcknowledgement){
           replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"review_required"});
