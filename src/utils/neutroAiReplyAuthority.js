@@ -571,7 +571,7 @@ const SALES_STATE_INSERT_SQL=`
       AND existing.metadata->>'outcome'='customer_sales_followup_state' AND existing.metadata->>'inboundMessageId'=inbound.id::text)
     AND $4::text IN ('declined','deferred','reopened')
   RETURNING id`;
-async function persistSalesFollowUpIntent({contactId,inboundId,customerText,intent,database}={}){
+async function persistSalesFollowUpIntent({contactId,inboundId,customerText,intent,requestedCallbackDate=null,database}={}){
   if(!["declined","deferred","reopened"].includes(intent)||
     ![contactId,inboundId].every(id=>Number.isSafeInteger(Number(id))&&Number(id)>0))return false;
   const db=database||require("../db/db").pool;
@@ -579,7 +579,11 @@ async function persistSalesFollowUpIntent({contactId,inboundId,customerText,inte
   try{
     await client.query("BEGIN");
     await require("../db/conversationLock").lockConversation(client,contactId);
-    const result=await client.query(SALES_STATE_INSERT_SQL,[contactId,inboundId,String(customerText).trim(),intent]);
+    const callback=intent==="deferred" && /^20\d{2}-\d{2}-\d{2}$/u.test(String(requestedCallbackDate||""));
+    const sql=callback?SALES_STATE_INSERT_SQL.replace(
+      "'state',$4::text)","'state',$4::text,'requestedCallbackDate',$5::text)"
+    ).replace("Customer sales follow-up preference recorded.","Customer requested a personal callback. See requested date in activity metadata."):SALES_STATE_INSERT_SQL;
+    const result=await client.query(sql,[contactId,inboundId,String(customerText).trim(),intent,...(callback?[requestedCallbackDate]:[])]);
     await client.query("COMMIT");
     return Boolean(result.rows?.length);
   }catch(error){
