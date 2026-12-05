@@ -827,9 +827,45 @@ function isVerifiedSchedulingPrompt(text){
     !/(?:收费|收費|价格|價格|价钱|價錢|费用|費用|\b(?:price|cost|budget|fee|harga)\b)/iu.test(value) &&
     /(?:预约|預約|空档|空檔|过来|過來|方便|当天|當天|星期|哪天|哪一天|appointment|slot|book|visit|convenient|sesuai|temujanji)/iu.test(value);
 }
+// Operating hours and treatment duration do not prove the first/last
+// staffed appointment or the remaining schedule. This is a factual claim
+// guard, not an override of ordinary scheduling questions or preferences.
+function unsupportedSlotLimitClaim(reply,customerText="",staffHistory=[]){
+  const value=String(reply||"").normalize("NFKC");
+  const question=/(?:最早|最迟|最遲|最晚|只剩|剩下|仅剩|僅剩|\b(?:earliest|latest|last|only remaining|only available)\b|paling awal|paling lewat|slot terakhir|tinggal satu)/iu;
+  if(!question.test(value))return false;
+  const clock=/(?:\d{1,2}\s*(?::\s*\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|点|點|时|時|pagi|petang|malam)|\d{1,2}:\d{2}|(?:一|两|兩|二|三|四|五|六|七|八|九|十|十一|十二)\s*(?:点|點))/iu;
+  const sentences=value.split(/[\n。！？!?]+/u);
+  for(const clause of sentences){
+    // The text must actually claim a slot limit, rather than ask what it
+    // is or state that the clinic must check it.
+    if(!question.test(clause)||!clock.test(clause))continue;
+    if(/(?:最早|最迟|最遲|最晚).{0,18}(?:开门|開門|关门|關門|营业|營業)|(?:opens?|closes?)\s+(?:at\s+)?\d/iu.test(clause)&&!/(?:预约|預約|开始|開始|时段|時段|空档|空檔|slot|appointment|start|tempahan)/iu.test(clause))continue;
+    if(/(?:确认|確認|核实|核實|查询|查詢|check|confirm|semak|sahkan).{0,45}(?:是否|是不是|能否|有没有|有沒有|最早|最迟|最遲|最晚|剩下|whether|if|earliest|latest|remaining|sama ada)/iu.test(clause))continue;
+    if(/(?:是不是|是否|还有吗|還有嗎|可以吗|可以嗎|方便吗|方便嗎|\b(?:would|could|do) you\b|sama ada)/iu.test(clause)&&!/(?:最早是|最迟是|最遲是|最晚是|只剩下|only available (?:is|at)|latest (?:is|start is))/iu.test(clause))continue;
+    // Trust only a freshly supplied, explicit staff fact quoted verbatim;
+    // don't derive new times or reuse an old date/offer implicitly.
+    const norm=t=>String(t||"").normalize("NFKC").replace(/\s+/gu,"").trim();
+    const exact=Array.isArray(staffHistory)&&staffHistory.some(item=>{
+      const staff=String(item?.content||"").replace(/^\[Verified STAFF message\]\s*/u,"");
+      return staff&&question.test(staff)&&clock.test(staff)&&
+        /(?:同事|门店|門店|中医师|中醫師|staff|team|staf|pusat).{0,12}(?:说|說|告知|回复|回覆|said|mentioned|told|maklum)/iu.test(clause)&&
+        norm(clause).includes(norm(staff))&&norm(staff).length>=4;
+    });
+    if(!exact)return true;
+  }
+  return false;
+}
 function guardAiAppointmentReply(options={}){
   const original=String(options.reply||"");
   const {appointmentScheduling,requireValidPreference=false,language="zh",preserveNaturalReply=false}=options;
+  if(preserveNaturalReply&&unsupportedSlotLimitClaim(original,options.customerText,options.recentStaffMessages)){
+    // Regeneration is attempted earlier. This narrow last-resort factual
+    // backstop must never publish an unverified clinic availability claim.
+    const lang=String(language).toLowerCase().slice(0,2);
+    const safe=lang==="en"?"I'll check the earliest and latest available appointment times with our clinic team.":lang==="ms"?"Saya akan semak waktu temujanji paling awal dan paling lewat dengan pihak pusat.":"我帮您向门店确认当天最早和最迟可以安排护理的时间哦。";
+    return {reply:safe,blocked:true,issue:{status:"unverified_slot_availability"}};
+  }
   // Natural-language output is not an appointment payload. In particular,
   // opening/closing hours and service duration are not proposed start times.
   // Keep the narrow unverified confirmation backstop independently of intent.
@@ -991,7 +1027,7 @@ function currentClinicDate(value=new Date()){
     String(Math.floor(p.minute/60)).padStart(2,"0")+":"+
     String(p.minute%60).padStart(2,"0")+" ("+ZONE+")":"Malaysia time unavailable";
 }
-module.exports={isVerifiedSchedulingPrompt,ZONE,localParts,detectDate,intervals,timesInText,
+module.exports={unsupportedSlotLimitClaim,isVerifiedSchedulingPrompt,ZONE,localParts,detectDate,intervals,timesInText,
   durationMinutesForPackage,evaluateAppointmentHours,issueReply,
   guardAppointmentReply,guardAiAppointmentReply,currentClinicDate,describeWeeklyHours,durationFromText,verifiedAppointmentPreference,canRecoverBookingReady,parseClockPreference,claimsConfirmedAppointment,appointmentCustomerContext,
   rejectsPreference,isBareTimePreference,compactAppointmentClock,daypartInText,
