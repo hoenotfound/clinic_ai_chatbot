@@ -808,7 +808,7 @@ function guardAiAppointmentReply(options={}){
   const compactShape=compactAppointmentClock(options.customerText,{allowInvalid:true});
   const resolvedRange=resolvedNoonRange(options);
   const contextualTime=Boolean(previousPrompt && isVerifiedSchedulingPrompt(previousPrompt) &&
-    (resolvedRange || compactShape || isBareAppointmentRange(options.customerText) || (isBareTimePreference(options.customerText) && parseClockPreference(options.customerText).times.length)) &&
+    (resolvedRange || compactShape || isBareAppointmentRange(options.customerText) || isBareTimePreference(options.customerText)) &&
     (!proposal||resolvedRange||isBareAppointmentRange(options.customerText)));
   const recoveredIssue=contextualTime?evaluateAppointmentHours(options):null;
   const recoveredScheduling=Boolean(recoveredIssue && (recoveredIssue.status==="invalid_time" ||
