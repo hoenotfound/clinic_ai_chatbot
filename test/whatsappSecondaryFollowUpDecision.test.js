@@ -300,3 +300,11 @@ test("explicit next-day contact requests are distinguished from routine scheduli
  for(const text of ["Can I come tomorrow?","What time tomorrow?","我明天可以来吗","我明天再联系你","马六甲没有吗","Can I ask you tomorrow?"])
    assert.equal(requestsNextDayContact(text),false,text);
 });
+
+
+test("callback refusals and self-contact do not create personal callback requests",()=>{
+ const {requestsNextDayContact}=require("../src/services/whatsappSecondaryFollowUpDecision");
+ for(const text of ["Don't call me tomorrow","Please do not message me tomorrow","明天不要联系我","明天不用提醒我","Jangan hubungi saya esok","I'll contact you tomorrow","我明天再联系你"])
+   assert.equal(requestsNextDayContact(text),false,text);
+ assert.equal(requestsNextDayContact("Can ask me tomorewo I check my calendar"),true);
+});
