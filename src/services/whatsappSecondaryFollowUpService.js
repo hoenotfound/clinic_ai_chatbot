@@ -1246,8 +1246,8 @@ async function runOnce({
           }
           // Preserve the pre-existing 20h neutral fallback for transient errors.
           // A failed early-stage review must not fall back to an unreviewed send.
-          const fallback=SAFE_20H_FALLBACK_CODES.has(code)
-            ? (aiTopicDrift&&!safety.unsafe?safeText:slot===20?neutral20hFallbackText(replyLanguage):null):null;
+          const fallback=slot===20 && !unsafeTopic && SAFE_20H_FALLBACK_CODES.has(code)
+            ? neutral20hFallbackText(replyLanguage):null;
           if(!fallback){await fail(code);continue;}
           outboundText=fallback;
           aiMode="neutral_20h_fallback";
