@@ -4069,7 +4069,7 @@ async function processIncomingMessage(
       if (recoveryOther || breastInvitation) {
         const beforeRecoveryReply=reply;
         reply = recoveryOther
-          ? (resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" && languageCheckedModelReply && reply===languageCheckedModelReply
+          ? (resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" && languageCheckedModelReply && typeof reply==="string" && reply.trim() && !clearReplyLanguageMismatch(reply,mediaLanguage)
               ? reply
               : mediaLanguage==="zh"
                 ? "好的 😊 请问您想改善什么情况，或想了解哪方面的护理呢？我可以为您介绍适合的护理。"
