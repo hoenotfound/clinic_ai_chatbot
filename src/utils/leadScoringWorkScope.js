@@ -27,8 +27,11 @@ function createLeadScoringWorkScope() {
 
 // Use the same batch handoff for message, inactivity and recovery work. A
 // continuation retains its original scope rather than expanding to all leads.
-function createLeadScoringBatchRun({ scope, run, wake, batchSize = 5 }) {
-  return async () => {
+function createLeadScoringBatchRun({ scope, run, wake, batchSize = 5, shouldDefer = () => false }) {
+  return async (context = {}) => {
+    // Keep all queued contacts intact when an existing inactivity deadline
+    // can do this routine work without adding a separate database wake.
+    if (shouldDefer(context)) return { deferred: true };
     const contactIds = scope.take(batchSize);
     const result = await run({ contactIds });
     if (result?.pausedUntil) {
@@ -72,6 +75,7 @@ function createInactivityWakeScheduler({
     timer?.unref?.();
   }
   return {
+    hasPending() { return deadlines.size > 0; },
     schedule(delayMs, key = "global") {
       if (!Number.isFinite(delayMs) || delayMs < 0) return false;
       const deadline = now() + delayMs;

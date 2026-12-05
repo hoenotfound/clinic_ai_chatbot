@@ -291,3 +291,30 @@ test("five-minute scoring collects later conversations without moving its deadli
  assert.deepEqual(runs.at(-1),{time:360000,contactIds:[4,5]},"inactivity deadline bypasses the routine wait");
  worker.stop();inactivity.clear();
 });
+
+test("quiet routine scoring preserves queued contacts for the existing inactivity wake without reading the database",async()=>{
+ const {shouldDeferRoutineScoring}=require("../src/services/leadScoringService");
+ const env={NEUTRO_IDLE_MAINTENANCE_ALIGN_ENABLED:"true"};
+ const nowMs=Date.parse("2026-12-05T00:05:00Z");
+ const input={env,nowMs,hasInactivityWake:true,
+  snapshot:{observedSinceProcessStart:true,lastAcquireAt:"2026-12-05T00:00:00Z"}};
+ const scope=createLeadScoringWorkScope();scope.take();scope.noteContact(1);scope.noteContact(2);
+ const selections=[];
+ const run=createLeadScoringBatchRun({scope,
+  run:async({contactIds})=>{selections.push(contactIds);return{};},wake:()=>assert.fail("no reschedule loop"),
+  shouldDefer:context=>shouldDeferRoutineScoring({...input,...context}),
+ });
+ assert.deepEqual(await run({trigger:"routine"}),{deferred:true});
+ assert.deepEqual(selections,[],"quiet routine timer performs no database work");
+ assert.equal(scope.hasPending(),true,"no contact can be lost when deferring");
+ await run({trigger:"wake"});
+ assert.deepEqual(selections,[[1,2]],"inactivity wakes drain the retained work");
+ assert.equal(scope.hasPending(),false);
+ for(const trigger of ["startup","wake","error_retry","scheduled",undefined])
+  assert.equal(shouldDeferRoutineScoring({...input,trigger}),false);
+ assert.equal(shouldDeferRoutineScoring({...input,trigger:"routine",hasInactivityWake:false}),false);
+ assert.equal(shouldDeferRoutineScoring({...input,trigger:"routine",snapshot:{...input.snapshot,lastAcquireAt:"2026-12-05T00:04:30Z"}}),false);
+ assert.equal(shouldDeferRoutineScoring({...input,trigger:"routine",env:{}}),false);
+ assert.equal(shouldDeferRoutineScoring({...input,trigger:"routine",env:{...env,NEUTRO_ROUTINE_SCORING_BATCH_MS:"0"}}),false);
+ assert.equal(shouldDeferRoutineScoring({...input,trigger:"routine",snapshot:{}}),false);
+});
