@@ -827,70 +827,36 @@ function isVerifiedSchedulingPrompt(text){
     !/(?:收费|收費|价格|價格|价钱|價錢|费用|費用|\b(?:price|cost|budget|fee|harga)\b)/iu.test(value) &&
     /(?:预约|預約|空档|空檔|过来|過來|方便|当天|當天|星期|哪天|哪一天|appointment|slot|book|visit|convenient|sesuai|temujanji)/iu.test(value);
 }
-// Operating hours and treatment duration do not prove the first/last
-// staffed appointment or the remaining schedule. This is a factual claim
-// guard, not an override of ordinary scheduling questions or preferences.
+// Actual slot availability is not derived from opening hours. Check it
+// once on the final reply; a dated, recent, exact staff statement is proof.
 function unsupportedSlotLimitClaim(reply,customerText="",staffHistory=[],now=new Date()){
- const value=String(reply||"").normalize("NFKC");
- const clock=/(?:\d{1,2}\s*(?::\s*\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|点|點|时|時|pagi|petang|malam)|\d{1,2}:\d{2}|(?:十一|十二|一|两|兩|二|三|四|五|六|七|八|九|十)\s*[点點])/iu;
- const limit=/(?:最早|最迟|最遲|最晚|只剩|剩下|仅剩|僅剩|\b(?:earliest|latest|only remaining|only available|last (?:slot|appointment|start))\b|paling awal|paling lewat|slot terakhir)/iu;
- const availability=/(?:空档|空檔|空位|有位|有空|可预约|可預約|可以安排|可以预约|可以預約|\b(?:available|availability|free slot|open slot|open appointment|slot (?:at|is)|appointment (?:at|is)|can (?:book|schedule|arrange|come)|kekosongan|slot kosong|slot ada|ada slot|boleh (?:tempah|datang|atur))\b)/iu;
- const availabilityClaim=/(?:有(?:空档|空檔|空位|位)|还可以安排|還可以安排|可以安排|可以预约|可以預約|可预约|可預約|(?:空档|空檔|空位).{0,8}(?:是|在|有)|\b(?:is|are|we have|there is|there are|still have|has|remains?)\b.{0,35}\b(?:available|free|open|slot|appointment)\b|\b(?:available|free|open|slot|appointment)\b.{0,15}\b(?:is|are|at|from|left|available)\b|\b(?:can (?:book|schedule|arrange|come)|ada slot|slot kosong|slot ada|boleh (?:tempah|datang|atur))\b)/iu;
- if(!clock.test(value)||(!limit.test(value)&&!availability.test(value)))return false;
- const norm=t=>String(t||"").normalize("NFKC").replace(/\s+/gu,"").replace(/[。.!！?？]$/u,"").trim();
- const at=new Date(now).getTime(),anchor=localParts(now)?.date;
- const customerDate=parseCalendar(customerText,anchor)?.date;
- // Use the newest scheduling-related staff message only. It must be recent
- // and explicitly dated, and the current customer must identify that date.
- // A historical quote or staff attribution cannot revive an old offer.
- const latest=(Array.isArray(staffHistory)?staffHistory:[]).filter(t=>{
-   const content=String(t?.content||"");
-   return (limit.test(content)||availability.test(content)||/(?:预约|預約|appointment|slot|temujanji)/iu.test(content));
- }).sort((a,b)=>new Date(b.createdAt??b.pricingCreatedAtMs).getTime()-new Date(a.createdAt??a.pricingCreatedAtMs).getTime())[0];
- const staffText=String(latest?.content||"").replace(/^\[Verified STAFF message\]\s*/u,"");
- const staffAt=new Date(latest?.createdAt??latest?.pricingCreatedAtMs).getTime();
- const staffDate=Number.isFinite(staffAt)?parseCalendar(staffText,localParts(staffAt)?.date)?.date:null;
- const staffProof=Boolean(customerDate&&staffDate===customerDate&&staffDate>=anchor&&
-   Number.isFinite(staffAt)&&at-staffAt>=0&&at-staffAt<=12*3600000&&
-   clock.test(staffText)&&(limit.test(staffText)||availabilityClaim.test(staffText))&&
-   !/[?？]/u.test(staffText));
- // Only an exact attribution to the dated current staff statement can
- // carry that fact forward; otherwise phrase it as a preference.
- if(staffProof){
-   const attribution=/^(?:(?:门店|門店|同事|中医师|中醫師|团队|團隊)(?:刚刚|剛剛)?(?:说|說|告知|回复|回覆)[：:，, ]*|(?:our |the )?(?:staff|team|clinic team) (?:said|mentioned|told us)[,: ]*|(?:pihak pusat|staf) (?:memaklumkan|berkata)[,: ]*)/iu.exec(value.trim());
-   if(attribution&&norm(value.trim().slice(attribution[0].length))===norm(staffText))return false;
- }
- // Split distinct assertions before considering prospective verification.
- // "2pm is available; I'll check" is not a pending verification question.
- const clauses=value.split(/[\n。！？!?;；，,]+/u);
- for(const clause of clauses){
-   const t=clause.trim();
-   if(!clock.test(t)||(!limit.test(t)&&!availability.test(t)))continue;
-   if(/(?:开门|開門|关门|關門|营业时间|營業時間|\b(?:opens?|closes?|opening hours|business hours|waktu operasi)\b)/iu.test(t)&&
-      !/(?:预约|預約|空档|空檔|空位|开始|開始|\b(?:slot|appointment|start|available|temujanji)\b)/iu.test(t))continue;
-   const pending=/^(?:(?:我|我们|我們)(?:会|會|先|帮你|幫你|帮您|幫您|可以|来|來|替您|替你)*(?:(?:向|跟|请|請)(?:门店|門店|诊所|診所|团队|團隊|同事|工作人员|工作人員|中医师|中醫師))?(?:确认|確認|核实|核實|查询|查詢|看看|查一下)(?:一下)?(?:是否|是不是|能否|有没有|有沒有|最早|最迟|最遲|最晚|剩下|还有|還有)|(?:i|we)(?:['’]ll| will| can) (?:first )?(?:check|confirm|ask|verify)(?: with (?:our |the )?(?:clinic team|team|staff|clinic))?\s+(?:whether|if|what|which|when|the earliest|the latest|availability (?:for|at|on))\b|(?:saya|kami) (?:akan|boleh) (?:semak|sahkan|tanya)(?: dengan (?:pihak pusat|staf))?\s+(?:sama ada|bila|pukul berapa|waktu)\b)/iu;
-   if(pending.test(t)&&!/(?:然后|然後|而且|并且|並且|但(?:是)?|不过|不過|\b(?:and then|but|however|so you can)\b)/iu.test(t))continue;
-   // Ask a preference, not assert a slot. Explicit availability claims
-   // remain blocked even if a courtesy question follows.
-   const preference=/(?:方便(?:吗|嗎|呢)?|适合(?:吗|嗎)|適合(?:吗|嗎)|您想|你想|\b(?:would|could|do) you\b|\b(?:suit|work for you|prefer|sesuai)\b)/iu;
-   if(!limit.test(t)&&!availabilityClaim.test(t)&&preference.test(t))continue;
-   if(limit.test(t)||availability.test(t))return true;
- }
- return false;
+  const value=String(reply||"").normalize("NFKC");
+  const claim=/(?:最早|最迟|最遲|最晚|剩下|只剩|有(?:空档|空檔|空位|位)|可(?:以)?(?:安排|预约|預約)|\b(?:earliest|latest|remaining|available|free slot|open slot|can (?:book|schedule|arrange)|ada slot|slot kosong|paling awal|paling lewat)\b)/iu;
+  if(!claim.test(value))return false;
+  const at=new Date(now).getTime(),date=localParts(now)?.date;
+  const requested=parseCalendar(customerText,date)?.date;
+  const normalize=v=>String(v||"").normalize("NFKC").replace(/\s+/gu,"").replace(/[。.!！?？]$/u,"");
+  const staff=[...staffHistory].filter(t=>claim.test(t?.content||""))
+    .sort((a,b)=>new Date(b.createdAt??b.pricingCreatedAtMs)-new Date(a.createdAt??a.pricingCreatedAtMs))[0];
+  const staffAt=new Date(staff?.createdAt??staff?.pricingCreatedAtMs).getTime();
+  const staffText=String(staff?.content||"").replace(/^\[Verified STAFF message\]\s*/u,"");
+  const quoted=value.replace(/^(?:(?:门店|門店|同事|中医师|中醫師|团队|團隊)(?:说|說|告知|回复|回覆)[：:，, ]*|(?:our |the )?(?:staff|team|clinic team) (?:said|mentioned|told us)[,: ]*|(?:pihak pusat|staf) (?:memaklumkan|berkata)[,: ]*)/iu,"");
+  if(requested&&requested>=date&&Number.isFinite(staffAt)&&at-staffAt>=0&&at-staffAt<=12*3600000&&
+    parseCalendar(staffText,localParts(staffAt)?.date)?.date===requested&&!/[?？]/u.test(staffText)&&
+    quoted!==value&&normalize(quoted)===normalize(staffText))return false;
+  // Use the existing clock parser. A question or a pending check is not
+  // an assertion; split separate clauses so "available; I'll check" fails.
+  return value.split(/[\n。！？!?;；，,]+/u).some(part=>{
+    const t=part.trim();
+    if(!claim.test(t)||!parseClockPreference(t).hasClock)return false;
+    if(/(?:营业时间|營業時間|开门|開門|关门|關門|\b(?:opening hours|business hours|opens?|closes?|waktu operasi)\b)/iu.test(t)&&
+       !/(?:预约|預約|空档|空檔|空位|\b(?:appointment|slot|available|start)\b)/iu.test(t))return false;
+    return !/^(?:(?:我|我们|我們)(?:会|會|先|帮你|幫你|帮您|幫您|可以|替您|替你)*(?:(?:向|跟|请|請)(?:门店|門店|诊所|診所|团队|團隊|同事|中医师|中醫師))?(?:确认|確認|核实|核實|查询|查詢|看看|查一下)(?:一下)?(?:是否|是不是|能否|有没有|有沒有|最早|最迟|最遲|最晚|剩下|还有|還有)|(?:i|we)(?:['’]ll| will| can) (?:first )?(?:check|confirm|ask|verify)\b|(?:saya|kami) (?:akan|boleh) (?:semak|sahkan|tanya)\b)/iu.test(t);
+  });
 }
 function guardAiAppointmentReply(options={}){
   const original=String(options.reply||"");
   const {appointmentScheduling,requireValidPreference=false,language="zh",preserveNaturalReply=false}=options;
-  if(preserveNaturalReply&&unsupportedSlotLimitClaim(original,options.customerText,options.recentStaffMessages,options.now||options.receivedAt||new Date())){
-    // Regeneration is attempted earlier. This narrow last-resort factual
-    // backstop must never publish an unverified clinic availability claim.
-    const lang=String(language).toLowerCase().slice(0,2);
-    const asksLimits=/(?:最早|最迟|最遲|最晚|\b(?:earliest|latest|first|last)\b|paling awal|paling lewat)/iu.test(String(options.customerText||""));
-    const safe=asksLimits
-      ? (lang==="en"?"I'll check the earliest and latest appointment times with our clinic team.":lang==="ms"?"Saya akan semak waktu temujanji paling awal dan paling lewat dengan pihak pusat.":"我帮您向门店确认当天最早和最迟可以安排护理的时间哦。")
-      : (lang==="en"?"I'll check the appointment time you asked about with our clinic team.":lang==="ms"?"Saya akan semak waktu temujanji yang anda tanyakan dengan pihak pusat.":"我帮您向门店确认您询问的预约时段哦。");
-    return {reply:safe,blocked:true,issue:{status:"unverified_slot_availability"}};
-  }
   // Natural-language output is not an appointment payload. In particular,
   // opening/closing hours and service duration are not proposed start times.
   // Keep the narrow unverified confirmation backstop independently of intent.
