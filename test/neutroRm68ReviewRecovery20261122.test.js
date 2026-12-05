@@ -525,3 +525,28 @@ test("final send boundary reopens sales only for an independently approved curre
     if(expected)assert.equal(calls[0].intent,"reopened");
   }
 });
+
+test("availability review persistence failure preserves a safe text-only reply but respects takeover",async()=>{
+ const section=serverSection("    // One final actual-availability check.","    // A later text cleanup");
+ const {unsupportedSlotLimitClaim}=require("../src/utils/appointmentHoursGuard");
+ const {safeReviewFailureReply}=require("../src/utils/neutroAiReplyAuthority");
+ for(const outcome of ["error","no_row","human","cancelled"]){
+   const context={naturalReplyAuthority:true,flagged:false,keywordReason:null,urgentSafety:false,marketingStopQuestion:false,
+     unsupportedSlotLimitClaim,safeReviewFailureReply,reply:"明天可以2点过来。",text:"明天还有位置吗？",history:[],
+     contact:{id:24},savedInbound:{id:999,created_at:"2026-12-05T09:04:00Z"},wasFirstMessage:false,
+     bookingReady:true,priceQuery:true,packageQuery:true,serviceQuery:true,serviceQuerySource:"model",details:{appointmentPreference:"2pm"},
+     reviewContinuationTextOnly:false,mediaLanguage:"zh",replyOverrideAudit:{note(){}},console:{warn(){}},
+     contactsRepo:{setAiReviewAttention:async()=>{if(outcome==="error")throw Error("database unavailable");return outcome==="human"?{mode:"human"}:null;}},
+     canSendAutomatedReply:()=>outcome!=="cancelled"};
+   const result=await vm.runInNewContext("(async()=>{\n"+section+"\nreturn {reply,bookingReady,priceQuery,packageQuery,serviceQuery,details,reviewContinuationTextOnly};\n})()",context);
+   if(["human","cancelled"].includes(outcome)){assert.equal(result.reply,undefined);continue;}
+   assert.ok(result.reply);
+   assert.doesNotMatch(result.reply,/2点|可以过来/);
+   assert.equal(result.bookingReady,false);
+   assert.equal(result.priceQuery,false);
+   assert.equal(result.packageQuery,false);
+   assert.equal(result.serviceQuery,false);
+   assert.equal(result.details,null);
+   assert.equal(result.reviewContinuationTextOnly,true);
+ }
+});
