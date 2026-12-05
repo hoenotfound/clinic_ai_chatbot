@@ -776,3 +776,48 @@ test("a callback stores the requested calendar date on a durable sales hold",asy
  assert.match(write.sql,/requestedCallbackDate/);
  assert.deepEqual(write.args,[9458,26777,"Can ask me tomorewo I check my calendar","deferred","2026-12-05"]);
 });
+
+
+test("production #9454: pending aftercare and slot verification preserve natural model text",async()=>{
+ const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+ const cases=[
+   {category:"clinical",customerText:"過後可以碰水嗎？ 因為我明天有下午kl 要去沖花水那些",draft:"我先帮你向中医师确认护理后多久可以碰水哦。"},
+   {category:"information",customerText:"還是剩下1點",draft:"我帮你向门店确认是否只剩下1点的时段哦。"},
+   {category:"information",customerText:"Is 1pm the only remaining slot?",draft:"I’ll check with our team whether 1pm is the only remaining slot."},
+   {category:"information",customerText:"Masih ada slot pukul 1 petang?",draft:"Saya akan semak dengan pihak pusat sama ada slot pukul 1 petang masih ada."}
+ ];
+ for(const {category,customerText,draft} of cases){
+   const language=/^Is /.test(customerText)?"en":/^Masih/.test(customerText)?"ms":"zh";
+   const args={category,language,requireContext:true,allowGenericFallback:false,preferNaturalWording:true,
+     context:{structuredReview:true,persisted:true,allowCorrection:true,customerText,draft}};
+   let called=0;
+   const r=await resolveReviewAcknowledgement({...args,regenerate:async()=>{called++;throw Error("valid draft does not need a second generation");}});
+   assert.equal(r.reply,draft,customerText);
+   assert.equal(r.source,"model");
+   assert.equal(called,0);
+   const normal=await resolveReviewAcknowledgement({...args,context:{...args.context,structuredReview:false,modelNormalDraft:true}});
+   assert.equal(normal.reply,draft,"preserve normal draft even after staff review is recorded");
+   const corrected=await resolveReviewAcknowledgement({...args,context:{...args.context,draft:"Staff review requested"},regenerate:async()=>({structured:true,outcome:"review_required",reviewType:category,text:draft})});
+   assert.equal(corrected.reply,draft,"natural corrected draft");
+ }
+});
+test("pending verification cannot authorize a new fact, clearance, commercial or appointment action",async()=>{
+ const {resolveReviewAcknowledgement,selectPendingVerificationDraft}=require("../src/utils/neutroAiReplyAuthority");
+ const context={structuredReview:true,persisted:true,allowCorrection:true,customerText:"還是剩下1點"};
+ for(const draft of [
+   "我帮你向门店确认是否只剩下2点的时段。",
+   "我帮你向门店确认是否只剩下两点的时段。",
+   "我帮你向门店确认是否剩下1点的时段，但是已经预约好了。",
+   "我帮你向门店确认是否有空位，然后就可以直接做。",
+   "我帮你向门店确认是否有空位，RM388。"
+ ])assert.equal(selectPendingVerificationDraft("information","zh",{...context,draft}),null,draft);
+ const clinical={...context,customerText:"我怀孕了护理后可以碰水吗？",draft:"我先帮你向中医师确认护理后多久可以碰水。"};
+ assert.equal(selectPendingVerificationDraft("clinical","zh",clinical),null);
+ const unknown={category:"information",language:"zh",allowGenericFallback:false,preferNaturalWording:true,
+   context:{...context,draft:"Staff review requested"},regenerate:async()=>{throw Error("provider unavailable");}};
+ assert.deepEqual(await resolveReviewAcknowledgement(unknown),{reply:null,source:"pending_staff_no_safe_model_wording"});
+ const risk=await resolveReviewAcknowledgement({...unknown,category:"clinical",context:{...clinical,draft:"Staff review requested"}});
+ assert.equal(risk.source,"safe_failure_fallback");
+ const aftercare={...context,customerText:"過後可以碰水嗎？"};
+ for(const draft of ["我帮你向中医师确认是否可以碰水，1小时后就可以。","我帮你向中医师确认多久可以碰水然后可以直接洗澡。","我帮你向中医师确认是否可以碰水并且一定安全。","我帮你向中医师确认是否可以一小时后碰水。"])assert.equal(selectPendingVerificationDraft("clinical","zh",{...aftercare,draft}),null,draft);
+});
