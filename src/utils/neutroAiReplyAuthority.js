@@ -317,10 +317,68 @@ function selectClinicalClarification(category,language,context={}){
   return slots.size>0&&slots.size<=2?draft:null;
 }
 
+// A model-owned pending verification sentence is not a clinical answer or
+// an appointment offer. Accept natural wording for routine unanswered facts
+// without requiring a literal quotation or a preselected review sentence.
+// The entire sentence must be a question submitted for staff verification.
+// Scope this to low-risk aftercare logistics and actual slot availability;
+// other clinical questions retain the existing professional-review boundary.
+function selectPendingVerificationDraft(category,language,context={}){
+  if(context.persisted!==true||context.structuredReview!==true||
+     !["clinical","information"].includes(category))return null;
+  const current=String(context.customerText||"").normalize("NFKC").trim();
+  const draft=String(context.draft||"").trim();
+  if(!current||!draft||draft.length>260||hasClinicalMediaRisk(current)||
+     isActiveSafetyConcern(current)||isExplicitStaffRequest(current)||
+     isDefiniteAppointmentCancellation(current)||hasExplicitPriceRequest(current)||
+     require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language))return null;
+  const aftercare=/(?:碰水|沾水|洗澡|冲凉|沖涼|沖花水|淋浴|shower|bath(?:e|ing)?|get wet|mandi|kena air)/iu;
+  const slots=/(?:剩下|只剩|空档|空檔|空位|有位|最早|最迟|最遲|最晚|时段|時段|(?:slot|availability|earliest|latest|remaining)|kekosongan|slot|paling awal|paling lewat)/iu;
+  const isAftercare=aftercare.test(current);
+  if(!isAftercare&&(category!=="information"||!slots.test(current)))return null;
+  if(!(isAftercare?aftercare:slots).test(draft))return null;
+  // Prohibit instructions, clearances, commercial claims, guarantees, and
+  // statements of completed actions. Times may only be customer-supplied.
+  const v=draft.normalize("NFKC").replace(/[😊🙂🙏💚❤️～~]/gu,"").trim();
+  if(/[<>{}\[\]\n;；]/u.test(v)||
+     /(?:\b(?:RM|MYR|price|discount|promotion|safe|harmless|guarantee|cure|diagnos\w*|medicin\w*|confirmed|booked|reserved|approved|no risk|no need|you should|you must|you can safely|will improve|won't affect|jangan|dijamin|selamat|disahkan)\b|价格|價格|优惠|優惠|保证|保證|放心|安全|无需|無需|不用|不会影响|不會影響|已(?:经|經)?(?:确认|確認|预订|預訂|预约|預約|安排)|没问题|沒問題|一定|建议|建議|必须|必須|应该|應該)/iu.test(v))return null;
+  // No new numeric facts. Customer's exact time can be mentioned solely
+  // as part of an embedded question, never as confirmed availability.
+  const nums=v.match(/\d+(?::\d+)?/gu)||[];
+  const known=new Set(current.match(/\d+(?::\d+)?/gu)||[]);
+  if(nums.some(n=>!known.has(n)))return null;
+  const lang=String(language||"zh").slice(0,2);
+  // Optional courtesy, followed by one verification statement. Do not
+  // allow a separate assertion of aftercare guidance or a new slot claim.
+  const body=v.replace(/^(?:(?:好的|明白|了解|收到)(?:了|哦)?[，,。！]\s*|(?:okay|got it|understood|thank you|thanks|baik|faham)[,.!]\s*)/iu,"");
+  if(/[。.!！?？]/u.test(body.replace(/[。.!！?？]$/u,"")))return null;
+  if(lang==="zh"){
+    const check=/^(?:(?:我|我们|我們)(?:会|會|先|来|來|可以|帮您|幫您|帮你|幫你|替您|替你)*\s*(?:向|跟|请|請)(?:门店|門店|诊所|診所|团队|團隊|同事|工作人员|工作人員|中医师|中醫師|医师|醫師)(?:帮忙|幫忙|同事)?\s*(?:确认|確認|核实|核實|查询|查詢|问一下|問一下|了解)(?:一下)?|(?:我|我们|我們)(?:会|會|先|帮您|幫您|帮你|幫你)*\s*(?:确认|確認|核实|核實|查询|查詢)(?:一下)?)/u.exec(body);
+    if(!check)return null;
+    const question=body.slice(check[0].length);
+    if(!/(?:是否|是不是|有没有|有沒有|能不能|可不可以|多久|几时|幾時|什么时候|什麼時候|几点|幾點|哪些|还有|還有|(?:护理|護理|疗程|療程)(?:过后|過後|后|後)是否)/u.test(question))return null;
+    if(/(?:[，,：:]|然后|然後|之后就|之後就|过后就|過後就|就可以|即可|没关系|沒關係|可以直接|不需要|无需|無需|不必)/u.test(question))return null;
+    // Do not introduce a new waiting interval in Chinese words either.
+    if(/(?:[零〇一二两兩三四五六七八九十百半]+|\d+)\s*(?:个|個)?(?:小时|小時|分钟|分鐘|天|星期|周|週)/u.test(question))return null;
+    return draft;
+  }
+  if(lang==="en"){
+    const check=/^(?:i|we)(?:'ll| will| can) (?:first )?(?:check|confirm|ask|verify)(?: with (?:our|the) (?:clinic team|clinic|team|staff|practitioner|doctor))?\s+(?:whether|if|when|how long|what time|which|what|how soon)\b/iu.exec(body);
+    if(!check||/[,;:]|\b(?:and then|so you can|you may|you should|you must|no need|hours? after|minutes? after|days? after)\b/iu.test(body.slice(check[0].length)))return null;
+    return draft;
+  }
+  if(lang==="ms"){
+    const check=/^(?:saya|kami) (?:akan|boleh) (?:semak|sahkan|tanya)(?: dengan (?:pihak pusat|pasukan klinik|staf|pengamal|doktor))?\s+(?:sama ada|bila|berapa lama|pukul berapa|masa mana|apakah)\b/iu.exec(body);
+    if(!check||/[,;:]|\b(?:jadi anda boleh|anda perlu|tidak perlu|selepas \d|jam selepas|minit selepas)\b/iu.test(body.slice(check[0].length)))return null;
+    return draft;
+  }
+  return null;
+}
+
 // Only one additional generation is requested by the caller; the correction
 // never changes outcome, review category, appointment, or media authority.
 async function resolveReviewAcknowledgement({category,language,context,fallback,
-  regenerate,requireContext=false,requiredSafetyText=null,allowGenericFallback=true}={}){
+  regenerate,requireContext=false,requiredSafetyText=null,allowGenericFallback=true,preferNaturalWording=false}={}){
   const proof={...context,requireContext};
   // Required specialty safety/factual text remains intact; only prepend
   // the model's validated acknowledgement of the customer's concern.
@@ -329,7 +387,7 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
     const prefix=selectReviewDraft(category,language,{...validatedProof,contextOnly:true});
     return prefix?{reply:prefix+" "+requiredSafetyText,source}:null;
   };
-  const direct=(!requiredSafetyText && selectClinicalClarification(category,language,proof)) || selectReviewDraft(category,language,proof);
+  const direct=(!requiredSafetyText && preferNaturalWording && selectPendingVerificationDraft(category,language,proof)) || (!requiredSafetyText && selectClinicalClarification(category,language,proof)) || selectReviewDraft(category,language,proof);
   if(direct){const result=finish(direct,"model",proof);if(result)return result;}
   if(typeof regenerate==="function"&&proof.persisted===true&&proof.allowCorrection===true){
     try{
@@ -345,7 +403,7 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
         const sameDraft=proof.structuredReview===true&&typeof proof.draft==="string"&&typeof corrected.text==="string"&&
           corrected.text.trim()===proof.draft.trim();
         const correctedProof={...proof,structuredReview:true,draft:corrected.text,verifiedParaphrase:sameDraft};
-        const reply=(!requiredSafetyText && selectClinicalClarification(category,language,correctedProof)) || selectReviewDraft(category,language,correctedProof)||
+        const reply=(!requiredSafetyText && preferNaturalWording && selectPendingVerificationDraft(category,language,correctedProof)) || (!requiredSafetyText && selectClinicalClarification(category,language,correctedProof)) || selectReviewDraft(category,language,correctedProof)||
           (!allowGenericFallback&&!requiredSafetyText&&sameDraft?independentlyCheckedNeutralReview(category,language,correctedProof):null);
         if(reply){const result=finish(reply,sameDraft?"verified_model":"corrected_model",correctedProof);if(result)return result;}
         // If all facts are known, a validated model-authored assessment
@@ -361,6 +419,13 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
   if(!allowGenericFallback){
     const neutral=selectReviewDraft(category,language,{...proof,requireContext:false});
     if(neutral&&!requiredSafetyText)return {reply:neutral,source:"neutral_model"};
+    if(preferNaturalWording && !requiredSafetyText && !fallback &&
+       !hasClinicalMediaRisk(proof.customerText) && !isActiveSafetyConcern(proof.customerText) &&
+       proof.confirmedClinical!==true){
+      // The durable review remains visible to staff. Do not send an
+      // irrelevant generic sentence or unsafe fabricated clinical fact.
+      return {reply:null,source:"pending_staff_no_safe_model_wording"};
+    }
     return {reply:requiredSafetyText||fallback||safeReviewFailureReply(category,language,{customerText:proof.customerText,confirmedClinical:proof.confirmedClinical===true}),source:requiredSafetyText||fallback?"specialty_fallback":"safe_failure_fallback"};
   }
   return {reply:fallback||recordedReviewAcknowledgement(category,language),source:"fallback"};
@@ -591,4 +656,4 @@ async function persistSalesFollowUpIntent({contactId,inboundId,customerText,inte
     throw error;
   }finally{client.release();}
 }
-module.exports={recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,selectReviewDraft,resolveReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};
+module.exports={recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,selectReviewDraft,selectPendingVerificationDraft,resolveReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};
