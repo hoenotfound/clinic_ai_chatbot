@@ -831,7 +831,7 @@ function isVerifiedSchedulingPrompt(text){
 // once on the final reply; a dated, recent, exact staff statement is proof.
 function unsupportedSlotLimitClaim(reply,customerText="",staffHistory=[],now=new Date()){
   const value=String(reply||"").normalize("NFKC");
-  const claim=/(?:最早|最迟|最遲|最晚|剩下|只剩|有(?:空档|空檔|空位|位)|可(?:以)?(?:安排|预约|預約)|\b(?:earliest|latest|remaining|available|free slot|open slot|can (?:book|schedule|arrange)|ada slot|slot kosong|paling awal|paling lewat)\b)/iu;
+  const claim=/(?:最早|最迟|最遲|最晚|剩下|只剩|空档|空檔|空位|有位|可(?:以)?(?:安排|预约|預約)|\b(?:earliest|latest|remaining|available|free slot|open slot|can (?:book|schedule|arrange)|ada slot|slot kosong|paling awal|paling lewat)\b)/iu;
   if(!claim.test(value))return false;
   const at=new Date(now).getTime(),date=localParts(now)?.date;
   const requested=parseCalendar(customerText,date)?.date;
@@ -846,7 +846,7 @@ function unsupportedSlotLimitClaim(reply,customerText="",staffHistory=[],now=new
     quoted!==value&&normalize(quoted)===normalize(staffText))return false;
   // Use the existing clock parser. A question or a pending check is not
   // an assertion; split separate clauses so "available; I'll check" fails.
-  return value.split(/[\n。！？!?;；，,]+/u).some(part=>{
+  return value.split(/[\n。！？!?;；，,]+|然后|然後|而且|但是|\b(?:and then|but|however)\b/iu).some(part=>{
     const t=part.trim();
     if(!claim.test(t)||!parseClockPreference(t).hasClock)return false;
     if(/(?:营业时间|營業時間|开门|開門|关门|關門|\b(?:opening hours|business hours|opens?|closes?|waktu operasi)\b)/iu.test(t)&&
