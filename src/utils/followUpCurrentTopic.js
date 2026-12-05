@@ -150,7 +150,27 @@ function assessFollowUpTopicSafety({
  return {unsafe:false,reason:null};
 }
 
+// A direct AI discussion is not a verified customer treatment choice. If
+// the AI introduced a competing treatment since the last customer selection,
+// avoid sending old named media. Do not infer a replacement service or modify
+// the CRM. A later explicit customer selection starts a new evidence boundary.
+function assessAiFollowUpTopicDrift({turns,clinicConfig,originalTreatment,lastConfirmedMessageId=0}={}){
+ const original=String(originalTreatment||"").trim();
+ const confirmedId=Number(lastConfirmedMessageId)||0;
+ if(!original||!confirmedId)return false;
+ const candidates=serviceCandidates(clinicConfig?.services,clinicConfig?.serviceAliases);
+ for(const turn of orderedTurns(turns)){
+  if(Number(turn.id)<=confirmedId||turn.role!=="assistant"||turn.is_staff!==false)continue;
+  const names=mentioned(turn.content,candidates);
+  // Only actual treatment discussion, not a passing reference in an address,
+  // administrative message, or a result-image caption.
+  const introducesOption=/(?:我们也有|我們也有|也可以考虑|也可以考慮|也可咨询|也可諮詢|另一(?:个|個|种|種)|建议|建議|推荐|推薦|适合了解|適合了解|可以作为|可以作為|针对.{0,25}(?:护理|護理|调理|調理)|\b(?:we also offer|another option|could also consider|recommend|suggest|may be worth exploring|can be considered|pilihan lain|kami juga menawarkan)\b)/iu.test(turn.content);
+  if(introducesOption&&names.some(name=>name!==original))return true;
+ }
+ return false;
+}
+
 function staffTopicFeatureEnabled(env=process.env){
  return env.NEUTRO_FOLLOWUP_STAFF_TOPIC_ENABLED==="true";
 }
-module.exports={resolveStaffDiscussedFollowUpTopic,assessFollowUpTopicSafety,staffTopicFeatureEnabled};
+module.exports={resolveStaffDiscussedFollowUpTopic,assessFollowUpTopicSafety,assessAiFollowUpTopicDrift,staffTopicFeatureEnabled};

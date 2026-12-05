@@ -225,3 +225,26 @@ test("saved model language wins over older explicit history but latest direct re
   assert.equal(latest.language,"en");
   assert.equal(latestExplicitLanguageTurn(history,15),null);
 });
+
+
+test("English question after stock Neutro ad intro uses English, not ad language",()=>{
+ const ad="Hi～想了解 Neutro Sense TCM 3D 小颜术，可以 WhatsApp 跟进我和发相关优惠～";
+ assert.equal(detectConversationLanguage(["Price?",ad],"zh"),"en");
+ assert.equal(detectConversationLanguage(["Location?",ad],"zh"),"en");
+ assert.equal(detectConversationLanguage(["Price?","我想了解小颜术的过程",ad],"en"),"zh");
+ assert.equal(detectConversationLanguage(["Price?",ad],"en","zh"),"zh");
+ assert.equal(detectConversationLanguage([ad],"en"),"zh");
+});
+
+
+test("production 9073: standalone English location question after a long gap is not governed by old Chinese history",()=>{
+ const history=[{role:"user",content:"我想了解脉冲波调理",pricingCreatedAtMs:Date.parse("2026-11-15T00:39:00Z")},
+   {role:"user",content:"Location?",pricingCreatedAtMs:Date.parse("2026-12-05T04:35:00Z")}];
+ const messages=["Location?",history[0].content];
+ assert.equal(detectReplyConversationLanguage(messages,"zh",null,{history}),"en");
+ assert.equal(detectReplyConversationLanguage(messages,"en","zh",{history}),"zh");
+ const recent=[{...history[0],pricingCreatedAtMs:history[1].pricingCreatedAtMs-60000},history[1]];
+ assert.equal(detectReplyConversationLanguage(messages,"en",null,{history:recent}),"zh");
+ const adHistory=[{...recent[0],content:"我想了解这个护理，可以跟进我" },recent[1]];
+ assert.equal(detectReplyConversationLanguage(["Price?",adHistory[0].content],"zh",null,{history:adHistory,metaAdContext:{attributedAt:new Date(adHistory[0].pricingCreatedAtMs).toISOString()}}),"en");
+});

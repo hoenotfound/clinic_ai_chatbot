@@ -255,21 +255,42 @@ function detectConversationLanguage(recentMessages, fallback = "en", savedPrefer
     return detectExplicitLanguagePreference(recentMessages?.[0]) || savedPreference;
   }
   let ambiguousChinese = false;
+  let englishShorthand = false;
+  // Stock CTWA introductions are sent by customers but do not establish a
+  // language preference as reliably as their own subsequent question.
+  const adIntro = /^(?:hi[～~!,.，\s]*)?(?:我对|我對|想了解)\s*neutro\s+sense\s+tcm[^\n]{0,100}(?:可以(?:\s*whatsapp\s*)?跟进我|可以(?:\s*whatsapp\s*)?跟進我)(?:[^\n]{0,80})$/iu;
   for (const message of recentMessages || []) {
     const text = String(message || "").trim();
     const explicit = detectExplicitLanguagePreference(text);
     if (explicit) return explicit;
-    if (ENGLISH_ADMIN_SHORTHAND.test(text)) continue;
+    if (ENGLISH_ADMIN_SHORTHAND.test(text)) { englishShorthand = true; continue; }
+    if (englishShorthand && adIntro.test(text)) continue;
     const detected = detectMessageLanguage(text);
     if (detected) return detected;
     if (CHINESE_CHARACTERS.test(text)) ambiguousChinese = true;
   }
-  return ambiguousChinese ? "zh" : fallback;
+  return ambiguousChinese ? "zh" : englishShorthand && (recentMessages || []).some(message => adIntro.test(String(message || "").trim())) ? "en" : fallback;
 }
 
 // Keep the named entry point for the live reply path, but share exactly the
 // same customer-language rules with follow-up template selection.
-function detectReplyConversationLanguage(recentMessages, fallback = "en", savedPreference = null) {
+function detectReplyConversationLanguage(recentMessages, fallback = "en", savedPreference = null, context={}) {
+  const current=String(recentMessages?.[0]||"").trim();
+  if(!savedPreference && ENGLISH_ADMIN_SHORTHAND.test(current) && /[?？]$/u.test(current)){
+    const users=(context.history||[]).filter(row=>row?.role==="user").slice().reverse();
+    const latest=users[0]?.pricingCreatedAtMs, prior=users[1]?.pricingCreatedAtMs;
+    // A new enquiry after a long gap is not a language switch inside
+    // an ongoing Chinese conversation. Honor the current question.
+    if(Number.isFinite(latest)&&Number.isFinite(prior)&&latest-prior>7*86400000)return "en";
+    const attributed=Date.parse(context.metaAdContext?.attributedAt||"");
+    const initial=users.at(-1);
+    // A verified recent ad can identify a stock introduction without
+    // requiring one exact brand-specific sentence. Do not discard real
+    // subsequent customer language, or a saved preference.
+    if(users.length===2&&Number.isFinite(attributed)&&Number.isFinite(initial?.pricingCreatedAtMs)&&
+      Math.abs(initial.pricingCreatedAtMs-attributed)<=10*60000 &&
+      /(?:可以(?:\s*whatsapp\s*)?跟[进進]我|有[优優]惠也[发發]我|[发發]相关[优優]惠)/iu.test(initial.content||""))return "en";
+  }
   return detectConversationLanguage(recentMessages, fallback, savedPreference);
 }
 

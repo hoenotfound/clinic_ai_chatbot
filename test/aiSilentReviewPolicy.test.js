@@ -68,3 +68,13 @@ test("technical review is categorized non-clinically, clinical unknowns remain b
   assert.match(sql, /attention_reason LIKE 'AI review requested:%'/);
   assert.match(sql, /category <> 'information'/);
 });
+
+
+test("production 9467: bare appointment promise leaves the actual treatment goal unanswered",()=>{
+ const {isIncompleteAnswer}=require("../src/utils/aiSilentReviewPolicy");
+ const customer="就想去掉大肚腩根大象腿";
+ assert.equal(isIncompleteAnswer("我帮你看看时间 ❤️",customer),true);
+ assert.equal(isIncompleteAnswer("我帮你看看时间 ❤️","这个星期日下午可以吗？"),false);
+ assert.equal(isIncompleteAnswer("明白，你主要在意腹部和大腿线条。中医师可以先评估你的情况，再解释适合的护理方向。",customer),false);
+ assert.equal(isIncompleteAnswer("I'll check your availability","I want to reduce my belly and thighs"),true);
+});

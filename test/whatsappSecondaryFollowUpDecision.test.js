@@ -291,3 +291,20 @@ test("48h/66h and Day4/Day6 reject newer mismatched customer choice before DB st
  assert.match(marketing.runOnce.toString(),/intentMatches\(candidate\)/);
  assert.match(marketing.runOnce.toString(),/intentMatches\(x\)/);
 });
+
+
+test("explicit next-day contact requests are distinguished from routine scheduling and outstation queries",()=>{
+ const {requestsNextDayContact}=require("../src/services/whatsappSecondaryFollowUpDecision");
+ for(const text of ["Can ask me tomorewo I check my calendar","Can you message me tomorrow?","明天再联系我","Esok hubungi saya"])
+   assert.equal(requestsNextDayContact(text),true,text);
+ for(const text of ["Can I come tomorrow?","What time tomorrow?","我明天可以来吗","我明天再联系你","马六甲没有吗","Can I ask you tomorrow?"])
+   assert.equal(requestsNextDayContact(text),false,text);
+});
+
+
+test("callback refusals and self-contact do not create personal callback requests",()=>{
+ const {requestsNextDayContact}=require("../src/services/whatsappSecondaryFollowUpDecision");
+ for(const text of ["Don't call me tomorrow","Please do not message me tomorrow","明天不要联系我","明天不用提醒我","Jangan hubungi saya esok","I'll contact you tomorrow","我明天再联系你"])
+   assert.equal(requestsNextDayContact(text),false,text);
+ assert.equal(requestsNextDayContact("Can ask me tomorewo I check my calendar"),true);
+});

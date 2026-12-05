@@ -135,7 +135,7 @@ function isBareCalendarPreference(text,anchorDate){
     .replace(new RegExp(MONTH_FIRST,"giu"),"")
     .replace(/\b(?:20\d{2}[/-]\d{1,2}[/-]\d{1,2}|\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?)\b/gu,"")
     .replace(/(?:20\d{2}年\s*)?\d{1,2}月\s*\d{1,2}[日号號]?/gu,"")
-    .replace(/(?:今天|今日|明天|后天|後天|(?:下|这|這|本)?(?:个|個)?(?:星期|周|週|礼拜)[一二三四五六日天1-7])/gu,"")
+    .replace(/(?:今天|今日|明天|后天|後天|(?:下|这|這|本)?(?:个|個)?(?:星期|周|週|礼拜|禮拜)[一二三四五六日天1-7])/gu,"")
     .replace(/\b(?:day after tomorrow|today|tomorrow|hari ini|esok|lusa)\b/giu,"")
     .replace(new RegExp("\\b(?:(?:next|this|coming|hari)\\s+)?(?:"+WEEK_ALIASES.flat().join("|")+")\\b","giu"),"")
     .replace(/^(?:或者|或|還是|还是|or\b|atau\b)\s*/iu,"")
@@ -411,6 +411,24 @@ function evaluateAppointmentHours({hours,customerText="",recentCustomerTexts=[],
         /(?:可以吗|可以嗎|方便|[?？]|\b(?:can|would|could|boleh)\b)/iu.test(item.content)));
   });
   const staffDate=staffExchange?parseCalendar(staffExchange.content,staffExchange.local.date)?.date:null;
+  // Staff may discuss this week and next week in the same unfinished
+  // exchange. A bare daypart cannot resolve conflicting offered weeks.
+  // Use the customer's own named weekday only to clarify, never to book.
+  if(!selected && trustedPrompt && isBareTimePreference(customerText) && DAYPART.test(customerText)){
+    const weekChoices=new Set();
+    for(const item of staffHistory.filter(item=>new Date(now).getTime()-item.timestamp<=72*3600000)){
+      if(!/(?:方便|可以|满了|滿了|空档|空檔|预约|預約|\b(?:available|full|suit|book|slot|convenient)\b)/iu.test(item.content))continue;
+      if(/(?:这星期|這星期|本星期|这周|這週|\bthis week\b)/iu.test(item.content))weekChoices.add("this");
+      if(/(?:下星期|下个星期|下個星期|下周|下週|\bnext week\b)/iu.test(item.content))weekChoices.add("next");
+    }
+    if(weekChoices.size===2){
+      const earlier=activeHistory.find(item=>customerDateEvidence(item.content,item.local.date)&&
+        /(?:星期|礼拜|禮拜|周|週|\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|isnin|selasa|rabu|khamis|jumaat|sabtu|ahad)\b)/iu.test(item.content)&&parseCalendar(item.content,item.local.date)?.date);
+      const date=earlier&&parseCalendar(earlier.content,earlier.local.date)?.date;
+      if(date&&date>=today.date&&date<=plusDays(today.date,6))
+        return {status:"ambiguous",dates:[date,plusDays(date,7)],hasTime:true,daypart:daypartInText(customerText),staffWeekConflict:true};
+    }
+  }
   if(!selected){
     for(let i=0;i<activeHistory.length;i++){
       const {content,local}=activeHistory[i];
@@ -472,6 +490,20 @@ function evaluateAppointmentHours({hours,customerText="",recentCustomerTexts=[],
     }
   }
   let timeText=resolvedRange||compact||originalCustomerText;
+  // An answer choosing one of the dates in our immediately preceding
+  // clarification retains the customer's preceding daypart. The prompt
+  // must contain both dates and that same daypart; no old date/time guessing.
+  const priorChoice=activeHistory[0];
+  const offeredDates=trustedPrompt?parseCalendar(previousVerifiedSchedulingPrompt,anchor.date):null;
+  if(current?.date===selected && isBareCalendarPreference(originalCustomerText,anchor.date) &&
+      !DAYPART.test(originalCustomerText) && !currentClock.hasClock &&
+      offeredDates?.ambiguous && offeredDates.dates?.length===2 &&
+      offeredDates.dates.includes(selected) && priorChoice &&
+      new Date(now).getTime()-priorChoice.timestamp<=SHORT_CONTEXT_MS &&
+      isBareTimePreference(priorChoice.content) && daypartInText(priorChoice.content) &&
+      daypartInText(priorChoice.content)===daypartInText(previousVerifiedSchedulingPrompt)){
+    timeText=priorChoice.content;
+  }
   const invalidClock=text=>{const clock=parseClockPreference(text);return clock.invalid||(clock.hasClock&&!clock.times.length);};
   if(invalidClock(timeText))return trustedPrompt&&isBareAppointmentRange(timeText)?{status:"invalid_time",...info,hasTime:true,ambiguousNoonStart:ambiguousNoonRange(timeText)}:{status:"valid_day",...info};
   if(!timesInText(timeText).length&&!DAYPART.test(timeText)){
@@ -787,7 +819,11 @@ function isVerifiedSchedulingPrompt(text){
     /(?:方便(?:吗|嗎)|[?？]|\b(?:suit|convenient|work for you|boleh|sesuai)\b)/iu.test(value)&&
     /(?:预约|預約|诊所|診所|空档|空檔|时段|時段|星期|明天|appointment|slot|clinic|temujanji|pusat)/iu.test(value)&&
     !claimsConfirmedAppointment(value);
-  return (asksSchedulingQuestion(value)||offeredClock) &&
+  const offeredDaypart=DAYPART.test(value)&&
+    /(?:[?？]|方便(?:吗|嗎)|\b(?:suit|convenient|prefer|boleh|sesuai)\b)/iu.test(value)&&
+    /(?:预约|預約|空档|空檔|诊所|診所|星期|明天|appointment|slot|clinic|temujanji|pusat)/iu.test(value)&&
+    !claimsConfirmedAppointment(value);
+  return (asksSchedulingQuestion(value)||offeredClock||offeredDaypart) &&
     !/(?:收费|收費|价格|價格|价钱|價錢|费用|費用|\b(?:price|cost|budget|fee|harga)\b)/iu.test(value) &&
     /(?:预约|預約|空档|空檔|过来|過來|方便|当天|當天|星期|哪天|哪一天|appointment|slot|book|visit|convenient|sesuai|temujanji)/iu.test(value);
 }
@@ -807,11 +843,16 @@ function guardAiAppointmentReply(options={}){
   const compact=compactAppointmentClock(options.customerText);
   const compactShape=compactAppointmentClock(options.customerText,{allowInvalid:true});
   const resolvedRange=resolvedNoonRange(options);
+  const anchor=localParts(options.receivedAt||options.now||new Date());
+  const choiceDates=anchor&&parseCalendar(previousPrompt,anchor.date);
+  const choosingClarifiedDate=Boolean(choiceDates?.ambiguous&&choiceDates.dates?.length===2 &&
+    DAYPART.test(previousPrompt||"") && isBareCalendarPreference(options.customerText,anchor.date) &&
+    choiceDates.dates.includes(parseCalendar(options.customerText,anchor.date)?.date));
   const contextualTime=Boolean(previousPrompt && isVerifiedSchedulingPrompt(previousPrompt) &&
-    (resolvedRange || compactShape || isBareAppointmentRange(options.customerText) || (isBareTimePreference(options.customerText) && parseClockPreference(options.customerText).times.length)) &&
-    (!proposal||resolvedRange||isBareAppointmentRange(options.customerText)));
+    (resolvedRange || compactShape || isBareAppointmentRange(options.customerText) || isBareTimePreference(options.customerText) || choosingClarifiedDate) &&
+    (!proposal||resolvedRange||isBareAppointmentRange(options.customerText)||choosingClarifiedDate));
   const recoveredIssue=contextualTime?evaluateAppointmentHours(options):null;
-  const recoveredScheduling=Boolean(recoveredIssue && (recoveredIssue.status==="invalid_time" ||
+  const recoveredScheduling=Boolean(recoveredIssue && (recoveredIssue.status==="invalid_time" || recoveredIssue.staffWeekConflict===true ||
     recoveredIssue.date && ["valid_preference","valid_day","closed","past","outside_hours"].includes(recoveredIssue.status)));
   if(!recoveredScheduling&&appointmentScheduling!==true&&!proposal&&!(requireValidPreference&&appointmentScheduling!==false))
     return {reply:original,blocked:requireValidPreference,issue:{status:"not_appointment"}};
@@ -827,6 +868,18 @@ function guardAiAppointmentReply(options={}){
   const askBoth=()=>lang==="en"?"Which date and time would you prefer? I can check with the clinic 😊":
     lang==="ms"?"Tarikh dan masa mana yang sesuai? Kami boleh semak kekosongan dahulu 😊":
     "请问您想预约哪一天、几点呢？我帮您向诊所确认空档哦☺️";
+  if(issue.staffWeekConflict&&issue.dates?.length===2){
+    const [first,second]=issue.dates;
+    const fmt=date=>Number(date.slice(8))+"/"+Number(date.slice(5,7));
+    // Objective date clarification; do not confirm either staff suggestion.
+    const part=issue.daypart==="afternoon"?"下午":issue.daypart==="morning"?"早上":issue.daypart==="evening"?"晚上":"";
+    const partEn=issue.daypart||"preferred time";
+    const partMs=({afternoon:"petang",morning:"pagi",evening:"malam"})[issue.daypart]||"masa pilihan";
+    const clarification=lang==="en"?"Do you mean "+fmt(first)+" or "+fmt(second)+" ("+partEn+")? I'll check with the clinic 😊":
+      lang==="ms"?"Maksud anda "+fmt(first)+" atau "+fmt(second)+" ("+partMs+")? Kami akan semak dengan pusat 😊":
+      "好的～请问你是指 "+fmt(first)+" 还是 "+fmt(second)+" "+part+"呢？我帮你向诊所确认空档 😊";
+    return {reply:clarification,blocked:true,issue};
+  }
   if(issue.status==="invalid_time"){
     if(issue.date&&issue.ambiguousNoonStart){
       const start=issue.ambiguousNoonStart;

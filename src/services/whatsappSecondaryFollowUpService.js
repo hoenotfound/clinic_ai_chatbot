@@ -19,7 +19,7 @@ const configRepo=require("../db/configRepo");
 const {isCurrentApprovedFollowUpVideo,selectApprovedTreatmentVideo}=require("./whatsappSecondaryFollowUpVideoApproval");
 const {localizedFollowUpText,resolveFollowUpTreatment,neutral20hFallbackText,neutralTreatmentFollowUpText,staffDiscussedFollowUpText}=require("./whatsappSecondaryFollowUpLanguage");
 const {classifyVerifiedTreatmentTurn,isStoppedDecision,
-  chooseSecondaryFollowUpTreatment,recoveryTopicDecision}=
+  chooseSecondaryFollowUpTreatment,recoveryTopicDecision,requestsNextDayContact}=
   require("./whatsappSecondaryFollowUpDecision");
 const {resolveAdFollowUpTreatment,neutralMixedAdFollowUp}=
   require("../utils/adFollowUpTreatment");
@@ -27,7 +27,7 @@ const {detectConversationLanguage}=require("../utils/chatLanguage");
 const {secondaryCampaignServiceReminder}=require("../utils/neutroBreastRm68Campaign");
 const {adaptNeutroAppointmentInvitation}=require("../utils/appointmentInviteContinuity");
 const {resolveAiReplyAuthorityMode}=require("../utils/neutroAiReplyAuthority");
-const {resolveStaffDiscussedFollowUpTopic,assessFollowUpTopicSafety,staffTopicFeatureEnabled}=
+const {resolveStaffDiscussedFollowUpTopic,assessFollowUpTopicSafety,assessAiFollowUpTopicDrift,staffTopicFeatureEnabled}=
   require("../utils/followUpCurrentTopic");
 const {sendSecondaryStaffText}=require("./whatsappSecondaryStaffDispatch");
 const {deferProvenUnsent,reclaimClause,deferredRetryAtSql,DEFERRED_READY_PREDICATE}=require("./whatsappSecondaryPreSendDeferral");
@@ -630,9 +630,9 @@ const CANDIDATES_SQL=`
    ) AS customer_texts,
    -- Read-only, sender-bound staff/customer turns for optional service-window
    -- follow-up topic selection. Not marketing consent or customer selection.
-   CASE WHEN ${process.env.NEUTRO_FOLLOWUP_STAFF_TOPIC_ENABLED==='true' ? 'TRUE' : 'FALSE'} THEN ARRAY(SELECT jsonb_build_object(
+   CASE WHEN ${process.env.NEUTRO_FOLLOWUP_STAFF_TOPIC_ENABLED==='true' ? 'TRUE' : 'FALSE'} OR treatment_state.status='selected' THEN ARRAY(SELECT jsonb_build_object(
        'id',topic.id,'role',topic.role,'content',LEFT(topic.content,850),
-       'created_at',topic.created_at)
+       'created_at',topic.created_at,'is_staff',topic.sent_by_username IS NOT NULL)
      FROM messages topic
      JOIN whatsapp_sender_message_context topic_context
        ON topic_context.message_id=topic.id AND topic_context.conversation_id=sc.id
@@ -648,9 +648,13 @@ const CANDIDATES_SQL=`
          WHERE historical.sender_id=sa.id AND historical.message_id=topic.id
        )
        AND (topic.role='user' OR
-         (topic.role='assistant' AND topic.sent_by_username IS NOT NULL
-         AND topic.sent_by_username<>'Follow-up automation'
-         AND topic.is_automated_follow_up IS DISTINCT FROM TRUE))
+         (topic.role='assistant'
+         AND topic.is_automated_follow_up IS DISTINCT FROM TRUE
+         AND ((topic.sent_by_username IS NOT NULL
+           AND topic.sent_by_username<>'Follow-up automation')
+         OR (topic.sent_by_username IS NULL
+           AND topic.delivery_status IN('sent','delivered','read')
+           AND topic.media_key IS NULL AND topic.media_url IS NULL))))
      ORDER BY topic.created_at DESC,topic.id DESC LIMIT 32
    ) ELSE ARRAY[]::jsonb[] END AS followup_topic_turns
  FROM whatsapp_sender_followup_rules rule
@@ -970,6 +974,7 @@ async function runOnce({
       customerTexts:candidate.customer_texts,
       services:clinicConfig?.services,serviceAliases:clinicConfig?.serviceAliases,
     });
+    const requestedNextDayContact=requestsNextDayContact(candidate.customer_texts?.[0]);
     const latestDecision=classifyVerifiedTreatmentTurn({
       text:candidate.customer_texts?.[0],clinicConfig,
     });
@@ -983,19 +988,22 @@ async function runOnce({
     // Any signed staff caution or unresolved comparison must block an
     // obsolete named reminder, EVEN if an older customer selection is valid.
     // This is service-window copy safety, not a CRM or consent mutation.
+    const staffAndCustomerTurns=(candidate.followup_topic_turns||[]).filter(turn=>turn.role==='user'||turn.is_staff!==false);
+    const aiTopicDrift=assessAiFollowUpTopicDrift({turns:candidate.followup_topic_turns,clinicConfig,
+      originalTreatment:choice.treatment,lastConfirmedMessageId:candidate.verified_treatment_source_message_id});
     const safety=staffTopicFeatureEnabled(env) && !candidate.recovery_no_selection
       ? assessFollowUpTopicSafety({
-          turns:candidate.followup_topic_turns,clinicConfig,
+          turns:staffAndCustomerTurns,clinicConfig,
           lastConfirmedMessageId:candidate.verified_treatment_source_message_id,
           originalTreatment:choice.treatment,
         }) : {unsafe:false};
-    const unsafeTopic=safety.unsafe===true;
+    const unsafeTopic=safety.unsafe===true||aiTopicDrift;
     const staffTopic=staffTopicFeatureEnabled(env) && !unsafeTopic && !resetDecision &&
       !candidate.recovery_no_selection &&
       latestDecision?.status!=="ambiguous" &&
       candidate.verified_treatment_status!=="ambiguous"
       ? resolveStaffDiscussedFollowUpTopic({
-          turns:candidate.followup_topic_turns,clinicConfig,
+          turns:staffAndCustomerTurns,clinicConfig,
           lastConfirmedMessageId:candidate.verified_treatment_source_message_id,
         }) : null;
     // Keep the verified customer selection distinct from a staff-led topic.
@@ -1020,7 +1028,7 @@ async function runOnce({
     candidate={...candidate,adFollowUpPolicy:discussionPolicy,
       ...(resetDecision ? {recovery_topic_reset:true} : {}),
       staff_discussed_followup_topic:staffTopic?.treatment||null,
-      unsafe_followup_topic:unsafeTopic};
+      unsafe_followup_topic:unsafeTopic,ai_topic_drift:aiTopicDrift};
     const customerLanguage=detectConversationLanguage(candidate.customer_texts||[],null,candidate.reply_language_preference);
     const commercialCustomerTexts=resetDecision ? (candidate.customer_texts||[]).slice(0,(candidate.customer_texts||[]).findIndex(value=>String(value||"").normalize("NFKC").trim()==="其他护理")+1) : candidate.customer_texts;
     // A generic "PM" provides no language evidence; fall back to the already
@@ -1059,7 +1067,7 @@ async function runOnce({
       candidate.staff_video_placeholder_sent===true;
     // Do not consume a one-shot follow-up attempt or send media from a
     // configured 2h/6h rule until secondary media has independent approval.
-    if(!campaignReminder && candidate.media_key && !staffVideoSent && !generalOnly && !candidate.staff_reply &&
+    if(!requestedNextDayContact && !campaignReminder && candidate.media_key && !staffVideoSent && !generalOnly && !candidate.staff_reply &&
        !candidate.recovery_no_selection &&
        env.WHATSAPP_SECONDARY_AI_MEDIA_ENABLED!=="true")continue;
     // Atomic unique one-shot claim across Render worker instances.
@@ -1107,6 +1115,25 @@ async function runOnce({
       return evidence.rows?.[0]?.allowed===true;
     };
     try {
+      // A personal callback request should not become a generic testimonial.
+      // Surface it to staff rather than promise a timed automated send outside
+      // the verified provider window. A blocked one-shot prevents later sales
+      // stages for this anchor. A new inbound starts a fresh eligible exchange.
+      if(requestedNextDayContact){
+        if(!await preSendCheck()){await fail("sender_followup_policy_changed");continue;}
+        const owner=await contacts.getContactById(candidate.contact_id);
+        if(owner?.mode==="ai" && owner.whatsapp_sender_key===env.WHATSAPP_SECONDARY_SENDER_KEY &&
+           String(owner.whatsapp_sender_id)===String(candidate.sender_id)){
+          const date=new Date(new Date(candidate.inbound_at).getTime()+86400000);
+          const requestedDay=Number.isFinite(date.getTime())
+            ? new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kuala_Lumpur",year:"numeric",month:"2-digit",day:"2-digit"}).format(date)
+            : "the next day";
+          if(!owner.needs_attention)await contacts.setAttention(candidate.contact_id,true,
+            "Customer requested a personal follow-up on "+requestedDay+". Check their calendar/appointment preference and reply at the requested time.");
+        }
+        await fail("customer_requested_personal_next_day_followup");
+        continue;
+      }
       if(campaignReminder?.stop){await fail("rm68_campaign_expired");continue;}
       // One-shot deterministic block. Do not keep reconsidering the same
       // captioned 2-hour video after staff has already introduced it.
@@ -1184,7 +1211,7 @@ async function runOnce({
       let aiMode=null;
       let appointmentConversation=[];
       phase="ai_generation";
-      const contextualAiEnabled = !campaignReminder && !candidate.recovery_no_selection && !generalOnly &&
+      const contextualAiEnabled = !campaignReminder && !candidate.recovery_no_selection && (!generalOnly || (aiTopicDrift && !safety.unsafe)) &&
         (slot===20
           ? env.WHATSAPP_SECONDARY_20H_AI_PERSONALIZATION_ENABLED==="true"
           : env.WHATSAPP_SECONDARY_EARLY_AI_FOLLOWUPS_ENABLED==="true");
@@ -1219,7 +1246,7 @@ async function runOnce({
           }
           // Preserve the pre-existing 20h neutral fallback for transient errors.
           // A failed early-stage review must not fall back to an unreviewed send.
-          const fallback=slot===20 && SAFE_20H_FALLBACK_CODES.has(code)
+          const fallback=slot===20 && !unsafeTopic && SAFE_20H_FALLBACK_CODES.has(code)
             ? neutral20hFallbackText(replyLanguage):null;
           if(!fallback){await fail(code);continue;}
           outboundText=fallback;

@@ -3,6 +3,7 @@
 // follow-ups until staff resolves it. A later lead or explicit cancellation
 // or reschedule on that lead may start a fresh enquiry.
 const clinicConfig = require("../config/clinicConfig");
+const {verifiedStaffReplySql}=require("./verifiedStaffReplySql");
 function pendingAcceptedAppointmentAllowedSql(contactAlias = "c") {
   if (!/^[a-z][a-z0-9_]*$/iu.test(contactAlias)) throw new Error("Invalid contact SQL alias");
   if (!["aesthetic_clinic","tcm_clinic"].includes(clinicConfig.businessType)) return "TRUE";
@@ -23,6 +24,30 @@ function pendingAcceptedAppointmentAllowedSql(contactAlias = "c") {
       AND a.metadata->>'outcome'='customer_sales_followup_state'
       AND source.role='user' AND NULLIF(to_jsonb(source)->>'whatsapp_customer_mutation','') IS NULL
       AND COALESCE((to_jsonb(source)->>'is_forwarded')::boolean,false)=false
+      -- A personal callback is a temporary hold. Only dismiss it after a
+      -- real staff message on/after the requested clinic-local date AND
+      -- Inbox attention has been cleared. A failed draft, automated send,
+      -- early unrelated reply or dismissal alone cannot complete it.
+      -- Exclude the completed callback activity rather than synthesizing
+      -- 'reopened', so an earlier genuine refusal/deferral remains binding.
+      AND NOT (
+        a.metadata->>'state'='deferred'
+        AND COALESCE(a.metadata->>'requestedCallbackDate','') ~ '^20[0-9]{2}-[0-9]{2}-[0-9]{2}$'
+        AND ${contactAlias}.needs_attention IS NOT TRUE
+        AND EXISTS (
+          SELECT 1 FROM messages callback_staff
+          WHERE callback_staff.contact_id=source.contact_id
+            AND callback_staff.id>source.id
+            AND (callback_staff.created_at,callback_staff.id)>(source.created_at,source.id)
+            AND to_char(callback_staff.created_at AT TIME ZONE 'Asia/Kuala_Lumpur','YYYY-MM-DD')
+              >= a.metadata->>'requestedCallbackDate'
+            AND ${verifiedStaffReplySql("callback_staff")}
+            AND NULLIF(to_jsonb(callback_staff)->>'whatsapp_customer_mutation','') IS NULL
+            AND COALESCE((to_jsonb(callback_staff)->>'is_forwarded')::boolean,false)=false
+            AND NULLIF(to_jsonb(callback_staff)->>'media_mime_type','') IS NULL
+            AND NULLIF(BTRIM(callback_staff.content),'') IS NOT NULL
+        )
+      )
     ORDER BY source.id DESC,a.id DESC LIMIT 1
   ),'reopened') NOT IN ('declined','deferred')` : "";
   return `NOT EXISTS (

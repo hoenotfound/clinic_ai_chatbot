@@ -765,3 +765,14 @@ test("clinical clarification distinguishes actual previous treatment from negati
     assert.notEqual(result.reply,draft);
   }
 });
+
+
+test("a callback stores the requested calendar date on a durable sales hold",async()=>{
+ const {persistSalesFollowUpIntent}=require("../src/utils/neutroAiReplyAuthority");
+ const calls=[]; const database={connect:async()=>({query:async(sql,args)=>{calls.push({sql,args});return {rows:[{id:1}]};},release(){}})};
+ assert.equal(await persistSalesFollowUpIntent({database,contactId:9458,inboundId:26777,
+   customerText:"Can ask me tomorewo I check my calendar",intent:"deferred",requestedCallbackDate:"2026-12-05"}),true);
+ const write=calls.find(c=>/INSERT INTO lead_activities/.test(c.sql));
+ assert.match(write.sql,/requestedCallbackDate/);
+ assert.deepEqual(write.args,[9458,26777,"Can ask me tomorewo I check my calendar","deferred","2026-12-05"]);
+});

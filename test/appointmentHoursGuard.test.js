@@ -954,3 +954,54 @@ test("natural noon clarification is preserved only when it matches the ambiguous
     }
   }
 });
+
+
+test("a bare daypart after a verified scheduling question retains the current date without confirming availability",()=>{
+ const {guardAiAppointmentReply}=require("../src/utils/appointmentHoursGuard");
+ const now="2026-12-05T04:37:00Z";
+ const common={hours,now,receivedAt:now,customerText:"下午",appointmentScheduling:false,preserveNaturalReply:true,
+   previousVerifiedSchedulingPrompt:"请问明天早上还是下午方便预约？",
+   recentCustomerMessages:[{content:"请问明天有位置吗",createdAt:"2026-12-05T04:35:00Z"}],reply:"请问您哪一天方便呢？"};
+ const result=guardAiAppointmentReply(common);
+ assert.equal(result.issue.status,"valid_preference");
+ assert.equal(result.issue.date,"2026-12-06");
+ assert.doesNotMatch(result.reply,/哪一天/);
+ const unrelated=guardAiAppointmentReply({...common,customerText:"就想改善大肚腩和大腿",reply:"可以先了解你的需求。"});
+ assert.equal(unrelated.issue.status,"not_appointment");
+ assert.equal(unrelated.reply,"可以先了解你的需求。");
+});
+
+
+test("production 9454: a bare afternoon after conflicting staff weeks asks which Sunday, not a new appointment date",()=>{
+ const {guardAiAppointmentReply,isVerifiedSchedulingPrompt}=require("../src/utils/appointmentHoursGuard");
+ const now="2026-12-05T04:37:00Z";
+ const prompt="Hi 早，这星期方便几点呢？";
+ assert.equal(isVerifiedSchedulingPrompt(prompt),true);
+ const args={hours,now,receivedAt:now,customerText:"下午",reply:"请问您哪一天方便呢？",
+   appointmentScheduling:false,preserveNaturalReply:true,previousVerifiedSchedulingPrompt:prompt,
+   recentCustomerMessages:[{content:"禮拜天",createdAt:"2026-12-03T15:20:00Z"}],
+   recentStaffMessages:[{content:prompt,createdAt:"2026-12-04T01:42:00Z"},{content:"这星期满了，下星期可以吗？",createdAt:"2026-12-03T15:25:00Z"}]};
+ const result=guardAiAppointmentReply(args);
+ assert.equal(result.issue.status,"ambiguous");
+ assert.deepEqual(result.issue.dates,["2026-12-06","2026-12-13"]);
+ assert.equal(result.blocked,true);
+ assert.match(result.reply,/6\/12.*13\/12.*下午/);
+ const unrelated=guardAiAppointmentReply({...args,customerText:"多少钱",reply:"请问你想了解哪项护理的价格？"});
+ assert.equal(unrelated.issue.status,"not_appointment");
+});
+
+
+test("production 9454 continuation: choosing second Sunday preserves the customer's afternoon preference",()=>{
+ const {guardAiAppointmentReply}=require("../src/utils/appointmentHoursGuard");
+ const now="2026-12-05T04:38:00Z";
+ const prompt="好的～请问你是指 6/12 还是 13/12 下午呢？我帮你向诊所确认空档 😊";
+ const result=guardAiAppointmentReply({hours,now,receivedAt:now,customerText:"13/12",
+   reply:"请问当天几点方便呢？",appointmentScheduling:false,preserveNaturalReply:true,
+   previousVerifiedSchedulingPrompt:prompt,
+   recentCustomerMessages:[{content:"下午",createdAt:"2026-12-05T04:37:00Z"},{content:"禮拜天",createdAt:"2026-12-03T15:20:00Z"}]});
+ assert.equal(result.issue.status,"valid_preference");
+ assert.equal(result.issue.date,"2026-12-13");
+ assert.equal(result.issue.daypart,"afternoon");
+ assert.doesNotMatch(result.reply,/几点/);
+ assert.equal(result.blocked,false);
+});
