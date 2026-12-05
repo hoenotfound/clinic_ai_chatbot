@@ -100,6 +100,16 @@ function recoveryTopicDecision(customerTexts,clinicConfig) {
  return {status:"ambiguous",treatment:null};
 }
 
+// A requested future contact is different from a generic deferral or a
+// question about tomorrow's opening hours. Do not send sales videos instead.
+function requestsNextDayContact(text){
+ const value=String(text||"").normalize("NFKC").trim();
+ if(!value||value.length>500)return false;
+ const nextDay=/(?:\btom(?:orrow|morow|orewo|orow|orroe|oro)\b|明天|明日|\besok\b)/iu;
+ const contact=/(?:\b(?:ask|contact|message|text|call|remind|follow up with|check with)\s+me\b|(?:明天|明日)(?:再|才)?\s*(?:问|問|联系|聯繫|联络|聯絡|提醒|找)我|(?:问|問|联系|聯繫|联络|聯絡|提醒|找)我(?:明天|明日)|\b(?:hubungi|mesej|tanya|ingatkan)\s+saya\b)/iu;
+ return nextDay.test(value)&&contact.test(value);
+}
+
 // Always rank the newest verified customer choice ahead of older CRM fields
 // and Meta ad creatives. Keep the same choice for the text, video and 20h AI.
 function chooseSecondaryFollowUpTreatment({
@@ -168,5 +178,5 @@ function latestMarketingIntentMatches({customerMessages,treatmentInterest,clinic
 }
 module.exports={classifyVerifiedTreatmentTurn,isStoppedDecision,
  chooseSecondaryFollowUpTreatment,latestMarketingIntentMatches,recoveryTopicDecision,WITHDRAWN,DEFERRED,
-  customerPolitelyDeferred,
+  customerPolitelyDeferred,requestsNextDayContact,
  DISTANCE_OBJECTION,DISTANCE_OBJECTION_SQL};
