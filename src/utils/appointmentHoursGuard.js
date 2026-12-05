@@ -868,13 +868,13 @@ function unsupportedSlotLimitClaim(reply,customerText="",staffHistory=[],now=new
    if(!clock.test(t)||(!limit.test(t)&&!availability.test(t)))continue;
    if(/(?:开门|開門|关门|關門|营业时间|營業時間|\b(?:opens?|closes?|opening hours|business hours|waktu operasi)\b)/iu.test(t)&&
       !/(?:预约|預約|空档|空檔|空位|开始|開始|\b(?:slot|appointment|start|available|temujanji)\b)/iu.test(t))continue;
-   const pending=/^(?:(?:我|我们|我們)(?:会|會|先|帮你|幫你|帮您|幫您|可以|来|來|替您|替你)*(?:(?:向|跟|请|請)(?:门店|門店|诊所|診所|团队|團隊|同事|工作人员|工作人員|中医师|中醫師))?(?:确认|確認|核实|核實|查询|查詢|看看|查一下)(?:一下)?(?:是否|是不是|能否|有没有|有沒有|最早|最迟|最遲|最晚|剩下|还有|還有)|(?:i|we)(?:['’]ll| will| can) (?:first )?(?:check|confirm|ask|verify)(?: with (?:our |the )?(?:clinic team|team|staff|clinic))?\s+(?:whether|if|what|which|when|the earliest|the latest)\b|(?:saya|kami) (?:akan|boleh) (?:semak|sahkan|tanya)(?: dengan (?:pihak pusat|staf))?\s+(?:sama ada|bila|pukul berapa|waktu)\b)/iu;
+   const pending=/^(?:(?:我|我们|我們)(?:会|會|先|帮你|幫你|帮您|幫您|可以|来|來|替您|替你)*(?:(?:向|跟|请|請)(?:门店|門店|诊所|診所|团队|團隊|同事|工作人员|工作人員|中医师|中醫師))?(?:确认|確認|核实|核實|查询|查詢|看看|查一下)(?:一下)?(?:是否|是不是|能否|有没有|有沒有|最早|最迟|最遲|最晚|剩下|还有|還有)|(?:i|we)(?:['’]ll| will| can) (?:first )?(?:check|confirm|ask|verify)(?: with (?:our |the )?(?:clinic team|team|staff|clinic))?\s+(?:whether|if|what|which|when|the earliest|the latest|availability (?:for|at|on))\b|(?:saya|kami) (?:akan|boleh) (?:semak|sahkan|tanya)(?: dengan (?:pihak pusat|staf))?\s+(?:sama ada|bila|pukul berapa|waktu)\b)/iu;
    if(pending.test(t)&&!/(?:然后|然後|而且|并且|並且|但(?:是)?|不过|不過|\b(?:and then|but|however|so you can)\b)/iu.test(t))continue;
    // Ask a preference, not assert a slot. Explicit availability claims
    // remain blocked even if a courtesy question follows.
    const preference=/(?:方便(?:吗|嗎|呢)?|适合(?:吗|嗎)|適合(?:吗|嗎)|您想|你想|\b(?:would|could|do) you\b|\b(?:suit|work for you|prefer|sesuai)\b)/iu;
    if(!limit.test(t)&&!availabilityClaim.test(t)&&preference.test(t))continue;
-   if(limit.test(t)||availabilityClaim.test(t))return true;
+   if(limit.test(t)||availability.test(t))return true;
  }
  return false;
 }
