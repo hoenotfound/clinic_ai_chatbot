@@ -1235,26 +1235,6 @@ async function processIncomingMessage(
       }
     }
 
-    // Persist an explicit personal callback before AI generation and before
-    // any follow-up worker can substitute a sales video. A callback is a
-    // sales hold, not consent, a confirmed appointment or an outbound send.
-    if (!mediaType && !unsupportedType && clinicConfig.businessType==="tcm_clinic" &&
-        /^neutro\s+sense\b/iu.test(String(clinicConfig.businessName||clinicConfig.clinicName||"")) &&
-        requestsNextDayContact(text) && !isUrgentSafetyMessage(text) &&
-        !isActiveSafetyConcern(text) && !hasClinicalMediaRisk(text)) {
-      try {
-        const nextDay=new Date(new Date(savedInbound.created_at).getTime()+86400000);
-        if(Number.isFinite(nextDay.getTime())){
-          const parts=Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kuala_Lumpur",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(nextDay).map(x=>[x.type,x.value]));
-          const requestedCallbackDate=parts.year+"-"+parts.month+"-"+parts.day;
-          await persistSalesFollowUpIntent({contactId:contact.id,inboundId:savedInbound.id,customerText:text,intent:"deferred",requestedCallbackDate});
-          const owner=await contactsRepo.getContactById(contact.id);
-          if(owner && !owner.needs_attention)await contactsRepo.setAttention(contact.id,true,
-            "Customer requested a personal follow-up on "+requestedCallbackDate+". Check the latest conversation and contact them on that date.",{notifyWebPush:false});
-        }
-      } catch(error){console.warn("[Customer callback] Could not record requested follow-up",error?.code||"unknown");}
-    }
-
     // Photos/videos without captions and stickers contain no textual intent
     // that can safely support a sales-temperature decision.
     const temperatureReviewEligible = Boolean(text.trim()) && !(
@@ -1273,6 +1253,26 @@ async function processIncomingMessage(
           temperatureErr
         );
       }
+    }
+
+    // Persist an explicit personal callback before AI generation and before
+    // any follow-up worker can substitute a sales video. A callback is a
+    // sales hold, not consent, a confirmed appointment or an outbound send.
+    if (!mediaType && !unsupportedType && clinicConfig.businessType==="tcm_clinic" &&
+        /^neutro\s+sense\b/iu.test(String(clinicConfig.businessName||clinicConfig.clinicName||"")) &&
+        requestsNextDayContact(text) && !isUrgentSafetyMessage(text) &&
+        !isActiveSafetyConcern(text) && !hasClinicalMediaRisk(text)) {
+      try {
+        const nextDay=new Date(new Date(savedInbound.created_at).getTime()+86400000);
+        if(Number.isFinite(nextDay.getTime())){
+          const parts=Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kuala_Lumpur",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(nextDay).map(x=>[x.type,x.value]));
+          const requestedCallbackDate=parts.year+"-"+parts.month+"-"+parts.day;
+          const recorded=await persistSalesFollowUpIntent({contactId:contact.id,inboundId:savedInbound.id,customerText:text,intent:"deferred",requestedCallbackDate});
+          const owner=await contactsRepo.getContactById(contact.id);
+          if(recorded && owner && !owner.needs_attention)await contactsRepo.setAttention(contact.id,true,
+            "Customer requested a personal follow-up on "+requestedCallbackDate+". Check the latest conversation and contact them on that date.",{notifyWebPush:false,unansweredInboundId:savedInbound.id});
+        }
+      } catch(error){console.warn("[Customer callback] Could not record requested follow-up",error?.code||"unknown");}
     }
 
     // Preserve a real customer acceptance of the latest verified STAFF offer
@@ -1830,7 +1830,7 @@ async function processIncomingMessage(
           !isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&
           isIncompleteAnswer(parsedReply.text,text)&&(!canSendAutomatedReply||canSendAutomatedReply())){
           try{
-            const retry=parseAiReplyResult(await ai.getReply(modelReplyHistory,replyOptions));
+            const retry=parseAiReplyResult(await ai.getReply(modelReplyHistory,{...replyOptions,incompleteAnswerRecovery:true}));
             if(retry.structured===true&&!isIncompleteAnswer(retry.text,text)){
               parsedReply=retry;
               replyOverrideAudit.note("incompleteModelAnswerRegenerated");
