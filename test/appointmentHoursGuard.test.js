@@ -954,3 +954,19 @@ test("natural noon clarification is preserved only when it matches the ambiguous
     }
   }
 });
+
+
+test("a bare daypart after a verified scheduling question retains the current date without confirming availability",()=>{
+ const {guardAiAppointmentReply}=require("../src/utils/appointmentHoursGuard");
+ const now="2026-12-05T04:37:00Z";
+ const common={hours,now,receivedAt:now,customerText:"下午",appointmentScheduling:false,preserveNaturalReply:true,
+   previousVerifiedSchedulingPrompt:"请问明天早上还是下午方便预约？",
+   recentCustomerMessages:[{content:"请问明天有位置吗",createdAt:"2026-12-05T04:35:00Z"}],reply:"请问您哪一天方便呢？"};
+ const result=guardAiAppointmentReply(common);
+ assert.equal(result.issue.status,"valid_preference");
+ assert.equal(result.issue.date,"2026-12-06");
+ assert.doesNotMatch(result.reply,/哪一天/);
+ const unrelated=guardAiAppointmentReply({...common,customerText:"就想改善大肚腩和大腿",reply:"可以先了解你的需求。"});
+ assert.equal(unrelated.issue.status,"not_appointment");
+ assert.equal(unrelated.reply,"可以先了解你的需求。");
+});
