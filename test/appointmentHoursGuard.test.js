@@ -1027,3 +1027,12 @@ test("final availability check does not derive slots from hours and duration",()
  assert.equal(unsupportedSlotLimitClaim(quoted,"下星期天有什么时间？",staff,now),true);
  assert.equal(unsupportedSlotLimitClaim(quoted,"明天有什么时间？",[{...staff[0],createdAt:"2026-11-01T08:00:00Z"}],now),true);
 });
+
+test("availability distinguishes offers to check from positive assertions",()=>{
+ const {unsupportedSlotLimitClaim}=require("../src/utils/appointmentHoursGuard");
+ const now="2026-12-05T09:04:00Z";
+ for(const draft of ["明天可以2点过来。","Tomorrow we have 2pm.","I'll check with the team and 2pm is available."])
+   assert.equal(unsupportedSlotLimitClaim(draft,"明天有位吗",[],now),true,draft);
+ for(const draft of ["好的，我帮您确认2点的空档。","Is 2pm available?","Our 10am to 6pm business hours are available on Sunday."])
+   assert.equal(unsupportedSlotLimitClaim(draft,"下午2点",[],now),false,draft);
+});
