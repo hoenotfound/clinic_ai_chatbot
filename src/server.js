@@ -3676,6 +3676,7 @@ async function processIncomingMessage(
         const selected=await resolveReviewAcknowledgement({
           category,language:mediaLanguage,requireContext:true,allowGenericFallback:false,preferNaturalWording:true,
           context:{structuredReview,persisted:true,draft:languageCheckedModelReply,
+            modelNormalDraft:acceptedSalesDecision?.structured===true && acceptedSalesDecision.outcome==="normal" && !acceptedSalesDecision.bookingReady && !acceptedSalesDecision.priceQuery && !acceptedSalesDecision.packageQuery && !acceptedSalesDecision.serviceQuery && !languageReviewRequired && modelPricingIntent?.currentRoutineClinicalVeto!==true,
             customerText:text,history:commercialHistory,allowCorrection:Boolean(reviewCorrectionInput),confirmedClinical:modelPricingIntent?.currentRoutineClinicalVeto===true},
           fallback:clinicalAcknowledgement,requiredSafetyText,
           regenerate:reviewCorrectionInput && (!canSendAutomatedReply || canSendAutomatedReply())
