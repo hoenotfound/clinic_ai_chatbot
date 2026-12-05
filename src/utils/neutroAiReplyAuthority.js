@@ -164,8 +164,8 @@ function selectReviewDraft(category, language, context={}) {
 // sentence without requiring a particular sentence template. Restrict this
 // path to general process/assessment language; medical attribution, even if
 // the model endorses it, must still pass the stricter contextual validator.
-function independentlyCheckedNeutralReview(category,language,context={}){
-  if(context.persisted!==true||context.structuredReview!==true||context.verifiedParaphrase!==true)return null;
+function independentlyCheckedNeutralReview(category,language,context={},routineWording=false){
+  if(context.persisted!==true||context.structuredReview!==true||(!routineWording&&context.verifiedParaphrase!==true))return null;
   const draft=String(context.draft||"").trim();
   if(!draft||draft.length>350||/[0-9<>{}\[\]"“”「」『』]/u.test(draft)||
     require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language))return null;
@@ -329,8 +329,9 @@ function routineUnknownReview(category,context={}){
     (category==="information"||(category==="clinical"&&
       /(?:碰水|沾水|洗澡|冲凉|沖涼|沖花水|淋浴|\b(?:shower|bath|mandi|get wet|kena air)\b)/iu.test(current)));
 }
-function selectCorrectedRoutineReview(category,language,context={}){
-  if(!routineUnknownReview(category,context))return null;
+function selectRoutineReviewWording(category,language,context={}){
+  if(!routineUnknownReview(category,context)||
+     (context.structuredReview!==true&&context.modelNormalDraft!==true))return null;
   const draft=String(context.draft||"").trim();
   const current=String(context.customerText||"").normalize("NFKC");
   // The correction must acknowledge a pending check, not supply a fact.
@@ -349,9 +350,9 @@ function selectCorrectedRoutineReview(category,language,context={}){
      !require("./verifiedPriceReply").isSafeUnquotedReply(draft))return null;
   // A correction is only authorized to word a persisted staff task.
   // Preserve the exact model text, not the temporary masked copy.
-  const checked={...context,draft:masked.replace(/(?:预约|預約|\b(?:appointment|temujanji)\b)/giu," "),structuredReview:true,verifiedParaphrase:true};
-  return (independentlyCheckedNeutralReview("information",language,checked)||
-    (category==="clinical"&&independentlyCheckedNeutralReview("clinical",language,checked)))?draft:null;
+  const checked={...context,draft:masked.replace(/(?:预约|預約|\b(?:appointment|temujanji)\b)/giu," "),structuredReview:true};
+  return (independentlyCheckedNeutralReview("information",language,checked,true)||
+    (category==="clinical"&&independentlyCheckedNeutralReview("clinical",language,checked,true)))?draft:null;
 }
 
 // Only one additional generation is requested by the caller; the correction
@@ -366,7 +367,8 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
     const prefix=selectReviewDraft(category,language,{...validatedProof,contextOnly:true});
     return prefix?{reply:prefix+" "+requiredSafetyText,source}:null;
   };
-  const direct=(!requiredSafetyText && selectClinicalClarification(category,language,proof)) || selectReviewDraft(category,language,proof);
+  const direct=(!requiredSafetyText && (selectClinicalClarification(category,language,proof)||
+    (preferNaturalWording?selectRoutineReviewWording(category,language,proof):null))) || selectReviewDraft(category,language,proof);
   if(direct){const result=finish(direct,"model",proof);if(result)return result;}
   if(typeof regenerate==="function"&&proof.persisted===true&&proof.allowCorrection===true){
     try{
@@ -381,9 +383,9 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
         // path may bypass the deterministic medical/action boundary.
         const sameDraft=proof.structuredReview===true&&typeof proof.draft==="string"&&typeof corrected.text==="string"&&
           corrected.text.trim()===proof.draft.trim();
-        const correctedProof={...proof,structuredReview:true,draft:corrected.text,verifiedParaphrase:sameDraft};
+        const correctedProof={...proof,structuredReview:true,modelNormalDraft:false,draft:corrected.text,verifiedParaphrase:sameDraft};
         const reply=(!requiredSafetyText && selectClinicalClarification(category,language,correctedProof)) || selectReviewDraft(category,language,correctedProof)||
-          (!requiredSafetyText&&preferNaturalWording?selectCorrectedRoutineReview(category,language,correctedProof):null)||
+          (!requiredSafetyText&&preferNaturalWording?selectRoutineReviewWording(category,language,correctedProof):null)||
           (!allowGenericFallback&&!requiredSafetyText&&sameDraft?independentlyCheckedNeutralReview(category,language,correctedProof):null);
         if(reply){const result=finish(reply,sameDraft?"verified_model":"corrected_model",correctedProof);if(result)return result;}
         // If all facts are known, a validated model-authored assessment
