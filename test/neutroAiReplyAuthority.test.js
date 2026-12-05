@@ -821,3 +821,22 @@ test("routine review cannot grant new availability, advice or actions; failed co
  assert.ok(failed.reply);
  assert.equal(failed.source,"safe_failure_fallback");
 });
+
+test("safe initial routine model text survives staff review without regeneration",async()=>{
+ const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+ for(const [category,language,customerText,draft] of [
+   ["clinical","zh","過後可以碰水嗎？","我先帮你向中医师确认护理后多久可以碰水哦。"],
+   ["information","zh","還是剩下1點","我帮你向门店确认是否只剩下1点的时段哦。"],
+   ["information","en","Is 1pm the only remaining slot?","I'll check with our team whether 1pm is the only remaining slot."]
+ ]){
+   for(const structuredReview of [true,false]){
+     let calls=0;
+     const result=await resolveReviewAcknowledgement({category,language,requireContext:true,allowGenericFallback:false,preferNaturalWording:true,
+       context:{structuredReview,modelNormalDraft:!structuredReview,persisted:true,allowCorrection:true,customerText,draft},
+       regenerate:async()=>{calls++;throw Error("must not regenerate safe draft");}});
+     assert.equal(result.reply,draft);
+     assert.equal(result.source,"model");
+     assert.equal(calls,0);
+   }
+ }
+});
