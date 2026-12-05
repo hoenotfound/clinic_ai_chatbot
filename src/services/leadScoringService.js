@@ -10,6 +10,7 @@ const { createLeadScoringWorkScope, createLeadScoringBatchRun, createInactivityW
 const { scoreLeadConversation, nextLeadScoringModelRetryAt, restoreLeadScoringModelCooldowns } = require("./leadScoringAiService");
 const { isSecondaryAutomationEligible } = require("./whatsappSecondaryAdsOnlyEligibility");
 const telegramAlerts = require("./telegramAlertService");
+const {getPoolActivitySnapshot}=require("./databasePoolActivity");
 
 // Retained for compatibility and short failure retries. The worker no longer
 // polls Postgres every minute while there is no conversation activity.
@@ -25,6 +26,7 @@ const pendingScoringScope = createLeadScoringWorkScope();
 const inactivityWakes = createInactivityWakeScheduler({
   wake: contactIds => {
     contactIds.forEach(id => pendingScoringScope.noteContact(id));
+    pendingScoringScope.requireRun();
     leadScoringTimer?.wake(0);
   },
 });
@@ -596,19 +598,27 @@ function createLeadScoringActivitySignal({
 }
 // Routine CRM analysis is not part of inbound AI reply generation. On the
 // already opted-in Neutro savings deployment, collect nearby conversation
-// changes for at most 30 seconds. Existing inactivity, pinned retries,
+// changes for at most five minutes. Existing inactivity, pinned retries,
 // terminal Telegram and manual/config wakes still take precedence.
 function routineLeadScoringDelay(env = process.env) {
   if (env.NEUTRO_IDLE_MAINTENANCE_ALIGN_ENABLED !== "true") return 0;
   const raw = env.NEUTRO_ROUTINE_SCORING_BATCH_MS;
-  if (raw === undefined || raw === "") return 30_000;
+  if (raw === undefined || raw === "") return 300_000;
   const delay = Number(raw);
-  return Number.isFinite(delay) && delay >= 0 && delay <= 30_000 ? delay : 30_000;
+  return Number.isFinite(delay) && delay >= 0 && delay <= 300_000 ? delay : 300_000;
 }
 const activitySignal = createLeadScoringActivitySignal({
-  wake: () => leadScoringTimer?.wake(routineLeadScoringDelay()),
+  wake: () => leadScoringTimer?.wake(routineLeadScoringDelay(), "routine"),
   scheduleInactivity: () => {},
 });
+function shouldDeferRoutineScoring({trigger,env=process.env,hasInactivityWake,
+  snapshot,nowMs=Date.now()}={}) {
+  if(trigger!=="routine" || routineLeadScoringDelay(env)===0 || !hasInactivityWake)
+    return false;
+  if(snapshot?.observedSinceProcessStart!==true || !snapshot.lastAcquireAt)return false;
+  const age=nowMs-new Date(snapshot.lastAcquireAt).getTime();
+  return Number.isFinite(age) && age>60_000;
+}
 function noteLeadScoringActivity(contactId) {
   // Batch routine message-count checks briefly and run once after inactivity.
   // Real future turns, scheduled retries and manual/config wakes are unchanged.
@@ -630,11 +640,16 @@ function startLeadScoring() {
 
   pendingScoringScope.requestFull();
   leadScoringTimer = createAdaptiveWorkerTimer({
+    includeRunTrigger: true,
     run: createLeadScoringBatchRun({
       scope: pendingScoringScope,
       run: runLeadScoring,
       wake: () => leadScoringTimer?.wake(0),
       batchSize: LEAD_SCORING_BATCH_SIZE,
+      shouldDefer: ({trigger}) => shouldDeferRoutineScoring({
+        trigger,hasInactivityWake:inactivityWakes.hasPending(),
+        snapshot:getPoolActivitySnapshot(),
+      }),
     }),
     delayForResult: result => optionalWorkersPauseDelay(result),
     errorRetryDelayMs: LEAD_SCORING_CHECK_INTERVAL_MS,
@@ -685,6 +700,7 @@ module.exports = {
   createPinnedWakeScheduler,
   createLeadScoringActivitySignal,
   routineLeadScoringDelay,
+  shouldDeferRoutineScoring,
   delayUntilTelegramRetry,
   ensureConversationAnalysisActivation,
   getActiveSettings,

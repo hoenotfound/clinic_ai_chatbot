@@ -764,7 +764,7 @@ test("midnight inbound processing does not wait for secondary follow-up quiet ho
  // Model/provider are mocked; exercise the real durable inbound batch handoff.
  const items=[{processingJobId:1,incoming:{id:"primary-midnight",channel:"whatsapp"}},
   {processingJobId:2,incoming:{id:"secondary-midnight",channel:"whatsapp"}}];
- assert.equal(routineLeadScoringDelay(env),30000);
+ assert.equal(routineLeadScoringDelay(env),300000);
  for(const item of items){
   events.publish("conversation_changed",{reason:"message",channel:"whatsapp"});
   await processClaimedBatch([item],async batch=>seen.push(batch[0].incoming.id),{
