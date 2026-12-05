@@ -27,7 +27,7 @@ const {
   processClaimedBatch, preserveBlockedRecoveredSecondaryReply,
 } = require("./services/inboundProcessingService");
 const { markBookingReadyForContact } = require("./services/bookingReadyOutcomeService");
-const { guardAppointmentReply, guardAiAppointmentReply, durationMinutesForPackage, canRecoverBookingReady, isVerifiedSchedulingPrompt } = require("./utils/appointmentHoursGuard");
+const { guardAppointmentReply, guardAiAppointmentReply, durationMinutesForPackage, canRecoverBookingReady, isVerifiedSchedulingPrompt, unsupportedSlotLimitClaim } = require("./utils/appointmentHoursGuard");
 const { recordStaffAppointmentAcceptance } = require("./services/staffAppointmentAcceptanceService");
 const {resolveModelAppointmentEvidence,appointmentRecognitionEnabled}=require("./utils/aiLedAppointmentEvidence");
 const {recordModelConfirmationHold}=require("./services/staffBookingConfirmationService");
@@ -1825,13 +1825,17 @@ async function processIncomingMessage(
         // One bounded regeneration of an unusable normal draft. Keep the
         // same trusted history and full downstream validation; never retry
         // an explicit clinical/staff/booking outcome as a normal reply.
+        const hasUnsupportedSlotClaim = draft => unsupportedSlotLimitClaim(draft,text,
+          (Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant" &&
+            item.pricingVerifiedStaffText===true && Number.isFinite(item.pricingCreatedAtMs) &&
+            Date.now()-item.pricingCreatedAtMs>=0 && Date.now()-item.pricingCreatedAtMs<=12*3600000));
         if(naturalReplyAuthority && parsedReply.outcome==="normal" &&
           !keywordReason&&!urgentSafety&&!marketingStopQuestion&&!hasClinicalMediaRisk(text)&&
           !isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&
-          isIncompleteAnswer(parsedReply.text,text)&&(!canSendAutomatedReply||canSendAutomatedReply())){
+          (isIncompleteAnswer(parsedReply.text,text)||hasUnsupportedSlotClaim(parsedReply.text))&&(!canSendAutomatedReply||canSendAutomatedReply())){
           try{
             const retry=parseAiReplyResult(await ai.getReply(modelReplyHistory,{...replyOptions,incompleteAnswerRecovery:true}));
-            if(retry.structured===true&&!isIncompleteAnswer(retry.text,text)){
+            if(retry.structured===true&&!isIncompleteAnswer(retry.text,text)&&!hasUnsupportedSlotClaim(retry.text)){
               parsedReply=retry;
               replyOverrideAudit.note("incompleteModelAnswerRegenerated");
             }
@@ -4009,7 +4013,7 @@ async function processIncomingMessage(
       }
       if (checked.blocked) {
         bookingReady = false;
-        if (details && ["closed","past","outside_hours","invalid_date","invalid_time","not_appointment","unverified_confirmation"].includes(checked.issue?.status)) {
+        if (details && ["closed","past","outside_hours","invalid_date","invalid_time","not_appointment","unverified_confirmation","unverified_slot_availability"].includes(checked.issue?.status)) {
           details = {...details, appointmentPreference:null};
         }
         console.info("[Appointment hours] blocked invalid booking or confirmation contact=" +
