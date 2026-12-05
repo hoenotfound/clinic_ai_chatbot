@@ -1492,7 +1492,7 @@ async function processIncomingMessage(
         .slice()
         .reverse()
         .filter((message) => message?.role === "user")
-        .map((message) => message.content), "en", currentSavedPreference
+        .map((message) => message.content), "en", currentSavedPreference,{history:readableRecoveryHistory}
     );
     const marketingStopQuestion = whatsappPolicy.extractQuestionAfterMarketingOptOut(text);
     const commercialHistory = secondaryAiConversation ? scopeRecoveryCommercialHistory(history) : history;
@@ -1600,6 +1600,11 @@ async function processIncomingMessage(
           aliases: clinicConfig.serviceAliases,
           promotions: clinicConfig.promotions,
         });
+        if(!isFirstMessage && metaAdContext){
+          mediaLanguage=explicitReplyLanguage||detectReplyConversationLanguage(
+            readableRecoveryHistory.slice().reverse().filter(row=>row?.role==="user").map(row=>row.content),
+            "en",currentSavedPreference,{history:readableRecoveryHistory,metaAdContext});
+        }
         metaAdCreativeService = resolveMetaAdCreativeService(
           metaAdContext,
           clinicConfig.services,
