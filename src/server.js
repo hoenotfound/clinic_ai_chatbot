@@ -89,7 +89,7 @@ const { categorizeAiReview, hasClinicalMediaRisk, isUrinaryLeakageConcern,
   require("./utils/aiReviewPolicy");
 const { isComplimentaryAssessmentFeeQuestion, complimentaryAssessmentFeeReply, ambiguousAssessmentOrTreatmentFeeReply, unresolvedIntroAssessmentPriceReference, introAssessmentPriceClarification } = require("./utils/complimentaryAssessmentExperience");
 const { isUnanswerableCustomerReply, isIncompleteAnswer } = require("./utils/aiSilentReviewPolicy");
-const {recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,resolveReviewAcknowledgement,canHonorNoReply,salesFollowUpIntent,persistSalesFollowUpIntent,createReplyOverrideAudit,createClinicalReviewEvidenceReader}=require("./utils/neutroAiReplyAuthority");
+const {recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,pendingReviewFailureReply,resolveReviewAcknowledgement,canHonorNoReply,salesFollowUpIntent,persistSalesFollowUpIntent,createReplyOverrideAudit,createClinicalReviewEvidenceReader}=require("./utils/neutroAiReplyAuthority");
 const { resolveNeutroFacialDeviceReview } = require("./utils/neutroFacialDeviceReview");
 const { isSimpleGreeting, safeGreetingReply } = require("./utils/simpleGreetingReviewRecovery");
 const { planNeutroReviewContinuation, nonUrgentUrinaryAcknowledgement } =
@@ -122,7 +122,7 @@ const {
   shouldGenerateLocalizedIntro,
 } = require("./utils/chatLanguage");
 const { preserveOriginalIntroFacts, selectConfiguredIntroduction } = require("./utils/localizedIntroGuard");
-const { personalizeNeutralReply } = require("./utils/neutralConversationalReply");
+const { personalizeNeutralReply, eligibleNeutralDraft } = require("./utils/neutralConversationalReply");
 const {routineReviewTurnKind,routineReviewFactPlan,resolveRoutineReviewReply,routinePricingCandidate}=require("./utils/neutroRoutineReviewTurn");
 const {personalizeVerifiedCopy}=require("./utils/verifiedCopyPersonalization");
 const { guardFutureOfferIntroductionReply, guardAssessmentFirstPricingReply, ensureFirstAssessmentInvitation, safeServiceFromCustomer, hasCommercialReplyContent, safeIntroReply } = require("./utils/initialOfferReplyGuard");
@@ -1554,6 +1554,7 @@ async function processIncomingMessage(
     let clinicalAcknowledgement = null;
     let rm68ClinicalConcern = false;
     let reviewContinuationTextOnly = false;
+    let pendingSlotVerification = false;
     let bookingReady = false;
     let verifiedBookingForHours = null;
     let serviceQuery = false;
@@ -1828,7 +1829,7 @@ async function processIncomingMessage(
         const hasUnsupportedSlotClaim = draft => unsupportedSlotLimitClaim(draft,text,
           (Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant" &&
             item.pricingVerifiedStaffText===true && Number.isFinite(item.pricingCreatedAtMs) &&
-            Date.now()-item.pricingCreatedAtMs>=0 && Date.now()-item.pricingCreatedAtMs<=12*3600000));
+            Date.now()-item.pricingCreatedAtMs>=0 && Date.now()-item.pricingCreatedAtMs<=12*3600000),new Date(savedInbound.created_at||Date.now()));
         if(naturalReplyAuthority && parsedReply.outcome==="normal" &&
           !keywordReason&&!urgentSafety&&!marketingStopQuestion&&!hasClinicalMediaRisk(text)&&
           !isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&
@@ -3696,10 +3697,8 @@ async function processIncomingMessage(
         if (clearReplyLanguageMismatch(clinicalAcknowledgement,mediaLanguage)) {
           clinicalAcknowledgement = urgentSafety
             ? fallbackHandoffReply(text, null, {urgent:true,language:mediaLanguage})
-            : naturalReplyAuthority
-              ? (hasClinicalMediaRisk(text)||modelPricingIntent?.currentRoutineClinicalVeto===true
-                 ? safeReviewFailureReply(category,mediaLanguage,{customerText:text,confirmedClinical:modelPricingIntent?.currentRoutineClinicalVeto===true})
-                 : null)
+            : naturalReplyAuthority && recordedReview?.ai_review_id
+              ? pendingReviewFailureReply(category,mediaLanguage,{customerText:text,confirmedClinical:modelPricingIntent?.currentRoutineClinicalVeto===true})
               : recordedReviewAcknowledgement(category,mediaLanguage);
         }
         if(!clinicalAcknowledgement){
@@ -4014,6 +4013,11 @@ async function processIncomingMessage(
       }
       if (checked.blocked) {
         bookingReady = false;
+        if(checked.issue?.status==="unverified_slot_availability"){
+          pendingSlotVerification=true;
+          reviewContinuationTextOnly=true;
+          priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
+        }
         if (details && ["closed","past","outside_hours","invalid_date","invalid_time","not_appointment","unverified_confirmation","unverified_slot_availability"].includes(checked.issue?.status)) {
           details = {...details, appointmentPreference:null};
         }
@@ -4069,7 +4073,7 @@ async function processIncomingMessage(
       if (recoveryOther || breastInvitation) {
         const beforeRecoveryReply=reply;
         reply = recoveryOther
-          ? (resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" && languageCheckedModelReply && typeof reply==="string" && reply.trim() && !clearReplyLanguageMismatch(reply,mediaLanguage)
+          ? (resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" && languageCheckedModelReply && eligibleNeutralDraft({structured:true,outcome:"normal",text:reply},mediaLanguage,text,"recovery_other")
               ? reply
               : mediaLanguage==="zh"
                 ? "好的 😊 请问您想改善什么情况，或想了解哪方面的护理呢？我可以为您介绍适合的护理。"
@@ -4354,6 +4358,30 @@ async function processIncomingMessage(
           }
         }
       }
+    }
+    // Recheck the final text after later business-fact and pricing rewrites.
+    // An unverified slot cannot become an actual booking or media decision.
+    if(naturalReplyAuthority&&!flagged&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
+      (pendingSlotVerification||unsupportedSlotLimitClaim(reply,text,
+        (Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),
+        new Date(savedInbound.created_at||Date.now())))){
+      const review=await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),"information",{unansweredOnly:true});
+      if(!review?.ai_review_id){
+        replyOverrideAudit.note("slot_verification_not_persisted");
+        replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"review_required"});
+        return {wasFirstMessage,keywordReason};
+      }
+      const checked=guardAiAppointmentReply({hours:clinicConfig.hours,reply,customerText:text,
+        appointmentScheduling:false,preserveNaturalReply:true,language:mediaLanguage,
+        recentStaffMessages:(Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),
+        now:new Date(savedInbound.created_at||Date.now())});
+      if(checked.issue?.status==="unverified_slot_availability"){
+        replyOverrideAudit.change("finalUnverifiedSlotAvailability",reply,checked.reply);
+        reply=checked.reply;
+      }
+      bookingReady=false;priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
+      details=null;reviewContinuationTextOnly=true;
+      replyOverrideAudit.note("pending_slot_verification");
     }
     // A later text cleanup can remove the substance of an otherwise valid
     // draft. Do not send an emoji or empty heading as a completed answer.
