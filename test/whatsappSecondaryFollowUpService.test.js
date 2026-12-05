@@ -1304,3 +1304,20 @@ test("Secondary recovery follows information already shared by authenticated sta
  assert.match(worker.CANDIDATES_SQL,/staff_context.conversation_id=sc.id/);
  assert.match(worker.CANDIDATES_SQL,/imported_staff.message_id=staff_response.id/);
 });
+
+
+test("AI topic drift does not send an unreviewed fallback when contextual generation fails",async()=>{
+ const config={services:[{name:"骨盆调理"},{name:"脉冲波调理"}],serviceAliases:[{alias:"骨盆",officialService:"骨盆调理"},{alias:"脉冲",officialService:"脉冲波调理"}]};
+ const turns=[{id:700,role:"user",content:"我想了解骨盆调理"},
+   {id:701,role:"assistant",content:"我们也有脉冲波调理，可以针对大腿线条做护理",is_staff:false}];
+ for(const slot of [2,6,20]){
+   const f=fake({rows:[{...candidate,slot_hours:slot,inbound_id:702,customer_texts:["好的谢谢"],verified_treatment_status:"selected",verified_treatment_name:"骨盆调理",verified_treatment_source_message_id:700,followup_topic_turns:turns}]});
+   let reviewed=0;
+   const result=await worker.runOnce({...f,env:{...env,WHATSAPP_SECONDARY_EARLY_AI_FOLLOWUPS_ENABLED:"true",WHATSAPP_SECONDARY_20H_AI_PERSONALIZATION_ENABLED:"true"},
+     getConfig:()=>config,videoSelection:()=>assert.fail("no stale media"),
+     personalize20h:async()=>{reviewed++;return {ok:false,code:"secondary_20h_ai_unavailable"};}});
+   assert.equal(reviewed,1,"slot "+slot);
+   assert.equal(result.accepted,0);
+   assert.equal(f.calls.some(x=>x.save),false);
+ }
+});
