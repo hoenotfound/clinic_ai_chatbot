@@ -989,3 +989,19 @@ test("production 9454: a bare afternoon after conflicting staff weeks asks which
  const unrelated=guardAiAppointmentReply({...args,customerText:"多少钱",reply:"请问你想了解哪项护理的价格？"});
  assert.equal(unrelated.issue.status,"not_appointment");
 });
+
+
+test("production 9454 continuation: choosing second Sunday preserves the customer's afternoon preference",()=>{
+ const {guardAiAppointmentReply}=require("../src/utils/appointmentHoursGuard");
+ const now="2026-12-05T04:38:00Z";
+ const prompt="好的～请问你是指 6/12 还是 13/12 下午呢？我帮你向诊所确认空档 😊";
+ const result=guardAiAppointmentReply({hours,now,receivedAt:now,customerText:"13/12",
+   reply:"请问当天几点方便呢？",appointmentScheduling:false,preserveNaturalReply:true,
+   previousVerifiedSchedulingPrompt:prompt,
+   recentCustomerMessages:[{content:"下午",createdAt:"2026-12-05T04:37:00Z"},{content:"禮拜天",createdAt:"2026-12-03T15:20:00Z"}]});
+ assert.equal(result.issue.status,"valid_preference");
+ assert.equal(result.issue.date,"2026-12-13");
+ assert.equal(result.issue.daypart,"afternoon");
+ assert.doesNotMatch(result.reply,/几点/);
+ assert.equal(result.blocked,false);
+});
