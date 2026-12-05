@@ -17,6 +17,61 @@ const env = {
   WHATSAPP_SECONDARY_SENDER_KEY: "ariel",
   WHATSAPP_APP_SECRET: "test-meta-app-secret",
 };
+
+test("committed signed delivery-only receipts keep Inbox updates while reducing only repeated secondary checks",async()=>{
+  const events=require("../src/utils/realtimeEvents");
+  const {secondaryEventRequiresWake}=require("../src/utils/secondaryDueTimeScheduler");
+  const {createSecondaryReceiptWakeProof}=require("../src/utils/secondaryReceiptWakeProof");
+  const directEnv={...env,WHATSAPP_SECONDARY_SENDER_KEY:"neutro_secondary",
+    WHATSAPP_SECONDARY_DELIVERY_ONLY:"true",NEUTRO_IDLE_MAINTENANCE_ALIGN_ENABLED:"true"};
+  const published=[],queries=[];
+  let saved="sent",committed=false,failCommit=false;
+  const client={release(){},async query(sql,params=[]){
+    queries.push(sql);
+    if(sql==="BEGIN")committed=false;
+    if(sql==="COMMIT"){
+      if(failCommit)throw Error("commit failed");
+      committed=true;
+    }
+    if(sql.includes("SELECT id FROM whatsapp_sender_accounts"))return{rows:[{id:7}],rowCount:1};
+    if(sql===receipt.MATCH_SECONDARY_ATTEMPT_SQL)return{rows:[{
+      reservation_id:"reservation",sender_id:7,message_id:41,contact_id:9,
+      attempt_state:"accepted",delivery_only:true,
+    }],rowCount:1};
+    if(sql.includes("INSERT INTO whatsapp_sender_status_receipts"))return{rows:[{fingerprint:params[0]}],rowCount:1};
+    if(sql.includes("UPDATE messages SET")){
+      if(params[3]==="read" || saved!=="read")saved=params[3];
+      return{rows:[{id:41,contact_id:9,role:"assistant",is_automated_follow_up:false,
+        delivery_status:saved,whatsapp_message_id:params[2]}],rowCount:1};
+    }
+    return{rows:[],rowCount:1};
+  }};
+  const database={connect:async()=>client},wakeProof=createSecondaryReceiptWakeProof();
+  const unsubscribe=events.subscribe("conversation_changed",event=>{
+    assert.equal(committed,true,"no scheduler hint before receipt commit");
+    published.push(event);
+  });
+  async function send(value){
+    return receipt.recordSignedSecondaryStatusBatch(signed(body([status({status:value})])),{
+      database,env:directEnv,wakeProof,onFailureAttention:async()=>{},
+      onFailedVideoCacheInvalidation:async()=>{},
+    });
+  }
+  try{
+    for(const value of ["sent","delivered","read","read","failed","read"]){
+      assert.equal((await send(value)).accepted,true);
+    }
+    assert.equal(published.length,6,"every update still reaches Inbox");
+    assert.deepEqual(published.map(event=>secondaryEventRequiresWake("conversation_changed",event,directEnv)),
+      [true,true,false,false,true,true]);
+    assert.equal(queries.filter(sql=>sql.includes("INSERT INTO whatsapp_sender_status_receipts")).length,6);
+    assert.equal(queries.filter(sql=>sql.includes("UPDATE messages SET")).length,6);
+    assert.equal(queries.filter(sql=>sql.startsWith("SELECT")).length,6,"no additional reads for wake proof");
+    failCommit=true;
+    assert.equal((await send("read")).accepted,false);
+    assert.equal(published.length,6,"rolled-back receipt publishes nothing");
+  }finally{unsubscribe();}
+});
 function status(overrides = {}) {
   return {
     id: "wamid.ariel-one", recipient_id: "60125550000",

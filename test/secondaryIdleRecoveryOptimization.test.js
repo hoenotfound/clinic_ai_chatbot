@@ -431,15 +431,14 @@ test("Business App idle checks remain sender-owned and fail closed on missing re
  }
 });
 
-test("appointment reminder retains 30-minute fallback and immediate post-send wake",()=>{
- const appSource=fs.readFileSync(path.join(__dirname,
-   "../src/services/staffAppointmentReminderRecoveryService.js"),"utf8");
+test("appointment reminder retains uncertain-work fallback and immediate post-send wake",()=>{
+ const appointment=require("../src/services/staffAppointmentReminderRecoveryService");
  const inboxSource=fs.readFileSync(path.join(__dirname,
    "../src/routes/conversations.js"),"utf8");
  assert.equal(EMPTY_RECOVERY_MS,30*60*1000,
    "keep the original 30-minute recovery period rather than delaying booking repair");
- assert.doesNotMatch(appSource,/emptyIntervalMs:IDLE_APPOINTMENT_RECOVERY_MS/);
- assert.match(appSource,/run,hasPendingWork:async\(\)=>false/);
+ assert.equal(appointment.recoveryDelay(undefined,0,{}),30*60*1000);
+ assert.equal(appointment.recoveryDelay({scanned:1,eligible:1},0,{}),30*60*1000);
  assert.match(inboxSource,/if \(isProactiveAppointmentReminder\(text\.trim\(\)\)\) staffReminderRecovery\.wake\(\)/);
 });
 

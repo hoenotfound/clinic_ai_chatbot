@@ -151,6 +151,32 @@ test("appointment recovery retains startup and immediate repair, with an aligned
   assert.equal(runs,2);
   assert.ok(clock.next()-clock.now()<=half);
 });
+test("only a proven empty appointment scan joins hourly maintenance; repair, failures and uncertain scans stay prompt",async t=>{
+  enable(t);
+  const previous=clinic.businessType;
+  clinic.businessType="tcm_clinic";
+  t.after(()=>{appointment.stop();clinic.businessType=previous;});
+  const clock=fakeClock();
+  let result={scanned:0,eligible:0},fail=false,runs=0;
+  appointment.start({...clock,logger:{error(){}},run:async()=>{
+    runs++;
+    if(fail)throw Error("read unavailable");
+    return result;
+  }});
+  await clock.advance(0);
+  assert.equal(runs,1);
+  assert.equal(clock.next(),Date.parse("2026-11-26T19:00:40Z"));
+  await clock.advance(60000);
+  result={scanned:1,eligible:1};
+  appointment.wake();await clock.advance(0);
+  assert.equal(runs,2,"new repair bypasses hourly sleep");
+  assert.equal(clock.next(),Date.parse("2026-11-26T18:30:40Z"));
+  fail=true;appointment.wake();await clock.advance(0);
+  assert.equal(clock.next(),clock.now()+60000,"read failures retry after one minute");
+  assert.equal(appointment.recoveryDelay(undefined,now,enabled),14*60000+40000);
+  assert.equal(appointment.recoveryDelay({scanned:120,eligible:0},now,enabled),14*60000+40000);
+  assert.equal(appointment.recoveryDelay({scanned:0,eligible:0},now,{}),half);
+});
 test("enabled FEP worker skips quiet scans, wakes on config change and reads fresh deadlines at reopening", async t => {
   enable(t);
   const original=clinic.automatedFollowUp;
