@@ -105,6 +105,8 @@ function recoveryTopicDecision(customerTexts,clinicConfig) {
 function requestsNextDayContact(text){
  const value=String(text||"").normalize("NFKC").trim();
  if(!value||value.length>500)return false;
+ // A refusal or a customer promising to contact us is not a request.
+ if(/(?:\b(?:do not|don['’]t|never|no need to|not necessary to|stop)\b|不要|不用|不必|别|別|无需|無需|\b(?:jangan|tak perlu|tidak perlu)\b)/iu.test(value))return false;
  const nextDay=/(?:\btom(?:orrow|morow|orewo|orow|orroe|oro)\b|明天|明日|\besok\b)/iu;
  const contact=/(?:\b(?:ask|contact|message|text|call|remind|follow up with|check with)\s+me\b|(?:明天|明日)(?:再|才)?\s*(?:问|問|联系|聯繫|联络|聯絡|提醒|找)我|(?:问|問|联系|聯繫|联络|聯絡|提醒|找)我(?:明天|明日)|\b(?:hubungi|mesej|tanya|ingatkan)\s+saya\b)/iu;
  return nextDay.test(value)&&contact.test(value);
