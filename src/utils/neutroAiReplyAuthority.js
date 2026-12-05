@@ -343,14 +343,15 @@ function selectCorrectedRoutineReview(category,language,context={}){
   let invented=false;
   const masked=draft.replace(clocks,v=>{if(!known.has(canonical(v)))invented=true;return " ";});
   if(invented||!draft||draft.length>350||/\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(?:am|pm|hours?|minutes?)\b/iu.test(masked)||
-     /(?:[零一二两兩三四五六七八九十百半]+\s*(?:个|個)?(?:小时|小時|分钟|分鐘|天)|\b(?:eliminates? toxins|detoxif\w*|heals?|treats?|removes? fat)\b|治好|排毒|治愈|治癒)/iu.test(masked)||
+     /(?:[零一二两兩三四五六七八九十百半]+\s*(?:个|個)?(?:小时|小時|分钟|分鐘|天)|\b(?:eliminates? toxins|detoxif\w*|heals?|treats?|removes? fat)\b|治好|排毒|治愈|治癒|可以直接|然后|然後|而且|\b(?:and then|so you can)\b)/iu.test(masked)||
      require("./appointmentHoursGuard").claimsConfirmedAppointment(draft)||
      require("./appointmentHoursGuard").unsupportedSlotLimitClaim(draft,current)||
      !require("./verifiedPriceReply").isSafeUnquotedReply(draft))return null;
   // A correction is only authorized to word a persisted staff task.
   // Preserve the exact model text, not the temporary masked copy.
-  return independentlyCheckedNeutralReview("information",language,{...context,
-    draft:masked.replace(/(?:预约|預約|\b(?:appointment|temujanji)\b)/giu," "),structuredReview:true,verifiedParaphrase:true})?draft:null;
+  const checked={...context,draft:masked.replace(/(?:预约|預約|\b(?:appointment|temujanji)\b)/giu," "),structuredReview:true,verifiedParaphrase:true};
+  return (independentlyCheckedNeutralReview("information",language,checked)||
+    (category==="clinical"&&independentlyCheckedNeutralReview("clinical",language,checked)))?draft:null;
 }
 
 // Only one additional generation is requested by the caller; the correction
