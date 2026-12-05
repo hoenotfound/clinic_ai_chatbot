@@ -164,7 +164,7 @@ function assessAiFollowUpTopicDrift({turns,clinicConfig,originalTreatment,lastCo
   const names=mentioned(turn.content,candidates);
   // Only actual treatment discussion, not a passing reference in an address,
   // administrative message, or a result-image caption.
-  const introducesOption=/(?:我们也有|我們也有|也可以考虑|也可以考慮|也可咨询|也可諮詢|另一(?:个|個|种|種)|建议|建議|推荐|推薦|\b(?:we also offer|another option|could also consider|recommend|suggest|pilihan lain|kami juga menawarkan)\b)/iu.test(turn.content);
+  const introducesOption=/(?:我们也有|我們也有|也可以考虑|也可以考慮|也可咨询|也可諮詢|另一(?:个|個|种|種)|建议|建議|推荐|推薦|适合了解|適合了解|可以作为|可以作為|针对.{0,25}(?:护理|護理|调理|調理)|\b(?:we also offer|another option|could also consider|recommend|suggest|may be worth exploring|can be considered|pilihan lain|kami juga menawarkan)\b)/iu.test(turn.content);
   if(introducesOption&&names.some(name=>name!==original))return true;
  }
  return false;
