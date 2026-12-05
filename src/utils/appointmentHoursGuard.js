@@ -827,6 +827,35 @@ function isVerifiedSchedulingPrompt(text){
     !/(?:收费|收費|价格|價格|价钱|價錢|费用|費用|\b(?:price|cost|budget|fee|harga)\b)/iu.test(value) &&
     /(?:预约|預約|空档|空檔|过来|過來|方便|当天|當天|星期|哪天|哪一天|appointment|slot|book|visit|convenient|sesuai|temujanji)/iu.test(value);
 }
+// Actual slot availability is not derived from opening hours. Check it
+// once on the final reply; a dated, recent, exact staff statement is proof.
+function unsupportedSlotLimitClaim(reply,customerText="",staffHistory=[],now=new Date()){
+  const value=String(reply||"").normalize("NFKC");
+  const claim=/(?:最早|最迟|最遲|最晚|剩下|只剩|空档|空檔|空位|有位|可(?:以)?(?:安排|预约|預約)|可以.{0,18}(?:过来|過來|来做|來做)|\b(?:earliest|latest|remaining|available|free slot|open slot|(?:we|the clinic) (?:still )?have|can (?:book|schedule|arrange|come)|ada slot|slot kosong|paling awal|paling lewat)\b)/iu;
+  if(!claim.test(value))return false;
+  const at=new Date(now).getTime(),date=localParts(now)?.date;
+  const requested=parseCalendar(customerText,date)?.date;
+  const normalize=v=>String(v||"").normalize("NFKC").replace(/\s+/gu,"").replace(/[。.!！?？]$/u,"");
+  const staff=[...staffHistory].filter(t=>claim.test(t?.content||""))
+    .sort((a,b)=>new Date(b.createdAt??b.pricingCreatedAtMs)-new Date(a.createdAt??a.pricingCreatedAtMs))[0];
+  const staffAt=new Date(staff?.createdAt??staff?.pricingCreatedAtMs).getTime();
+  const staffText=String(staff?.content||"").replace(/^\[Verified STAFF message\]\s*/u,"");
+  const quoted=value.replace(/^(?:(?:门店|門店|同事|中医师|中醫師|团队|團隊)(?:说|說|告知|回复|回覆)[：:，, ]*|(?:our |the )?(?:staff|team|clinic team) (?:said|mentioned|told us)[,: ]*|(?:pihak pusat|staf) (?:memaklumkan|berkata)[,: ]*)/iu,"");
+  if(requested&&requested>=date&&Number.isFinite(staffAt)&&at-staffAt>=0&&at-staffAt<=12*3600000&&
+    parseCalendar(staffText,localParts(staffAt)?.date)?.date===requested&&!/[?？]/u.test(staffText)&&
+    quoted!==value&&normalize(quoted)===normalize(staffText))return false;
+  // Use the existing clock parser. A question or a pending check is not
+  // an assertion; split separate clauses so "available; I'll check" fails.
+  return (value.match(/[^\n。！？!?;；，,]+[?？]?/gu)||[]).flatMap(part=>part.split(/然后|然後|而且|但是|\b(?:and then|and(?=\s+(?:\d|we have|there is))|but|however)\b/iu)).some(part=>{
+    const t=part.trim();
+    if(!claim.test(t)||!parseClockPreference(t).hasClock)return false;
+    // Genuine questions do not establish availability. Retain terminal punctuation.
+    if(/[?？]$/u.test(t)&&/^(?:is|are|would|could|can|do|does|请问|請問|是不是|是否|有没有|有沒有|bolehkah|adakah)\b|^(?:请问|請問|是不是|是否|有没有|有沒有)/iu.test(t))return false;
+    if(/(?:营业时间|營業時間|开门|開門|关门|關門|\b(?:opening hours|business hours|opens?|closes?|waktu operasi)\b)/iu.test(t)&&
+       !/(?:预约|預約|空档|空檔|空位|\b(?:appointment|slot|start)\b)/iu.test(t))return false;
+    return !/^(?:(?:我|我们|我們)(?:会|會|先|帮你|幫你|帮您|幫您|可以|替您|替你)*(?:(?:向|跟|请|請)(?:门店|門店|诊所|診所|团队|團隊|同事|中医师|中醫師))?(?:确认|確認|核实|核實|查询|查詢|看看|查一下)(?:一下)?(?:是否|是不是|能否|有没有|有沒有|最早|最迟|最遲|最晚|剩下|还有|還有|(?=\s*(?:\d|[一二三四五六七八九十两兩]|上午|下午|早上|晚上)))|(?:i|we)(?:['’]ll| will| can) (?:first )?(?:check|confirm|ask|verify)\b|(?:saya|kami) (?:akan|boleh) (?:semak|sahkan|tanya)\b)/iu.test(t);
+  });
+}
 function guardAiAppointmentReply(options={}){
   const original=String(options.reply||"");
   const {appointmentScheduling,requireValidPreference=false,language="zh",preserveNaturalReply=false}=options;
@@ -991,7 +1020,7 @@ function currentClinicDate(value=new Date()){
     String(Math.floor(p.minute/60)).padStart(2,"0")+":"+
     String(p.minute%60).padStart(2,"0")+" ("+ZONE+")":"Malaysia time unavailable";
 }
-module.exports={isVerifiedSchedulingPrompt,ZONE,localParts,detectDate,intervals,timesInText,
+module.exports={unsupportedSlotLimitClaim,isVerifiedSchedulingPrompt,ZONE,localParts,detectDate,intervals,timesInText,
   durationMinutesForPackage,evaluateAppointmentHours,issueReply,
   guardAppointmentReply,guardAiAppointmentReply,currentClinicDate,describeWeeklyHours,durationFromText,verifiedAppointmentPreference,canRecoverBookingReady,parseClockPreference,claimsConfirmedAppointment,appointmentCustomerContext,
   rejectsPreference,isBareTimePreference,compactAppointmentClock,daypartInText,

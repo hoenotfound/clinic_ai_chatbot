@@ -776,3 +776,67 @@ test("a callback stores the requested calendar date on a durable sales hold",asy
  assert.match(write.sql,/requestedCallbackDate/);
  assert.deepEqual(write.args,[9458,26777,"Can ask me tomorewo I check my calendar","deferred","2026-12-05"]);
 });
+
+
+test("routine review correction keeps model wording, with one bounded call and no new facts",async()=>{
+ const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+ const cases=[
+   ["clinical","zh","過後可以碰水嗎？ 因為我明天有下午kl 要去沖花水那些","我先帮你向中医师确认护理后多久可以碰水哦。"],
+   ["information","zh","還是剩下1點","我帮你向门店确认是否只剩下1点的时段哦。"],
+   ["information","en","Is 1pm the only remaining slot?","I'll check with our team whether 1pm is the only remaining slot."],
+   ["information","ms","Masih ada slot pukul 1 petang?","Saya akan semak dengan pihak pusat sama ada slot pukul 1 petang masih ada."],
+   ["information","en","Can I pay by credit card?","I'll check with our team whether credit card payments are accepted."]
+ ];
+ for(const [category,language,customerText,draft] of cases){
+   let calls=0;
+   const result=await resolveReviewAcknowledgement({category,language,requireContext:true,allowGenericFallback:false,preferNaturalWording:true,
+     context:{persisted:true,allowCorrection:true,customerText,draft:"Staff review requested"},
+     regenerate:async()=>{calls++;return {structured:true,outcome:"review_required",reviewType:category,text:draft};}});
+   assert.equal(result.reply,draft,customerText);
+   assert.equal(result.source,"corrected_model");
+   assert.equal(calls,1);
+ }
+});
+test("routine review cannot grant new availability, advice or actions; failed correction still acknowledges",async()=>{
+ const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+ const run=(category,language,customerText,draft,details={})=>resolveReviewAcknowledgement({category,language,requireContext:true,allowGenericFallback:false,preferNaturalWording:true,
+   context:{persisted:true,allowCorrection:true,customerText,draft:"Staff review requested"},
+   regenerate:async()=>({structured:true,outcome:"review_required",reviewType:category,text:draft,...details})});
+ for(const [category,language,current,draft] of [
+   ["information","en","Is 1pm the only remaining slot?","I'll check with the team whether 1am is the remaining slot."],
+   ["information","en","Is 1pm the only remaining slot?","I'll check with the team whether five pm is the remaining slot."],
+   ["information","zh","還是剩下1點","我帮你向门店确认是否只剩下2点的时段。"],
+   ["information","zh","還是剩下1點","我帮你向门店确认是否只剩下两点的时段。"],
+   ["clinical","zh","過後可以碰水嗎？","我帮你向中医师确认是否可以碰水，1小时后就可以。"],
+   ["clinical","zh","過後可以碰水嗎？","我帮你向中医师确认多久可以碰水因为这个护理能治好糖尿病。"],
+   ["clinical","en","Can I shower afterwards?","I'll check with our team how long to wait before showering as this treatment eliminates toxins."],
+   ["information","zh","還是剩下1點","我帮你向门店确认是否有空位，然后就可以直接做。"],
+   ["clinical","zh","我怀孕了护理后可以碰水吗？","我先帮你向中医师确认护理后多久可以碰水。"]
+ ])assert.notEqual((await run(category,language,current,draft)).reply,draft,draft);
+ const draft="I'll check with our team whether 1pm is the only remaining slot.";
+ assert.notEqual((await run("information","en","Is 1pm the only remaining slot?",draft,{bookingReady:true})).reply,draft);
+ const failed=await resolveReviewAcknowledgement({category:"information",language:"en",allowGenericFallback:false,preferNaturalWording:true,
+   context:{persisted:true,allowCorrection:true,customerText:"Can I pay by credit card?",draft:"Staff review requested"},
+   regenerate:async()=>{throw Error("provider unavailable");}});
+ assert.ok(failed.reply);
+ assert.equal(failed.source,"safe_failure_fallback");
+});
+
+test("safe initial routine model text survives staff review without regeneration",async()=>{
+ const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+ for(const [category,language,customerText,draft] of [
+   ["clinical","zh","過後可以碰水嗎？","我先帮你向中医师确认护理后多久可以碰水哦。"],
+   ["information","zh","還是剩下1點","我帮你向门店确认是否只剩下1点的时段哦。"],
+   ["information","en","Is 1pm the only remaining slot?","I'll check with our team whether 1pm is the only remaining slot."]
+ ]){
+   for(const structuredReview of [true,false]){
+     let calls=0;
+     const result=await resolveReviewAcknowledgement({category,language,requireContext:true,allowGenericFallback:false,preferNaturalWording:true,
+       context:{structuredReview,modelNormalDraft:!structuredReview,persisted:true,allowCorrection:true,customerText,draft},
+       regenerate:async()=>{calls++;throw Error("must not regenerate safe draft");}});
+     assert.equal(result.reply,draft);
+     assert.equal(result.source,"model");
+     assert.equal(calls,0);
+   }
+ }
+});

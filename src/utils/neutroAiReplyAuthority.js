@@ -164,8 +164,8 @@ function selectReviewDraft(category, language, context={}) {
 // sentence without requiring a particular sentence template. Restrict this
 // path to general process/assessment language; medical attribution, even if
 // the model endorses it, must still pass the stricter contextual validator.
-function independentlyCheckedNeutralReview(category,language,context={}){
-  if(context.persisted!==true||context.structuredReview!==true||context.verifiedParaphrase!==true)return null;
+function independentlyCheckedNeutralReview(category,language,context={},routineWording=false){
+  if(context.persisted!==true||context.structuredReview!==true||(!routineWording&&context.verifiedParaphrase!==true))return null;
   const draft=String(context.draft||"").trim();
   if(!draft||draft.length>350||/[0-9<>{}\[\]"“”「」『』]/u.test(draft)||
     require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language))return null;
@@ -317,10 +317,48 @@ function selectClinicalClarification(category,language,context={}){
   return slots.size>0&&slots.size<=2?draft:null;
 }
 
+// The existing correction call is the semantic check for ordinary unknown
+// facts. No language-specific sentence grammar or topic vocabulary. Do not
+// extend this relaxation to genuine clinical suitability or treatment advice.
+function routineUnknownReview(category,context={}){
+  const current=String(context.customerText||"");
+  return context.persisted===true&&context.confirmedClinical!==true&&
+    !hasClinicalMediaRisk(current)&&!isActiveSafetyConcern(current)&&
+    !isExplicitStaffRequest(current)&&!isDefiniteAppointmentCancellation(current)&&
+    !hasExplicitPriceRequest(current)&&
+    (category==="information"||(category==="clinical"&&
+      /(?:碰水|沾水|洗澡|冲凉|沖涼|沖花水|淋浴|\b(?:shower|bath|mandi|get wet|kena air)\b)/iu.test(current)));
+}
+function selectRoutineReviewWording(category,language,context={}){
+  if(!routineUnknownReview(category,context)||
+     (context.structuredReview!==true&&context.modelNormalDraft!==true))return null;
+  const draft=String(context.draft||"").trim();
+  const current=String(context.customerText||"").normalize("NFKC");
+  // The correction must acknowledge a pending check, not supply a fact.
+  // Reuse the existing independently checked neutral-review validator and
+  // ordinary pricing, medical and booking boundaries. Exact quoted clock
+  // expressions are the only numeric exception; no conversion or new date.
+  const clocks=/(?:(?:早上|上午|下午|晚上|中午)\s*)?(?:\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|点|點|时|時|pagi|petang|malam)(?:半)?|\d{1,2}:\d{2}|[一二两兩三四五六七八九十]+\s*[点點](?:半)?)/giu;
+  const canonical=v=>v.normalize("NFKC").toLowerCase().replace(/點/gu,"点").replace(/時/gu,"时").replace(/[.\s]/gu,"");
+  const known=new Set([...current.matchAll(clocks)].map(m=>canonical(m[0])));
+  let invented=false;
+  const masked=draft.replace(clocks,v=>{if(!known.has(canonical(v)))invented=true;return " ";});
+  if(invented||!draft||draft.length>350||/\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(?:am|pm|hours?|minutes?)\b/iu.test(masked)||
+     /(?:[零一二两兩三四五六七八九十百半]+\s*(?:个|個)?(?:小时|小時|分钟|分鐘|天)|\b(?:eliminates? toxins|detoxif\w*|heals?|treats?|removes? fat)\b|治好|排毒|治愈|治癒|可以直接|然后|然後|而且|\b(?:and then|so you can)\b)/iu.test(masked)||
+     require("./appointmentHoursGuard").claimsConfirmedAppointment(draft)||
+     require("./appointmentHoursGuard").unsupportedSlotLimitClaim(draft,current)||
+     !require("./verifiedPriceReply").isSafeUnquotedReply(draft))return null;
+  // A correction is only authorized to word a persisted staff task.
+  // Preserve the exact model text, not the temporary masked copy.
+  const checked={...context,draft:masked.replace(/(?:预约|預約|\b(?:appointment|temujanji)\b)/giu," "),structuredReview:true};
+  return (independentlyCheckedNeutralReview("information",language,checked,true)||
+    (category==="clinical"&&independentlyCheckedNeutralReview("clinical",language,checked,true)))?draft:null;
+}
+
 // Only one additional generation is requested by the caller; the correction
 // never changes outcome, review category, appointment, or media authority.
 async function resolveReviewAcknowledgement({category,language,context,fallback,
-  regenerate,requireContext=false,requiredSafetyText=null,allowGenericFallback=true}={}){
+  regenerate,requireContext=false,requiredSafetyText=null,allowGenericFallback=true,preferNaturalWording=false}={}){
   const proof={...context,requireContext};
   // Required specialty safety/factual text remains intact; only prepend
   // the model's validated acknowledgement of the customer's concern.
@@ -329,7 +367,8 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
     const prefix=selectReviewDraft(category,language,{...validatedProof,contextOnly:true});
     return prefix?{reply:prefix+" "+requiredSafetyText,source}:null;
   };
-  const direct=(!requiredSafetyText && selectClinicalClarification(category,language,proof)) || selectReviewDraft(category,language,proof);
+  const direct=(!requiredSafetyText && (selectClinicalClarification(category,language,proof)||
+    (preferNaturalWording?selectRoutineReviewWording(category,language,proof):null))) || selectReviewDraft(category,language,proof);
   if(direct){const result=finish(direct,"model",proof);if(result)return result;}
   if(typeof regenerate==="function"&&proof.persisted===true&&proof.allowCorrection===true){
     try{
@@ -344,8 +383,9 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
         // path may bypass the deterministic medical/action boundary.
         const sameDraft=proof.structuredReview===true&&typeof proof.draft==="string"&&typeof corrected.text==="string"&&
           corrected.text.trim()===proof.draft.trim();
-        const correctedProof={...proof,structuredReview:true,draft:corrected.text,verifiedParaphrase:sameDraft};
+        const correctedProof={...proof,structuredReview:true,modelNormalDraft:false,draft:corrected.text,verifiedParaphrase:sameDraft};
         const reply=(!requiredSafetyText && selectClinicalClarification(category,language,correctedProof)) || selectReviewDraft(category,language,correctedProof)||
+          (!requiredSafetyText&&preferNaturalWording?selectRoutineReviewWording(category,language,correctedProof):null)||
           (!allowGenericFallback&&!requiredSafetyText&&sameDraft?independentlyCheckedNeutralReview(category,language,correctedProof):null);
         if(reply){const result=finish(reply,sameDraft?"verified_model":"corrected_model",correctedProof);if(result)return result;}
         // If all facts are known, a validated model-authored assessment
@@ -361,7 +401,7 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
   if(!allowGenericFallback){
     const neutral=selectReviewDraft(category,language,{...proof,requireContext:false});
     if(neutral&&!requiredSafetyText)return {reply:neutral,source:"neutral_model"};
-    return {reply:requiredSafetyText||fallback||safeReviewFailureReply(category,language,{customerText:proof.customerText,confirmedClinical:proof.confirmedClinical===true}),source:requiredSafetyText||fallback?"specialty_fallback":"safe_failure_fallback"};
+    return {reply:requiredSafetyText||fallback||safeReviewFailureReply(preferNaturalWording&&routineUnknownReview(category,proof)?"information":category,language,{customerText:proof.customerText,confirmedClinical:proof.confirmedClinical===true}),source:requiredSafetyText||fallback?"specialty_fallback":"safe_failure_fallback"};
   }
   return {reply:fallback||recordedReviewAcknowledgement(category,language),source:"fallback"};
 }
@@ -591,4 +631,4 @@ async function persistSalesFollowUpIntent({contactId,inboundId,customerText,inte
     throw error;
   }finally{client.release();}
 }
-module.exports={recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,selectReviewDraft,resolveReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};
+module.exports={recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,routineUnknownReview,selectReviewDraft,resolveReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};

@@ -27,7 +27,7 @@ const {
   processClaimedBatch, preserveBlockedRecoveredSecondaryReply,
 } = require("./services/inboundProcessingService");
 const { markBookingReadyForContact } = require("./services/bookingReadyOutcomeService");
-const { guardAppointmentReply, guardAiAppointmentReply, durationMinutesForPackage, canRecoverBookingReady, isVerifiedSchedulingPrompt } = require("./utils/appointmentHoursGuard");
+const { guardAppointmentReply, guardAiAppointmentReply, durationMinutesForPackage, canRecoverBookingReady, isVerifiedSchedulingPrompt, unsupportedSlotLimitClaim } = require("./utils/appointmentHoursGuard");
 const { recordStaffAppointmentAcceptance } = require("./services/staffAppointmentAcceptanceService");
 const {resolveModelAppointmentEvidence,appointmentRecognitionEnabled}=require("./utils/aiLedAppointmentEvidence");
 const {recordModelConfirmationHold}=require("./services/staffBookingConfirmationService");
@@ -3670,15 +3670,19 @@ async function processIncomingMessage(
         const requiredSafetyText=clinicalAcknowledgement &&
           (specialtySafety || category==="information") ? clinicalAcknowledgement : null;
         const selected=await resolveReviewAcknowledgement({
-          category,language:mediaLanguage,requireContext:true,allowGenericFallback:false,
+          category,language:mediaLanguage,requireContext:true,allowGenericFallback:false,preferNaturalWording:true,
           context:{structuredReview,persisted:true,draft:languageCheckedModelReply,
+            modelNormalDraft:acceptedSalesDecision?.structured===true&&acceptedSalesDecision.outcome==="normal"&&
+              !acceptedSalesDecision.bookingReady&&!acceptedSalesDecision.priceQuery&&!acceptedSalesDecision.packageQuery&&
+              !acceptedSalesDecision.serviceQuery&&!acceptedSalesDecision.details?.appointmentScheduling&&
+              !acceptedSalesDecision.details?.appointmentPreference&&!acceptedSalesDecision.details?.appointmentProposal&&!languageReviewRequired,
             customerText:text,history:commercialHistory,allowCorrection:Boolean(reviewCorrectionInput),confirmedClinical:modelPricingIntent?.currentRoutineClinicalVeto===true},
           fallback:clinicalAcknowledgement,requiredSafetyText,
           regenerate:reviewCorrectionInput && (!canSendAutomatedReply || canSendAutomatedReply())
             ? async()=>{
               const correctedRaw=await ai.getReply(reviewCorrectionInput.history,{
                 ...reviewCorrectionInput.options,reviewReplyCorrection:category,
-                reviewDraftCandidate:structuredReview?languageCheckedModelReply:null,
+                reviewDraftCandidate:languageCheckedModelReply||null,
               });
               return parseAiReplyResult(correctedRaw);
             } : null,
@@ -4345,6 +4349,31 @@ async function processIncomingMessage(
           }
         }
       }
+    }
+    // One final actual-availability check. Reuse the existing staff-review
+    // correction path instead of repeatedly rewriting conversational text.
+    if(naturalReplyAuthority&&!flagged&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
+      unsupportedSlotLimitClaim(reply,text,(Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),new Date(savedInbound.created_at||Date.now()))){
+      let recorded;
+      try{
+        recorded=await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),"information",{unansweredOnly:true});
+      }catch(error){
+        console.warn("[Appointment review] unable to record availability review",error?.code||"unknown");
+      }
+      // A missing row can mean staff ownership changed, or a database
+      // failure. Never imply that staff accepted a task that was not saved.
+      // The ordinary final outbound ownership and delivery checks still run.
+      if(recorded?.mode==="human"||(canSendAutomatedReply&&!canSendAutomatedReply()))return {wasFirstMessage,keywordReason};
+      const selected=recorded?.ai_review_id?await resolveReviewAcknowledgement({category:"information",language:mediaLanguage,
+        allowGenericFallback:false,preferNaturalWording:true,requireContext:true,
+        context:{persisted:true,customerText:text,history:commercialHistory,allowCorrection:Boolean(reviewCorrectionInput)},
+        regenerate:reviewCorrectionInput&&(!canSendAutomatedReply||canSendAutomatedReply())?async()=>parseAiReplyResult(await ai.getReply(reviewCorrectionInput.history,{
+          ...reviewCorrectionInput.options,reviewReplyCorrection:"information",reviewDraftCandidate:reply
+        })):null}):{reply:safeReviewFailureReply("information",mediaLanguage),source:"review_unavailable"};
+      reply=selected.reply;
+      bookingReady=false;priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
+      details=null;reviewContinuationTextOnly=true;
+      replyOverrideAudit.note("unverified_slot_review_"+selected.source);
     }
     // A later text cleanup can remove the substance of an otherwise valid
     // draft. Do not send an emoji or empty heading as a completed answer.
