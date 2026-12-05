@@ -225,3 +225,13 @@ test("saved model language wins over older explicit history but latest direct re
   assert.equal(latest.language,"en");
   assert.equal(latestExplicitLanguageTurn(history,15),null);
 });
+
+
+test("English question after stock Neutro ad intro uses English, not ad language",()=>{
+ const ad="Hi～想了解 Neutro Sense TCM 3D 小颜术，可以 WhatsApp 跟进我和发相关优惠～";
+ assert.equal(detectConversationLanguage(["Price?",ad],"zh"),"en");
+ assert.equal(detectConversationLanguage(["Location?",ad],"zh"),"en");
+ assert.equal(detectConversationLanguage(["Price?","我想了解小颜术的过程",ad],"en"),"zh");
+ assert.equal(detectConversationLanguage(["Price?",ad],"en","zh"),"zh");
+ assert.equal(detectConversationLanguage([ad],"en"),"zh");
+});
