@@ -104,6 +104,7 @@ module.exports = { pendingAcceptedAppointmentAllowedSql };
         AND EXISTS (
           SELECT 1 FROM messages callback_staff
           WHERE callback_staff.contact_id=source.contact_id
+            AND callback_staff.id>source.id
             AND (callback_staff.created_at,callback_staff.id)>(source.created_at,source.id)
             AND to_char(callback_staff.created_at AT TIME ZONE 'Asia/Kuala_Lumpur','YYYY-MM-DD')
               >= a.metadata->>'requestedCallbackDate'
