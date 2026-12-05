@@ -235,7 +235,29 @@ test("standalone pricing uses migrated sender receipts, safe retry and captionle
     const archived=(await db.query("SELECT metadata FROM lead_activities WHERE metadata->>'inboundMessageId'=$1",[String(wrong)])).rows[0].metadata;
     assert.equal(archived.outcome,"customer_sales_followup_location_corrected");
     assert.equal(archived.previousState,"declined");
+    async function callback(){
+      const source=await customerDecision("Can ask me tomorrow","deferred");
+      await db.query("UPDATE messages SET created_at=NOW()-INTERVAL '1 day' WHERE id=$1",[source]);
+      await db.query("UPDATE lead_activities SET metadata=metadata||jsonb_build_object('requestedCallbackDate',to_char(NOW() AT TIME ZONE 'Asia/Kuala_Lumpur','YYYY-MM-DD')) WHERE metadata->>'inboundMessageId'=$1",[String(source)]);
+      return source;
+    }
+    async function staffCallback(status,source){
+      return (await db.query("INSERT INTO messages(contact_id,role,content,created_at,whatsapp_message_id,sent_by_username,delivery_status) VALUES($1,'assistant','Have you checked your calendar?',NOW(),$2,'admin',$3) RETURNING id",
+        [contact,"wamid.synthetic.callback."+source+"."+status,status])).rows[0].id;
+    }
+    const requested=await callback();
+    assert.equal(await allowed(),false,"dismissing attention alone cannot complete a callback");
+    await staffCallback("failed",requested);
+    assert.equal(await allowed(),false,"failed staff draft cannot complete a callback");
+    await staffCallback("delivered",requested);
+    await db.query("UPDATE contacts SET needs_attention=true WHERE id=$1",[contact]);
+    assert.equal(await allowed(),false,"staff must resolve Inbox attention");
+    await db.query("UPDATE contacts SET needs_attention=false WHERE id=$1",[contact]);
+    assert.equal(await allowed(),true,"verified staff reply on requested date plus dismissal releases temporary hold");
     const refusal=await customerDecision("我不要了","declined");
+    const secondCallback=await callback();
+    await staffCallback("delivered",secondCallback);
+    assert.equal(await allowed(),false,"completed callback must not erase earlier genuine refusal");
     const wrongAgain=await customerDecision("我在penang的","deferred");
     await db.query("INSERT INTO whatsapp_sender_followup_treatment_state(sender_id,contact_id,source_message_id,status) VALUES($1,$2,$3,'deferred')",[sender,contact,wrongAgain]);
     await db.query(repair);
