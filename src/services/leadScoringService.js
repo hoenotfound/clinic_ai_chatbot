@@ -596,14 +596,14 @@ function createLeadScoringActivitySignal({
 }
 // Routine CRM analysis is not part of inbound AI reply generation. On the
 // already opted-in Neutro savings deployment, collect nearby conversation
-// changes for at most 30 seconds. Existing inactivity, pinned retries,
+// changes for at most five minutes. Existing inactivity, pinned retries,
 // terminal Telegram and manual/config wakes still take precedence.
 function routineLeadScoringDelay(env = process.env) {
   if (env.NEUTRO_IDLE_MAINTENANCE_ALIGN_ENABLED !== "true") return 0;
   const raw = env.NEUTRO_ROUTINE_SCORING_BATCH_MS;
-  if (raw === undefined || raw === "") return 30_000;
+  if (raw === undefined || raw === "") return 300_000;
   const delay = Number(raw);
-  return Number.isFinite(delay) && delay >= 0 && delay <= 30_000 ? delay : 30_000;
+  return Number.isFinite(delay) && delay >= 0 && delay <= 300_000 ? delay : 300_000;
 }
 const activitySignal = createLeadScoringActivitySignal({
   wake: () => leadScoringTimer?.wake(routineLeadScoringDelay()),

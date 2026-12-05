@@ -8,6 +8,8 @@ const contactsRepo = require("../db/contactsRepo");
 const realtimeEvents = require("../utils/realtimeEvents");
 const { automatedSecondaryReceiptDoesNotChangeEligibility } =
   require("../utils/secondaryFollowUpReceiptPolicy");
+const {createSecondaryReceiptWakeProof}=require("../utils/secondaryReceiptWakeProof");
+const receiptWakeProof=createSecondaryReceiptWakeProof();
 
 // Real Meta WAMIDs may use Base64 characters and up to two trailing padding =.
 // Never accept embedded padding, arbitrary symbols or an unbounded ID.
@@ -312,7 +314,7 @@ const MATCH_SECONDARY_ATTEMPT_SQL = `
 async function recordSignedSecondaryStatusBatch({
   rawBody, signatureHeader, subsetFromVerifiedWebhook = false,
 }, { database = pool, env = process.env, onFailureAttention = null,
-     onFailedVideoCacheInvalidation = null } = {}) {
+     onFailedVideoCacheInvalidation = null, wakeProof=receiptWakeProof } = {}) {
   const direct=deliveryOnlyEnabled(env);
   if (!receiptEnabled(env)) return blocked("secondary_receipts_disabled");
   if (!validateMetaSignature(rawBody, signatureHeader, env.WHATSAPP_APP_SECRET)) {
@@ -525,7 +527,9 @@ async function recordSignedSecondaryStatusBatch({
       if (delivery.rowCount !== 1) {
         throw new Error("Secondary status had no verified, saved message.");
       }
-      changedMessages.push({...delivery.rows[0], providerStatus:event.deliveryStatus});
+      changedMessages.push({...delivery.rows[0], providerStatus:event.deliveryStatus,
+        receiptPricingType:event.pricingType,receiptPricingBillable:event.pricingBillable,
+        receiptPricingCategory:event.pricingCategory});
       if (event.deliveryStatus === "failed" &&
           delivery.rows[0].delivery_status === "failed") {
         failedAlerts.push({
@@ -807,6 +811,11 @@ async function recordSignedSecondaryStatusBatch({
     const verifiedScope = configuredVerifiedScope(
       env.WHATSAPP_SECONDARY_PHONE_NUMBER_ID, env.WHATSAPP_SECONDARY_WABA_ID, env
     ) || { channel: "whatsapp" };
+    // Any uncertain/adverse batch invalidates prior delivery proof. Never
+    // suppress the first wake after a failure, reconciliation or mismatch.
+    const ordinaryBatch=held===0 && autoReconciled===0 && unmatched===0 &&
+      quarantined===0 && events.every(event=>["sent","delivered","read"].includes(event.deliveryStatus));
+    if(!ordinaryBatch)wakeProof.clear();
     for (const message of changedMessages) {
       try {
         // Reuse the verified write result. A billing transition anywhere in
@@ -816,16 +825,17 @@ async function recordSignedSecondaryStatusBatch({
             message, providerStatus:message.providerStatus, senderVerified:true,
             scope:verifiedScope, env,
           });
-        realtimeEvents.publish("conversation_changed", {
+        wakeProof.publish({message,scope:verifiedScope,env,direct:direct && ordinaryBatch},
+          repeatDelivery=>realtimeEvents.publish("conversation_changed", {
           ...verifiedScope,
           contactId: message.contact_id,
           messageId: message.id,
           deliveryStatus: message.delivery_status,
           deliveryError: message.delivery_error,
           whatsappMessageId: message.whatsapp_message_id,
-          ...(followUpStateUnchanged ? {followUpStateUnchanged:true} : {}),
+          ...(followUpStateUnchanged || repeatDelivery ? {followUpStateUnchanged:true} : {}),
           reason: "delivery_status",
-        });
+        }));
       } catch { /* Realtime is best effort after durable Meta receipt. */ }
     }
     return {

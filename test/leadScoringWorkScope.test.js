@@ -252,9 +252,42 @@ test("Neutro routine scoring batching is bounded and can be disabled independent
  const {routineLeadScoringDelay}=require("../src/services/leadScoringService");
  assert.equal(routineLeadScoringDelay({}),0);
  const enabled={NEUTRO_IDLE_MAINTENANCE_ALIGN_ENABLED:"true"};
- assert.equal(routineLeadScoringDelay(enabled),30000);
+ assert.equal(routineLeadScoringDelay(enabled),300000);
  assert.equal(routineLeadScoringDelay({...enabled,NEUTRO_ROUTINE_SCORING_BATCH_MS:"0"}),0);
  assert.equal(routineLeadScoringDelay({...enabled,NEUTRO_ROUTINE_SCORING_BATCH_MS:"15000"}),15000);
  for(const value of ["-1","999999","invalid","Infinity"])
-  assert.equal(routineLeadScoringDelay({...enabled,NEUTRO_ROUTINE_SCORING_BATCH_MS:value}),30000);
+  assert.equal(routineLeadScoringDelay({...enabled,NEUTRO_ROUTINE_SCORING_BATCH_MS:value}),300000);
+});
+
+test("five-minute scoring collects later conversations without moving its deadline and urgent inactivity wins",async()=>{
+ const {createAdaptiveWorkerTimer}=require("../src/utils/adaptiveWorkerTimer");
+ const {routineLeadScoringDelay}=require("../src/services/leadScoringService");
+ let time=0;
+ const timers=new Map(),runs=[];
+ const fake={now:()=>time,setTimeoutImpl(fn,ms){const h={unref(){}};timers.set(h,{fn,at:time+ms});return h;},
+  clearTimeoutImpl(h){timers.delete(h);}};
+ async function advance(ms){const end=time+ms;for(;;){
+  const entry=[...timers].sort((a,b)=>a[1].at-b[1].at)[0];
+  if(!entry || entry[1].at>end){time=end;return;}
+  time=entry[1].at;timers.delete(entry[0]);await entry[1].fn();
+ }}
+ const scope=createLeadScoringWorkScope();scope.take();
+ let worker;
+ worker=createAdaptiveWorkerTimer({...fake,run:createLeadScoringBatchRun({scope,
+  run:async({contactIds})=>{runs.push({time,contactIds});return{};},wake:()=>worker.wake(0)})});
+ const delay=routineLeadScoringDelay({NEUTRO_IDLE_MAINTENANCE_ALIGN_ENABLED:"true"});
+ scope.noteContact(1);worker.start(delay);
+ await advance(60000);scope.noteContact(2);worker.wake(delay);
+ await advance(60000);scope.noteContact(3);worker.wake(delay);
+ assert.equal(worker.state().dueAt,300000,"later turns cannot postpone the first batch");
+ await advance(180000);
+ assert.deepEqual(runs,[{time:300000,contactIds:[1,2,3]}]);
+ scope.noteContact(4);worker.wake(delay);
+ const inactivity=createInactivityWakeScheduler({...fake,wake:ids=>{
+  ids.forEach(id=>scope.noteContact(id));worker.wake(0);
+ }});
+ inactivity.schedule(60000,5);
+ await advance(60000);
+ assert.deepEqual(runs.at(-1),{time:360000,contactIds:[4,5]},"inactivity deadline bypasses the routine wait");
+ worker.stop();inactivity.clear();
 });
