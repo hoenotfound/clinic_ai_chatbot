@@ -970,3 +970,22 @@ test("a bare daypart after a verified scheduling question retains the current da
  assert.equal(unrelated.issue.status,"not_appointment");
  assert.equal(unrelated.reply,"可以先了解你的需求。");
 });
+
+
+test("production 9454: a bare afternoon after conflicting staff weeks asks which Sunday, not a new appointment date",()=>{
+ const {guardAiAppointmentReply,isVerifiedSchedulingPrompt}=require("../src/utils/appointmentHoursGuard");
+ const now="2026-12-05T04:37:00Z";
+ const prompt="Hi 早，这星期方便几点呢？";
+ assert.equal(isVerifiedSchedulingPrompt(prompt),true);
+ const args={hours,now,receivedAt:now,customerText:"下午",reply:"请问您哪一天方便呢？",
+   appointmentScheduling:false,preserveNaturalReply:true,previousVerifiedSchedulingPrompt:prompt,
+   recentCustomerMessages:[{content:"禮拜天",createdAt:"2026-12-03T15:20:00Z"}],
+   recentStaffMessages:[{content:prompt,createdAt:"2026-12-04T01:42:00Z"},{content:"这星期满了，下星期可以吗？",createdAt:"2026-12-03T15:25:00Z"}]};
+ const result=guardAiAppointmentReply(args);
+ assert.equal(result.issue.status,"ambiguous");
+ assert.deepEqual(result.issue.dates,["2026-12-06","2026-12-13"]);
+ assert.equal(result.blocked,true);
+ assert.match(result.reply,/6\/12.*13\/12.*下午/);
+ const unrelated=guardAiAppointmentReply({...args,customerText:"多少钱",reply:"请问你想了解哪项护理的价格？"});
+ assert.equal(unrelated.issue.status,"not_appointment");
+});
