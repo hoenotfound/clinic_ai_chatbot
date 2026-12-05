@@ -317,114 +317,40 @@ function selectClinicalClarification(category,language,context={}){
   return slots.size>0&&slots.size<=2?draft:null;
 }
 
-// A verification request can be model-owned without granting factual or
-// clinical authority. Check the speech act and its subject, not an exact
-// scripted sentence. No open-ended clauses, new quantities or dates.
-const PENDING_TOPICS={
- aftercare:/(?:碰水|沾水|洗澡|冲凉|沖涼|沖花水|淋浴|\b(?:shower|bath(?:e|ing)?|get wet|mandi|kena air)\b)/iu,
- slot:/(?:剩下|只剩|空档|空檔|空位|有位|最早|最迟|最遲|最晚|时段|時段|\b(?:slot|availability|earliest|latest|remaining|kekosongan|paling awal|paling lewat)\b)/iu,
- payment:/(?:信用卡|银行卡|銀行卡|刷卡|付款|支付|\b(?:credit card|debit card|card payment|payment method|pay by|kad kredit|kad debit|cara bayaran)\b)/iu,
- parking:/(?:停车|停車|泊车|泊車|停车位|停車位|\b(?:parking|parkir|tempat letak kereta)\b)/iu
-};
-const pendingTopic=value=>{
- const found=Object.entries(PENDING_TOPICS).filter(([,pattern])=>pattern.test(String(value||"")));
- return found.length===1?found[0][0]:null;
-};
-function lowRiskPendingTopic(context={}){
- const current=String(context.customerText||"");
- if(context.confirmedClinical===true||hasClinicalMediaRisk(current)||isActiveSafetyConcern(current)||
-    isExplicitStaffRequest(current)||isDefiniteAppointmentCancellation(current)||hasExplicitPriceRequest(current))return null;
- return pendingTopic(current);
+// The existing correction call is the semantic check for ordinary unknown
+// facts. No language-specific sentence grammar or topic vocabulary. Do not
+// extend this relaxation to genuine clinical suitability or treatment advice.
+function routineUnknownReview(category,context={}){
+  const current=String(context.customerText||"");
+  return context.persisted===true&&context.confirmedClinical!==true&&
+    !hasClinicalMediaRisk(current)&&!isActiveSafetyConcern(current)&&
+    !isExplicitStaffRequest(current)&&!isDefiniteAppointmentCancellation(current)&&
+    !hasExplicitPriceRequest(current)&&
+    (category==="information"||(category==="clinical"&&
+      /(?:碰水|沾水|洗澡|冲凉|沖涼|沖花水|淋浴|\b(?:shower|bath|mandi|get wet|kena air)\b)/iu.test(current)));
 }
-// Controlled vocabulary for an embedded question only. This does not
-// prescribe the model's salutation, wording order, or tone. Any unknown
-// proposition must go through the existing professional review path.
-const verificationWords={
- zh:{
-   common:"是否 是不是 有没有 有沒有 能不能 可不可以 可以 能 哪些 哪个 哪個 什么 什麼 什么时候 什麼時候 几时 幾時 几点 幾點 多久 如何 怎样 怎樣 怎么 怎麼 的 了 呢 哦 呀 吗 嗎",
-   aftercare:"护理 護理 疗程 療程 体验 體驗 过后 過後 之后 之後 完成 做完 后 後 需要 等 等待 才能 碰水 沾水 洗澡 冲凉 沖涼 沖花水 淋浴",
-   slot:"当天 當天 还有 還有 尚有 仍有 还 還 只剩下 只 剩下 只剩 仅剩 僅剩 最早 最迟 最遲 最晚 空档 空檔 空位 有位 时段 時段 时间 時間 预约 預約 安排",
-   payment:"接受 支持 使用 刷卡 信用卡 银行卡 銀行卡 付款 支付 方式",
-   parking:"哪里 哪裡 停车 停車 泊车 泊車 车位 車位 停车位 停車位 附近 地点 地點"
- },
- en:{
-   common:"whether if when how long soon what time which where is are do does can could there the a an it i we you your our to for of with at in on be still only any available after before",
-   aftercare:"shower showering bath bathing bathe get wet water treatment session care wait waiting afterwards afterward",
-   slot:"slot slots availability appointment appointments earliest latest last remaining open start times date",
-   payment:"accept accepts accepted pay payment payments method methods by credit debit card cards",
-   parking:"parking park space spaces nearby location"
- },
- ms:{
-   common:"sama ada bila berapa lama pukul masa mana apakah apa boleh masih ada yang untuk di pada selepas sebelum perlu dengan anda kami saya",
-   aftercare:"mandi kena air rawatan sesi tunggu menunggu",
-   slot:"slot kekosongan paling awal lewat terakhir tinggal waktu temujanji petang pagi malam",
-   payment:"bayaran bayar kad kredit debit cara kaedah terima diterima",
-   parking:"parking parkir tempat letak kereta berhampiran lokasi"
- }
-};
-const canonicalClock=value=>String(value).normalize("NFKC").toLowerCase()
- .replace(/點/gu,"点").replace(/時/gu,"时").replace(/兩/gu,"两")
- .replace(/\./gu,"").replace(/\s+/gu,"");
-const VERIFICATION_CLOCK=/(?:(?:早上|上午|下午|晚上|中午)\s*)?(?:\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|点|點|时|時|pagi|petang|malam)(?:半)?|\d{1,2}:\d{2}|[零〇一二两兩三四五六七八九十]+\s*[点點](?:半)?)/giu;
-function verificationQuestionAllowed(question,current,lang,topic){
- const words=verificationWords[lang];
- if(!words||!PENDING_TOPICS[topic].test(question))return false;
- const known=new Set([...current.matchAll(VERIFICATION_CLOCK)].map(m=>canonicalClock(m[0])));
- let unknownClock=false;
- let body=question.replace(VERIFICATION_CLOCK,match=>{
-   if(topic!=="slot"||!known.has(canonicalClock(match)))unknownClock=true;
-   return " ";
- }).trim().replace(/[。.!！?？]$/u,"").trim();
- if(unknownClock||!body)return false;
- // No standalone digits, dates, number words, explanations or additional
- // factual clauses. Only the vocabulary of the current logistical subject.
- const allowed=(words.common+" "+words[topic]).split(" ");
- if(lang==="zh"){
-   const pattern=new RegExp(allowed.sort((a,b)=>b.length-a.length).join("|"),"gu");
-   return body.replace(pattern,"").replace(/\s+/gu,"")==="";
- }
- const tokens=body.toLowerCase().split(/\s+/u);
- return tokens.length>0&&tokens.every(token=>allowed.includes(token));
-}
-function selectPendingVerificationDraft(category,language,context={}){
- if(context.persisted!==true||(context.structuredReview!==true&&context.modelNormalDraft!==true)||
-    !["clinical","information"].includes(category))return null;
- const current=String(context.customerText||"").normalize("NFKC").trim();
- const draft=String(context.draft||"").trim();
- const topic=lowRiskPendingTopic(context);
- if(!topic||!draft||draft.length>260||(topic!=="aftercare"&&category!=="information")||
-    require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language))return null;
- const lang=String(language||"zh").slice(0,2);
- const body=draft.normalize("NFKC").replace(/’/gu,"\u0027").replace(/[😊🙂🙏💚❤️～~]/gu,"").trim()
-   .replace(/^(?:(?:好的|明白|了解|收到)(?:了|哦)?[，,。！]\s*|(?:okay|got it|understood|thank you|thanks|baik|faham)[,.!]\s*)/iu,"");
- const prefix={
-   zh:/^(?:我|我们|我們)(?:会|會|先|来|來|可以|帮您|幫您|帮你|幫你|替您|替你)*\s*(?:(?:向|跟|请|請)(?:门店|門店|诊所|診所|团队|團隊|同事|工作人员|工作人員|中医师|中醫師|医师|醫師)(?:帮忙|幫忙|同事)?\s*)?(?:确认|確認|核实|核實|查询|查詢|问一下|問一下|了解)(?:一下)?/u,
-   en:/^(?:i|we)(?:'ll| will| can) (?:first )?(?:check|confirm|ask|verify)(?: with (?:our|the) (?:clinic team|clinic|team|staff|practitioner|doctor))?\s+/iu,
-   ms:/^(?:saya|kami) (?:akan|boleh) (?:semak|sahkan|tanya)(?: dengan (?:pihak pusat|pasukan klinik|staf|pengamal|doktor))?\s+/iu
- }[lang]?.exec(body);
- if(!prefix)return null;
- const question=body.slice(prefix[0].length);
- // Only an embedded question, never a statement that staff have verified
- // the information. Clock substitutions must match the whole expression.
- const interrogative={
-   zh:/(?:是否|是不是|有没有|有沒有|能不能|可不可以|多久|几时|幾時|什么时候|什麼時候|几点|幾點|哪些|哪里|哪裡|还有|還有)/u,
-   en:/^(?:whether|if|when|how long|what time|which|what|how soon|where)\b/iu,
-   ms:/^(?:sama ada|bila|berapa lama|pukul berapa|masa mana|apakah|apa)\b/iu
- }[lang];
- return interrogative?.test(question)&&verificationQuestionAllowed(question,current,lang,topic)?draft:null;
-}
-// Only after a persisted review and exhausted model recovery. This is an
-// acknowledgement of a real staff task, not treatment advice or availability.
-function pendingReviewFailureReply(category,language,context={}){
- const topic=lowRiskPendingTopic(context);
- if(!topic)return safeReviewFailureReply(category,language,{customerText:context.customerText,confirmedClinical:context.confirmedClinical===true});
- const subjects={
-   zh:{aftercare:"护理后的碰水注意事项",slot:"您询问的预约时段",payment:"您询问的付款方式",parking:"停车安排"},
-   en:{aftercare:"your aftercare question about water contact",slot:"your requested appointment time",payment:"the payment method you asked about",parking:"parking arrangements"},
-   ms:{aftercare:"pertanyaan penjagaan selepas rawatan",slot:"waktu temujanji yang anda tanyakan",payment:"kaedah bayaran yang anda tanyakan",parking:"tempat letak kereta"}
- };
- const lang=String(language||"zh").slice(0,2),subject=(subjects[lang]||subjects.zh)[topic];
- return lang==="en"?"I'll ask our clinic team to check "+subject+".":lang==="ms"?"Saya akan minta pihak pusat menyemak "+subject+".":"我会请门店同事确认"+subject+"哦。";
+function selectCorrectedRoutineReview(category,language,context={}){
+  if(!routineUnknownReview(category,context))return null;
+  const draft=String(context.draft||"").trim();
+  const current=String(context.customerText||"").normalize("NFKC");
+  // The correction must acknowledge a pending check, not supply a fact.
+  // Reuse the existing independently checked neutral-review validator and
+  // ordinary pricing, medical and booking boundaries. Exact quoted clock
+  // expressions are the only numeric exception; no conversion or new date.
+  const clocks=/(?:(?:早上|上午|下午|晚上|中午)\s*)?(?:\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|点|點|时|時|pagi|petang|malam)(?:半)?|\d{1,2}:\d{2}|[一二两兩三四五六七八九十]+\s*[点點](?:半)?)/giu;
+  const canonical=v=>v.normalize("NFKC").toLowerCase().replace(/點/gu,"点").replace(/時/gu,"时").replace(/[.\s]/gu,"");
+  const known=new Set([...current.matchAll(clocks)].map(m=>canonical(m[0])));
+  let invented=false;
+  const masked=draft.replace(clocks,v=>{if(!known.has(canonical(v)))invented=true;return " ";});
+  if(invented||!draft||draft.length>350||/\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(?:am|pm|hours?|minutes?)\b/iu.test(masked)||
+     /(?:[零一二两兩三四五六七八九十百半]+\s*(?:个|個)?(?:小时|小時|分钟|分鐘|天)|\b(?:eliminates? toxins|detoxif\w*|heals?|treats?|removes? fat)\b|治好|排毒|治愈|治癒)/iu.test(masked)||
+     require("./appointmentHoursGuard").claimsConfirmedAppointment(draft)||
+     require("./appointmentHoursGuard").unsupportedSlotLimitClaim(draft,current)||
+     !require("./verifiedPriceReply").isSafeUnquotedReply(draft))return null;
+  // A correction is only authorized to word a persisted staff task.
+  // Preserve the exact model text, not the temporary masked copy.
+  return independentlyCheckedNeutralReview("information",language,{...context,
+    draft:masked.replace(/(?:预约|預約|\b(?:appointment|temujanji)\b)/giu," "),structuredReview:true,verifiedParaphrase:true})?draft:null;
 }
 
 // Only one additional generation is requested by the caller; the correction
@@ -439,7 +365,7 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
     const prefix=selectReviewDraft(category,language,{...validatedProof,contextOnly:true});
     return prefix?{reply:prefix+" "+requiredSafetyText,source}:null;
   };
-  const direct=(!requiredSafetyText && preferNaturalWording && selectPendingVerificationDraft(category,language,proof)) || (!requiredSafetyText && selectClinicalClarification(category,language,proof)) || selectReviewDraft(category,language,proof);
+  const direct=(!requiredSafetyText && selectClinicalClarification(category,language,proof)) || selectReviewDraft(category,language,proof);
   if(direct){const result=finish(direct,"model",proof);if(result)return result;}
   if(typeof regenerate==="function"&&proof.persisted===true&&proof.allowCorrection===true){
     try{
@@ -454,8 +380,9 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
         // path may bypass the deterministic medical/action boundary.
         const sameDraft=proof.structuredReview===true&&typeof proof.draft==="string"&&typeof corrected.text==="string"&&
           corrected.text.trim()===proof.draft.trim();
-        const correctedProof={...proof,structuredReview:true,modelNormalDraft:false,draft:corrected.text,verifiedParaphrase:sameDraft};
-        const reply=(!requiredSafetyText && preferNaturalWording && selectPendingVerificationDraft(category,language,correctedProof)) || (!requiredSafetyText && selectClinicalClarification(category,language,correctedProof)) || selectReviewDraft(category,language,correctedProof)||
+        const correctedProof={...proof,structuredReview:true,draft:corrected.text,verifiedParaphrase:sameDraft};
+        const reply=(!requiredSafetyText && selectClinicalClarification(category,language,correctedProof)) || selectReviewDraft(category,language,correctedProof)||
+          (!requiredSafetyText&&preferNaturalWording?selectCorrectedRoutineReview(category,language,correctedProof):null)||
           (!allowGenericFallback&&!requiredSafetyText&&sameDraft?independentlyCheckedNeutralReview(category,language,correctedProof):null);
         if(reply){const result=finish(reply,sameDraft?"verified_model":"corrected_model",correctedProof);if(result)return result;}
         // If all facts are known, a validated model-authored assessment
@@ -471,11 +398,7 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
   if(!allowGenericFallback){
     const neutral=selectReviewDraft(category,language,{...proof,requireContext:false});
     if(neutral&&!requiredSafetyText)return {reply:neutral,source:"neutral_model"};
-    if(preferNaturalWording && !requiredSafetyText && !fallback && proof.persisted===true &&
-       lowRiskPendingTopic(proof)){
-      return {reply:pendingReviewFailureReply(category,language,proof),source:"pending_verification_fallback"};
-    }
-    return {reply:requiredSafetyText||fallback||safeReviewFailureReply(category,language,{customerText:proof.customerText,confirmedClinical:proof.confirmedClinical===true}),source:requiredSafetyText||fallback?"specialty_fallback":"safe_failure_fallback"};
+    return {reply:requiredSafetyText||fallback||safeReviewFailureReply(preferNaturalWording&&routineUnknownReview(category,proof)?"information":category,language,{customerText:proof.customerText,confirmedClinical:proof.confirmedClinical===true}),source:requiredSafetyText||fallback?"specialty_fallback":"safe_failure_fallback"};
   }
   return {reply:fallback||recordedReviewAcknowledgement(category,language),source:"fallback"};
 }
@@ -705,4 +628,4 @@ async function persistSalesFollowUpIntent({contactId,inboundId,customerText,inte
     throw error;
   }finally{client.release();}
 }
-module.exports={recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,pendingReviewFailureReply,selectReviewDraft,selectPendingVerificationDraft,resolveReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};
+module.exports={recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,routineUnknownReview,selectReviewDraft,resolveReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};
