@@ -19,7 +19,7 @@ const configRepo=require("../db/configRepo");
 const {isCurrentApprovedFollowUpVideo,selectApprovedTreatmentVideo}=require("./whatsappSecondaryFollowUpVideoApproval");
 const {localizedFollowUpText,resolveFollowUpTreatment,neutral20hFallbackText,neutralTreatmentFollowUpText,staffDiscussedFollowUpText}=require("./whatsappSecondaryFollowUpLanguage");
 const {classifyVerifiedTreatmentTurn,isStoppedDecision,
-  chooseSecondaryFollowUpTreatment,recoveryTopicDecision}=
+  chooseSecondaryFollowUpTreatment,recoveryTopicDecision,requestsNextDayContact}=
   require("./whatsappSecondaryFollowUpDecision");
 const {resolveAdFollowUpTreatment,neutralMixedAdFollowUp}=
   require("../utils/adFollowUpTreatment");
@@ -970,6 +970,7 @@ async function runOnce({
       customerTexts:candidate.customer_texts,
       services:clinicConfig?.services,serviceAliases:clinicConfig?.serviceAliases,
     });
+    const requestedNextDayContact=requestsNextDayContact(candidate.customer_texts?.[0]);
     const latestDecision=classifyVerifiedTreatmentTurn({
       text:candidate.customer_texts?.[0],clinicConfig,
     });
@@ -1107,6 +1108,25 @@ async function runOnce({
       return evidence.rows?.[0]?.allowed===true;
     };
     try {
+      // A personal callback request should not become a generic testimonial.
+      // Surface it to staff rather than promise a timed automated send outside
+      // the verified provider window. A blocked one-shot prevents later sales
+      // stages for this anchor. A new inbound starts a fresh eligible exchange.
+      if(requestedNextDayContact){
+        if(!await preSendCheck()){await fail("sender_followup_policy_changed");continue;}
+        const owner=await contacts.getContactById(candidate.contact_id);
+        if(owner?.mode==="ai" && owner.whatsapp_sender_key===env.WHATSAPP_SECONDARY_SENDER_KEY &&
+           String(owner.whatsapp_sender_id)===String(candidate.sender_id)){
+          const date=new Date(new Date(candidate.inbound_at).getTime()+86400000);
+          const requestedDay=Number.isFinite(date.getTime())
+            ? new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kuala_Lumpur",year:"numeric",month:"2-digit",day:"2-digit"}).format(date)
+            : "the next day";
+          await contacts.setAttention(candidate.contact_id,true,
+            "Customer requested a personal follow-up on "+requestedDay+". Check their calendar/appointment preference and reply at the requested time.");
+        }
+        await fail("customer_requested_personal_next_day_followup");
+        continue;
+      }
       if(campaignReminder?.stop){await fail("rm68_campaign_expired");continue;}
       // One-shot deterministic block. Do not keep reconsidering the same
       // captioned 2-hour video after staff has already introduced it.
