@@ -235,3 +235,16 @@ test("English question after stock Neutro ad intro uses English, not ad language
  assert.equal(detectConversationLanguage(["Price?",ad],"en","zh"),"zh");
  assert.equal(detectConversationLanguage([ad],"en"),"zh");
 });
+
+
+test("production 9073: standalone English location question after a long gap is not governed by old Chinese history",()=>{
+ const history=[{role:"user",content:"我想了解脉冲波调理",pricingCreatedAtMs:Date.parse("2026-11-15T00:39:00Z")},
+   {role:"user",content:"Location?",pricingCreatedAtMs:Date.parse("2026-12-05T04:35:00Z")}];
+ const messages=["Location?",history[0].content];
+ assert.equal(detectReplyConversationLanguage(messages,"zh",null,{history}),"en");
+ assert.equal(detectReplyConversationLanguage(messages,"en","zh",{history}),"zh");
+ const recent=[{...history[0],pricingCreatedAtMs:history[1].pricingCreatedAtMs-60000},history[1]];
+ assert.equal(detectReplyConversationLanguage(messages,"en",null,{history:recent}),"zh");
+ const adHistory=[{...recent[0],content:"我想了解这个护理，可以跟进我" },recent[1]];
+ assert.equal(detectReplyConversationLanguage(["Price?",adHistory[0].content],"zh",null,{history:adHistory,metaAdContext:{attributedAt:new Date(adHistory[0].pricingCreatedAtMs).toISOString()}}),"en");
+});
