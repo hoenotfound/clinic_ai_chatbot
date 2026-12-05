@@ -1005,3 +1005,20 @@ test("production 9454 continuation: choosing second Sunday preserves the custome
  assert.doesNotMatch(result.reply,/几点/);
  assert.equal(result.blocked,false);
 });
+
+
+test("production #9454: do not calculate actual first and last slots from hours and treatment duration",()=>{
+ const {unsupportedSlotLimitClaim,guardAiAppointmentReply}=require("../src/utils/appointmentHoursGuard");
+ const current="最早跟最遲的時間 是？";
+ const draft="我们星期二至星期五的营业时间是 10am–8pm，星期六和星期日是 10am–6pm（星期一休息）😊\n\n以明天星期日来说，最早是 10am，最迟的整套体验预约大约可以在 3:30pm 左右开始哦。请问你明天大概几点比较方便呢？";
+ assert.equal(unsupportedSlotLimitClaim(draft,current,[]),true);
+ const result=guardAiAppointmentReply({hours,reply:draft,customerText:current,appointmentScheduling:false,preserveNaturalReply:true});
+ assert.equal(result.blocked,true);
+ assert.equal(result.issue.status,"unverified_slot_availability");
+ assert.doesNotMatch(result.reply,/3:30pm/);
+ const safe="星期日营业时间是10am–6pm，我帮你向门店确认最早和最迟的预约时间哦。";
+ assert.equal(guardAiAppointmentReply({hours,reply:safe,customerText:current,appointmentScheduling:false,preserveNaturalReply:true}).reply,safe);
+ assert.equal(unsupportedSlotLimitClaim("我帮您向门店确认是否只剩下1点的时段。","還是剩下1點",[]),false);
+ assert.equal(unsupportedSlotLimitClaim("Our earliest appointment is 10am and our latest start is 3:30pm.","What are your earliest and latest slots?",[]),true);
+ assert.equal(unsupportedSlotLimitClaim("We open at 10am and close at 6pm.","What are your opening hours?",[]),false);
+});
