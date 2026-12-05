@@ -324,7 +324,7 @@ function selectClinicalClarification(category,language,context={}){
 // Scope this to low-risk aftercare logistics and actual slot availability;
 // other clinical questions retain the existing professional-review boundary.
 function selectPendingVerificationDraft(category,language,context={}){
-  if(context.persisted!==true||context.structuredReview!==true||
+  if(context.persisted!==true||(context.structuredReview!==true&&context.modelNormalDraft!==true)||
      !["clinical","information"].includes(category))return null;
   const current=String(context.customerText||"").normalize("NFKC").trim();
   const draft=String(context.draft||"").trim();
@@ -339,7 +339,7 @@ function selectPendingVerificationDraft(category,language,context={}){
   if(!(isAftercare?aftercare:slots).test(draft))return null;
   // Prohibit instructions, clearances, commercial claims, guarantees, and
   // statements of completed actions. Times may only be customer-supplied.
-  const v=draft.normalize("NFKC").replace(/[😊🙂🙏💚❤️～~]/gu,"").trim();
+  const v=draft.normalize("NFKC").replace(/’/gu,"\u0027").replace(/[😊🙂🙏💚❤️～~]/gu,"").trim();
   if(/[<>{}\[\]\n;；]/u.test(v)||
      /(?:\b(?:RM|MYR|price|discount|promotion|safe|harmless|guarantee|cure|diagnos\w*|medicin\w*|confirmed|booked|reserved|approved|no risk|no need|you should|you must|you can safely|will improve|won't affect|jangan|dijamin|selamat|disahkan)\b|价格|價格|优惠|優惠|保证|保證|放心|安全|无需|無需|不用|不会影响|不會影響|已(?:经|經)?(?:确认|確認|预订|預訂|预约|預約|安排)|没问题|沒問題|一定|建议|建議|必须|必須|应该|應該)/iu.test(v))return null;
   // No new numeric facts. Customer's exact time can be mentioned solely
@@ -347,6 +347,9 @@ function selectPendingVerificationDraft(category,language,context={}){
   const nums=v.match(/\d+(?::\d+)?/gu)||[];
   const known=new Set(current.match(/\d+(?::\d+)?/gu)||[]);
   if(nums.some(n=>!known.has(n)))return null;
+  const clockTokens=value=>(value.replace(/點/gu,"点").match(/(?:[零〇一二两兩三四五六七八九十]+|\d{1,2})\s*点(?:半)?/gu)||[]).map(t=>t.replace(/\s+/gu,""));
+  const knownClocks=new Set(clockTokens(current));
+  if(clockTokens(v).some(t=>!knownClocks.has(t)))return null;
   const lang=String(language||"zh").slice(0,2);
   // Optional courtesy, followed by one verification statement. Do not
   // allow a separate assertion of aftercare guidance or a new slot claim.
@@ -402,7 +405,7 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
         // path may bypass the deterministic medical/action boundary.
         const sameDraft=proof.structuredReview===true&&typeof proof.draft==="string"&&typeof corrected.text==="string"&&
           corrected.text.trim()===proof.draft.trim();
-        const correctedProof={...proof,structuredReview:true,draft:corrected.text,verifiedParaphrase:sameDraft};
+        const correctedProof={...proof,structuredReview:true,modelNormalDraft:false,draft:corrected.text,verifiedParaphrase:sameDraft};
         const reply=(!requiredSafetyText && preferNaturalWording && selectPendingVerificationDraft(category,language,correctedProof)) || (!requiredSafetyText && selectClinicalClarification(category,language,correctedProof)) || selectReviewDraft(category,language,correctedProof)||
           (!allowGenericFallback&&!requiredSafetyText&&sameDraft?independentlyCheckedNeutralReview(category,language,correctedProof):null);
         if(reply){const result=finish(reply,sameDraft?"verified_model":"corrected_model",correctedProof);if(result)return result;}
