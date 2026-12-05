@@ -255,16 +255,21 @@ function detectConversationLanguage(recentMessages, fallback = "en", savedPrefer
     return detectExplicitLanguagePreference(recentMessages?.[0]) || savedPreference;
   }
   let ambiguousChinese = false;
+  let englishShorthand = false;
+  // Stock CTWA introductions are sent by customers but do not establish a
+  // language preference as reliably as their own subsequent question.
+  const adIntro = /^(?:hi[～~!,.，\s]*)?(?:我对|我對|想了解)\s*neutro\s+sense\s+tcm[^\n]{0,100}(?:可以(?:\s*whatsapp\s*)?跟进我|可以(?:\s*whatsapp\s*)?跟進我)(?:[^\n]{0,80})$/iu;
   for (const message of recentMessages || []) {
     const text = String(message || "").trim();
     const explicit = detectExplicitLanguagePreference(text);
     if (explicit) return explicit;
-    if (ENGLISH_ADMIN_SHORTHAND.test(text)) continue;
+    if (ENGLISH_ADMIN_SHORTHAND.test(text)) { englishShorthand = true; continue; }
+    if (englishShorthand && adIntro.test(text)) continue;
     const detected = detectMessageLanguage(text);
     if (detected) return detected;
     if (CHINESE_CHARACTERS.test(text)) ambiguousChinese = true;
   }
-  return ambiguousChinese ? "zh" : fallback;
+  return ambiguousChinese ? "zh" : englishShorthand && (recentMessages || []).some(message => adIntro.test(String(message || "").trim())) ? "en" : fallback;
 }
 
 // Keep the named entry point for the live reply path, but share exactly the
