@@ -787,7 +787,11 @@ function isVerifiedSchedulingPrompt(text){
     /(?:方便(?:吗|嗎)|[?？]|\b(?:suit|convenient|work for you|boleh|sesuai)\b)/iu.test(value)&&
     /(?:预约|預約|诊所|診所|空档|空檔|时段|時段|星期|明天|appointment|slot|clinic|temujanji|pusat)/iu.test(value)&&
     !claimsConfirmedAppointment(value);
-  return (asksSchedulingQuestion(value)||offeredClock) &&
+  const offeredDaypart=DAYPART.test(value)&&
+    /(?:[?？]|方便(?:吗|嗎)|\b(?:suit|convenient|prefer|boleh|sesuai)\b)/iu.test(value)&&
+    /(?:预约|預約|空档|空檔|诊所|診所|星期|明天|appointment|slot|clinic|temujanji|pusat)/iu.test(value)&&
+    !claimsConfirmedAppointment(value);
+  return (asksSchedulingQuestion(value)||offeredClock||offeredDaypart) &&
     !/(?:收费|收費|价格|價格|价钱|價錢|费用|費用|\b(?:price|cost|budget|fee|harga)\b)/iu.test(value) &&
     /(?:预约|預約|空档|空檔|过来|過來|方便|当天|當天|星期|哪天|哪一天|appointment|slot|book|visit|convenient|sesuai|temujanji)/iu.test(value);
 }
