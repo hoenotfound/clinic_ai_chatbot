@@ -357,14 +357,14 @@ function selectPendingVerificationDraft(category,language,context={}){
     if(!check)return null;
     const question=body.slice(check[0].length);
     if(!/(?:是否|是不是|有没有|有沒有|能不能|可不可以|多久|几时|幾時|什么时候|什麼時候|几点|幾點|哪些|还有|還有|(?:护理|護理|疗程|療程)(?:过后|過後|后|後)是否)/u.test(question))return null;
-    if(/(?:[，,：:]|然后|然後|之后就|之後就|过后就|過後就|就可以|即可|没关系|沒關係|可以直接|不需要|无需|無需|不必)/u.test(question))return null;
+    if(/(?:[，,：:]|然后|然後|而且|并且|並且|但(?:是)?|不过|不過|之后就|之後就|过后就|過後就|就可以|即可|没关系|沒關係|可以直接|肯定|当然|當然|可以做|可以进行|可以進行|可以治疗|可以治療|不需要|无需|無需|不必)/u.test(question))return null;
     // Do not introduce a new waiting interval in Chinese words either.
     if(/(?:[零〇一二两兩三四五六七八九十百半]+|\d+)\s*(?:个|個)?(?:小时|小時|分钟|分鐘|天|星期|周|週)/u.test(question))return null;
     return draft;
   }
   if(lang==="en"){
     const check=/^(?:i|we)(?:'ll| will| can) (?:first )?(?:check|confirm|ask|verify)(?: with (?:our|the) (?:clinic team|clinic|team|staff|practitioner|doctor))?\s+(?:whether|if|when|how long|what time|which|what|how soon)\b/iu.exec(body);
-    if(!check||/[,;:]|\b(?:and then|so you can|you may|you should|you must|no need|hours? after|minutes? after|days? after)\b/iu.test(body.slice(check[0].length)))return null;
+    if(!check||/[,;:]|\b(?:and then|and you|but|however|so you can|you may|you should|you must|no need|hours? after|minutes? after|days? after)\b/iu.test(body.slice(check[0].length)))return null;
     return draft;
   }
   if(lang==="ms"){
