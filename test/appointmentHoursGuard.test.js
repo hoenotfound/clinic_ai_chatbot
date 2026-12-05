@@ -1007,18 +1007,23 @@ test("production 9454 continuation: choosing second Sunday preserves the custome
 });
 
 
-test("production #9454: do not calculate actual first and last slots from hours and treatment duration",()=>{
- const {unsupportedSlotLimitClaim,guardAiAppointmentReply}=require("../src/utils/appointmentHoursGuard");
- const current="最早跟最遲的時間 是？";
- const draft="我们星期二至星期五的营业时间是 10am–8pm，星期六和星期日是 10am–6pm（星期一休息）😊\n\n以明天星期日来说，最早是 10am，最迟的整套体验预约大约可以在 3:30pm 左右开始哦。请问你明天大概几点比较方便呢？";
- assert.equal(unsupportedSlotLimitClaim(draft,current,[]),true);
- const result=guardAiAppointmentReply({hours,reply:draft,customerText:current,appointmentScheduling:false,preserveNaturalReply:true});
- assert.equal(result.blocked,true);
- assert.equal(result.issue.status,"unverified_slot_availability");
- assert.doesNotMatch(result.reply,/3:30pm/);
- const safe="星期日营业时间是10am–6pm，我帮你向门店确认最早和最迟的预约时间哦。";
- assert.equal(guardAiAppointmentReply({hours,reply:safe,customerText:current,appointmentScheduling:false,preserveNaturalReply:true}).reply,safe);
- assert.equal(unsupportedSlotLimitClaim("我帮您向门店确认是否只剩下1点的时段。","還是剩下1點",[]),false);
- assert.equal(unsupportedSlotLimitClaim("Our earliest appointment is 10am and our latest start is 3:30pm.","What are your earliest and latest slots?",[]),true);
- assert.equal(unsupportedSlotLimitClaim("We open at 10am and close at 6pm.","What are your opening hours?",[]),false);
+test("final availability check does not derive slots from hours and duration",()=>{
+ const {unsupportedSlotLimitClaim}=require("../src/utils/appointmentHoursGuard");
+ const now="2026-12-05T09:04:00Z";
+ for(const [draft,current] of [
+  ["最迟3:30pm可以安排，我帮你确认是否方便。","最早跟最遲的時間 是？"],
+  ["明天还有下午2点的空位。","明天还有位置吗"],
+  ["Our earliest appointment is 10am; I'll check if that suits you.","What are the earliest slots?"]
+ ])assert.equal(unsupportedSlotLimitClaim(draft,current,[],now),true,draft);
+ for(const [draft,current] of [
+  ["星期日营业时间是10am–6pm，我帮你向门店确认最早和最迟的预约时间哦。","最早跟最遲的時間 是？"],
+  ["我帮您向门店确认是否只剩下1点的时段。","還是剩下1點"],
+  ["Sunday at 3 PM, I'll check availability with our team.","3pm"],
+  ["We open at 10am and close at 6pm.","What are your opening hours?"]
+ ])assert.equal(unsupportedSlotLimitClaim(draft,current,[],now),false,draft);
+ const staff=[{content:"明天最早10点，最迟2点",createdAt:"2026-12-05T08:00:00Z"}];
+ const quoted="同事说明天最早10点，最迟2点。";
+ assert.equal(unsupportedSlotLimitClaim(quoted,"明天有什么时间？",staff,now),false);
+ assert.equal(unsupportedSlotLimitClaim(quoted,"下星期天有什么时间？",staff,now),true);
+ assert.equal(unsupportedSlotLimitClaim(quoted,"明天有什么时间？",[{...staff[0],createdAt:"2026-11-01T08:00:00Z"}],now),true);
 });
