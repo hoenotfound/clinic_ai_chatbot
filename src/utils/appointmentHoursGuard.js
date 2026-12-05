@@ -411,6 +411,24 @@ function evaluateAppointmentHours({hours,customerText="",recentCustomerTexts=[],
         /(?:可以吗|可以嗎|方便|[?？]|\b(?:can|would|could|boleh)\b)/iu.test(item.content)));
   });
   const staffDate=staffExchange?parseCalendar(staffExchange.content,staffExchange.local.date)?.date:null;
+  // Staff may discuss this week and next week in the same unfinished
+  // exchange. A bare daypart cannot resolve conflicting offered weeks.
+  // Use the customer's own named weekday only to clarify, never to book.
+  if(!selected && trustedPrompt && isBareTimePreference(customerText) && DAYPART.test(customerText)){
+    const weekChoices=new Set();
+    for(const item of staffHistory.filter(item=>new Date(now).getTime()-item.timestamp<=72*3600000)){
+      if(!/(?:方便|可以|满了|滿了|空档|空檔|预约|預約|\b(?:available|full|suit|book|slot|convenient)\b)/iu.test(item.content))continue;
+      if(/(?:这星期|這星期|本星期|这周|這週|\bthis week\b)/iu.test(item.content))weekChoices.add("this");
+      if(/(?:下星期|下个星期|下個星期|下周|下週|\bnext week\b)/iu.test(item.content))weekChoices.add("next");
+    }
+    if(weekChoices.size===2){
+      const earlier=activeHistory.find(item=>customerDateEvidence(item.content,item.local.date)&&
+        /(?:星期|礼拜|禮拜|周|週|\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|isnin|selasa|rabu|khamis|jumaat|sabtu|ahad)\b)/iu.test(item.content)&&parseCalendar(item.content,item.local.date)?.date);
+      const date=earlier&&parseCalendar(earlier.content,earlier.local.date)?.date;
+      if(date&&date>=today.date&&date<=plusDays(today.date,6))
+        return {status:"ambiguous",dates:[date,plusDays(date,7)],hasTime:true,daypart:daypartInText(customerText),staffWeekConflict:true};
+    }
+  }
   if(!selected){
     for(let i=0;i<activeHistory.length;i++){
       const {content,local}=activeHistory[i];
@@ -815,7 +833,7 @@ function guardAiAppointmentReply(options={}){
     (resolvedRange || compactShape || isBareAppointmentRange(options.customerText) || isBareTimePreference(options.customerText)) &&
     (!proposal||resolvedRange||isBareAppointmentRange(options.customerText)));
   const recoveredIssue=contextualTime?evaluateAppointmentHours(options):null;
-  const recoveredScheduling=Boolean(recoveredIssue && (recoveredIssue.status==="invalid_time" ||
+  const recoveredScheduling=Boolean(recoveredIssue && (recoveredIssue.status==="invalid_time" || recoveredIssue.staffWeekConflict===true ||
     recoveredIssue.date && ["valid_preference","valid_day","closed","past","outside_hours"].includes(recoveredIssue.status)));
   if(!recoveredScheduling&&appointmentScheduling!==true&&!proposal&&!(requireValidPreference&&appointmentScheduling!==false))
     return {reply:original,blocked:requireValidPreference,issue:{status:"not_appointment"}};
@@ -831,6 +849,18 @@ function guardAiAppointmentReply(options={}){
   const askBoth=()=>lang==="en"?"Which date and time would you prefer? I can check with the clinic 😊":
     lang==="ms"?"Tarikh dan masa mana yang sesuai? Kami boleh semak kekosongan dahulu 😊":
     "请问您想预约哪一天、几点呢？我帮您向诊所确认空档哦☺️";
+  if(issue.staffWeekConflict&&issue.dates?.length===2){
+    const [first,second]=issue.dates;
+    const fmt=date=>Number(date.slice(8))+"/"+Number(date.slice(5,7));
+    // Objective date clarification; do not confirm either staff suggestion.
+    const part=issue.daypart==="afternoon"?"下午":issue.daypart==="morning"?"早上":issue.daypart==="evening"?"晚上":"";
+    const partEn=issue.daypart||"preferred time";
+    const partMs=({afternoon:"petang",morning:"pagi",evening:"malam"})[issue.daypart]||"masa pilihan";
+    const clarification=lang==="en"?"Do you mean "+fmt(first)+" or "+fmt(second)+" ("+partEn+")? I'll check with the clinic 😊":
+      lang==="ms"?"Maksud anda "+fmt(first)+" atau "+fmt(second)+" ("+partMs+")? Kami akan semak dengan pusat 😊":
+      "好的～请问你是指 "+fmt(first)+" 还是 "+fmt(second)+" "+part+"呢？我帮你向诊所确认空档 😊";
+    return {reply:clarification,blocked:true,issue};
+  }
   if(issue.status==="invalid_time"){
     if(issue.date&&issue.ambiguousNoonStart){
       const start=issue.ambiguousNoonStart;
