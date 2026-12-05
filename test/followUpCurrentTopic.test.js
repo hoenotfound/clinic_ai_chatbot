@@ -252,3 +252,16 @@ test("primary follow-ups use neutral text and no images, videos, voice or promot
   }
  }
 });
+
+
+test("AI discussion of a different service makes old treatment media unsafe without changing verified customer selection",()=>{
+ const {assessAiFollowUpTopicDrift}=require("../src/utils/followUpCurrentTopic");
+ const turns=[at(201,"user","我想了解骨盆调理"),at(202,"user","肥胖，大肚腩，大象腿"),
+   {...at(203,"assistant","除了骨盆和下半身体态，我们也有脉冲波调理，可以针对腹部和腿部做加强护理"),is_staff:false},
+   at(204,"user","马六甲没有吗"),at(205,"user","好的谢谢")];
+ const common={turns,clinicConfig:cfg,originalTreatment:"骨盆调理",lastConfirmedMessageId:201};
+ assert.equal(assessAiFollowUpTopicDrift(common),true);
+ assert.equal(assessAiFollowUpTopicDrift({...common,lastConfirmedMessageId:204}),false);
+ assert.equal(assessAiFollowUpTopicDrift({...common,turns:turns.map(t=>({...t,is_staff:true}))}),false);
+ assert.equal(assessAiFollowUpTopicDrift({...common,originalTreatment:"脉冲波调理",turns:[{...at(203,"assistant","我们也有脉冲波调理"),is_staff:false}]}),false);
+});
