@@ -1028,7 +1028,7 @@ async function runOnce({
     candidate={...candidate,adFollowUpPolicy:discussionPolicy,
       ...(resetDecision ? {recovery_topic_reset:true} : {}),
       staff_discussed_followup_topic:staffTopic?.treatment||null,
-      unsafe_followup_topic:unsafeTopic};
+      unsafe_followup_topic:unsafeTopic,ai_topic_drift:aiTopicDrift};
     const customerLanguage=detectConversationLanguage(candidate.customer_texts||[],null,candidate.reply_language_preference);
     const commercialCustomerTexts=resetDecision ? (candidate.customer_texts||[]).slice(0,(candidate.customer_texts||[]).findIndex(value=>String(value||"").normalize("NFKC").trim()==="其他护理")+1) : candidate.customer_texts;
     // A generic "PM" provides no language evidence; fall back to the already
@@ -1211,7 +1211,7 @@ async function runOnce({
       let aiMode=null;
       let appointmentConversation=[];
       phase="ai_generation";
-      const contextualAiEnabled = !campaignReminder && !candidate.recovery_no_selection && !generalOnly &&
+      const contextualAiEnabled = !campaignReminder && !candidate.recovery_no_selection && (!generalOnly || (aiTopicDrift && !safety.unsafe)) &&
         (slot===20
           ? env.WHATSAPP_SECONDARY_20H_AI_PERSONALIZATION_ENABLED==="true"
           : env.WHATSAPP_SECONDARY_EARLY_AI_FOLLOWUPS_ENABLED==="true");
@@ -1246,8 +1246,8 @@ async function runOnce({
           }
           // Preserve the pre-existing 20h neutral fallback for transient errors.
           // A failed early-stage review must not fall back to an unreviewed send.
-          const fallback=slot===20 && SAFE_20H_FALLBACK_CODES.has(code)
-            ? neutral20hFallbackText(replyLanguage):null;
+          const fallback=SAFE_20H_FALLBACK_CODES.has(code)
+            ? (aiTopicDrift&&!safety.unsafe?safeText:slot===20?neutral20hFallbackText(replyLanguage):null):null;
           if(!fallback){await fail(code);continue;}
           outboundText=fallback;
           aiMode="neutral_20h_fallback";
