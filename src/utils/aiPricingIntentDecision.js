@@ -5,7 +5,7 @@
 // context; all quoted prices must come from active configured offers.
 const { safeServiceFromCustomer, hasTreatmentPriceContent, hasCommercialReplyContent } = require("./initialOfferReplyGuard");
 const { serviceCandidates, findServicesInText } = require("./conversationPromptContext");
-const { isGenericEnglishAmountQuestion, isGenericChineseFeeQuestion, isFirstTrialAmountQuestion, stripFutureFollowUpPermission, hasExplicitPriceRequest, hasExplicitPackageOptionsRequest, hasFuturePromotionPermissionWithoutPrice, isStandalonePriceQuestion, isContextualAdServiceEnquiry, LOCAL_WHATSAPP_PRICE } = require("./customerEnquiryEvidence");
+const { isTreatmentScopeAnswer, isTreatmentScopeQuestion, isGenericEnglishAmountQuestion, isGenericChineseFeeQuestion, isFirstTrialAmountQuestion, stripFutureFollowUpPermission, hasExplicitPriceRequest, hasExplicitPackageOptionsRequest, hasFuturePromotionPermissionWithoutPrice, isStandalonePriceQuestion, isContextualAdServiceEnquiry, LOCAL_WHATSAPP_PRICE } = require("./customerEnquiryEvidence");
 const { isComplimentaryAssessmentFeeQuestion, unresolvedIntroAssessmentPriceReference } = require("./complimentaryAssessmentExperience");
 const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 const { isGreetingOrLanguageOnly } = require("./chatLanguage");
@@ -919,7 +919,7 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
     const treatment=names[0];
     // Intervening neutral acknowledgements, contextual questions, delivered
     // same-service images or follow-ups do not supply new treatment authority.
-    let openQuestion=/[?？]/u.test(copy);
+    let openQuestion=isTreatmentScopeQuestion(copy);
     for(const t of turns.slice(i+1,end)){
       const value=pricingMessageText(t).trim(), mentioned=namesOf(t);
       if(!value || blocked(value)) return null;
@@ -932,8 +932,7 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
            (UNRELATED.test(value)&&!isBriefLocationHoursQuestion(value)) ||
            !(ack(value)||mentioned.includes(treatment)||BRIDGE.test(value)||
              isBriefLocationHoursQuestion(value)||hasCurrentPriceAmountRequest(value)||
-             (openQuestion && value.length<=100 && !/[?？]/u.test(value) &&
-               !hasExplicitPackageOptionsRequest(value) && !hasExplicitPriceRequest(value)))) return null;
+             (openQuestion && isTreatmentScopeAnswer(value)))) return null;
         openQuestion=false;
         continue;
       }
@@ -944,7 +943,7 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
         mentioned.length===1 && mentioned[0]==="1对1体态评估" &&
         /(?:安排|先|邀请|邀請|预约|預約|体验|體驗|\b(?:arrange|book|try|assessment|penilaian|tempah)\b)/iu.test(value);
       if(!intro && (mentioned.some(n=>n!==treatment)||hasCommercialReplyContent(value))) return null;
-      openQuestion=!t.verifiedOutboundImageUrl && /[?？]/u.test(value);
+      openQuestion=!t.verifiedOutboundImageUrl && isTreatmentScopeQuestion(value);
       // A caption can omit a service name. Bridge it ONLY using the exact
       // stored delivered image URL, uniquely owned by that enabled service.
       // The photo still cannot establish a treatment without customer/intro proof.
@@ -957,8 +956,8 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
       }
     }
     // Require real customer participation before the explanation. Skip only
-    // neutral acknowledgements, and never cross staff, a reset or a competing
-    // named service. This keeps a cold welcome or random offer from pricing.
+    // neutral acknowledgements, and never cross opaque or conflicting staff
+    // messages, a reset or a competing named service. This keeps a cold welcome or random offer from pricing.
     for(let j=i-1;j>=floor;j--){
       const prior=turns[j],rawBefore=pricingMessageText(prior).trim();
       // A named ad prefill can also grant future-contact permission. Strip
@@ -985,6 +984,22 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
         return null;
       }
       if(ack(before)) continue;
+      if(isTreatmentScopeAnswer(before)){
+        let promptIndex=j-1;
+        while(promptIndex>=floor && safeStaffBridge(turns[promptIndex])){
+          if(namesOf(turns[promptIndex]).some(n=>n!==treatment))return null;
+          promptIndex--;
+        }
+        const prompt=turns[promptIndex];
+        if(prompt?.role!=="assistant"||prompt.pricingDeliveredBotMessage!==true||
+           isVerifiedStaffTurn(prompt)||prompt.verifiedOutboundImageUrl||
+           !isTreatmentScopeQuestion(pricingMessageText(prompt))||
+           !namesOf(prompt).includes(treatment)||assistantIntroducesCompetingPaidService(prompt,treatment,candidates))return null;
+        // Include the earlier prompt in the established evidence, so the
+        // scope reply is not an independent selection of an unknown service.
+        j=promptIndex+1;
+        continue;
+      }
       if(!isRecentPricingThread(turns,j,now)) return null;
       return {treatment,index:j};
     }

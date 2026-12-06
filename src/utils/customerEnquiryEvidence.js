@@ -314,4 +314,14 @@ function hasCustomerServiceEnquiry(customerText) {
 const GENERIC_CHINESE_FEE = /^(?:(?:那样|那樣|那么|那麼|那|所以|请问|請問|想问|想問|请告诉我|請告訴我|(?:想)?了解(?:一下|下)?|你们|你們|贵店|貴店)\s*){0,3}(?:价格|價格|价钱|價錢|价位|價位|收费|收費|费用|費用)(?:\s*(?:方面|是|要|大概|多少|几多|幾多|如何|怎么|怎麼|算|呢|吗|嗎|呀|啊)){0,6}[\s?？。.!！]*$/u;
 function isGenericChineseFeeQuestion(text) { return GENERIC_CHINESE_FEE.test(String(text||"").normalize("NFKC").trim()); }
 
-module.exports = { isGenericEnglishAmountQuestion, isGenericChineseFeeQuestion, isFirstTrialAmountQuestion, LOCAL_MONETARY_QUESTION, LOCAL_WHATSAPP_PRICE, isStandalonePriceQuestion, isContextualBarePriceQuestion, hasExplicitPriceRequest, hasCustomerPriceEnquiry, hasExplicitPackageOptionsRequest, hasCustomerServiceEnquiry, isContextualAdServiceEnquiry, isFollowUpConsentEnquiry, hasFuturePromotionPermissionWithoutPrice, stripFutureFollowUpPermission };
+// An answer selecting all offered areas is not a new topic. Only use it
+// when the preceding readable prompt actually asked about the scope of care.
+function isTreatmentScopeAnswer(value) {
+  return /^(?:all(?: of (?:them|the (?:areas|parts)))?|both(?: of them)?|whole body|full body|everything|全部|全部都有|都有|全身|整体|整體|两者|兩者|semua(?: sekali)?|kedua-dua|seluruh badan)[\s.!！。]*$/iu.test(String(value||"").normalize("NFKC").trim());
+}
+function isTreatmentScopeQuestion(value) {
+  const text=String(value||"");
+  return /[?？]/u.test(text) &&
+    /(?:\b(?:areas?|body parts?|parts of (?:your|the) body|areas of concern|focus on|target)\b|部位|哪(?:个|個|些|一)方面|哪里|哪裡|bahagian|kawasan)/iu.test(text);
+}
+module.exports = { isTreatmentScopeAnswer, isTreatmentScopeQuestion, isGenericEnglishAmountQuestion, isGenericChineseFeeQuestion, isFirstTrialAmountQuestion, LOCAL_MONETARY_QUESTION, LOCAL_WHATSAPP_PRICE, isStandalonePriceQuestion, isContextualBarePriceQuestion, hasExplicitPriceRequest, hasCustomerPriceEnquiry, hasExplicitPackageOptionsRequest, hasCustomerServiceEnquiry, isContextualAdServiceEnquiry, isFollowUpConsentEnquiry, hasFuturePromotionPermissionWithoutPrice, stripFutureFollowUpPermission };

@@ -1,4 +1,5 @@
 "use strict";
+const {isTreatmentScopeAnswer,isTreatmentScopeQuestion,isStandalonePriceQuestion,hasExplicitPriceRequest}=require("./customerEnquiryEvidence");
 const {rejectsPreference,isBareTimePreference,compactAppointmentClock,parseClockPreference,isVerifiedSchedulingPrompt,daypartInText,parseCalendar,isBareCalendarPreference,schedulingEvidence,localParts,evaluateAppointmentHours,issueReply}=require("./appointmentHoursGuard");
 
 // Only refine an actual Neutro booking invitation. This is conversational
@@ -168,7 +169,38 @@ function adaptNeutroAppointmentInvitation({
   return lines.join("\n");
 }
 
+// Only optional booking questions can be retired when a newer customer price
+// enquiry arrives. Never discard a factual answer, a requested appointment,
+// a prior question, or a clinical/safety response.
+function optionalInviteParts({reply,customerText,history=[]}={}) {
+  const original=String(reply||"").trim();
+  if(!original||!isTreatmentScopeAnswer(customerText)||!Array.isArray(history)||
+    history.at(-1)?.role!=="user"||String(history.at(-1).content||"").trim()!==String(customerText||"").trim())return null;
+  // The customer was selecting the areas in a real delivered question.
+  // Staff clarification may intervene; an unrelated customer turn may not.
+  const prompt=history.slice(0,-1).reverse().find(t=>t?.role==="user"||
+    (t?.role==="assistant"&&t.pricingDeliveredBotMessage===true&&!t.pricingStaffAuthored));
+  if(prompt?.role!=="assistant"||prompt.verifiedOutboundImageUrl||
+    !isTreatmentScopeQuestion(prompt.content))return null;
+  // A separable final invitation is the only text we can safely discard.
+  // Allow a preceding sentence boundary, newline, or standalone emoji.
+  const match=/(?:^|(?<=[.!。！?？])\s+|\n+|(?<=\p{Extended_Pictographic})\s+)([^\n.!。！？?]+[?？])\s*$/u.exec(original);
+  if(!match)return null;
+  const question=match[1].trim();
+  if(/[0-9]|(?:\b(?:RM|MYR|price|cost|fee|harga|payment|deposit|confirm(?:ed|ation)?|cancel|reschedule)\b|价格|價格|价钱|價錢|费用|費用|付款|订金|訂金|确认|確認|取消|改期)/iu.test(question))return null;
+  const optional=isVerifiedSchedulingPrompt(question)||
+    /^(?:would you like to (?:check out a day to come in|come in|visit|arrange a visit|make an appointment|book)|(?:would|are) (?:weekdays?|weekends?)\b)[^?？]*[?？]$/iu.test(question);
+  if(!optional)return null;
+  return {prefix:original.slice(0,match.index).trim(),original};
+}
+function supersededOptionalInvite({parts,newerText}={}) {
+  if(!parts||!isStandalonePriceQuestion(newerText)||!hasExplicitPriceRequest(newerText))return null;
+  return {reply:parts.prefix};
+}
+
 module.exports = {
+  optionalInviteParts,
+  supersededOptionalInvite,
   adaptNeutroAppointmentInvitation,
   customerTiming,
   isNeutroBusiness,
