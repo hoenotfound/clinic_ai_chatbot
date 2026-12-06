@@ -840,3 +840,30 @@ test("safe initial routine model text survives staff review without regeneration
    }
  }
 });
+
+
+test("information review correction preserves natural trust-recovery wording without requiring a repeated handoff sentence",async()=>{
+ const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+ const cases=[
+  ["en","That make me doubt then","I'm sorry for the confusion. I understand why you are concerned. I don't want to give you inaccurate information about the photo."],
+  ["zh","这样我就有点怀疑了","不好意思让您产生疑虑了。关于这张照片的细节，我不想给您不准确的信息。"],
+  ["ms","Saya jadi ragu-ragu","Maaf atas kekeliruan ini. Saya faham kebimbangan anda. Saya tidak mahu memberi maklumat yang tidak tepat tentang gambar itu."]
+ ];
+ for(const [language,customerText,draft] of cases){
+  let calls=0;
+  const result=await resolveReviewAcknowledgement({category:"information",language,requireContext:true,allowGenericFallback:false,preferNaturalWording:true,
+   context:{persisted:true,structuredReview:true,allowCorrection:true,customerText,draft:"Staff review requested"},
+   regenerate:async()=>{calls++;return {structured:true,outcome:"review_required",reviewType:"information",text:draft};}});
+  assert.equal(result.reply,draft);assert.equal(result.source,"corrected_model");assert.equal(calls,1);
+ }
+});
+test("relaxed information wording is not authority for medical, pricing, booking or unsupported affirmative claims",async()=>{
+ const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+ const run=(draft,overrides={})=>resolveReviewAcknowledgement({category:"information",language:"en",requireContext:true,allowGenericFallback:false,preferNaturalWording:true,
+  context:{persisted:true,structuredReview:true,allowCorrection:true,customerText:"That make me doubt then",draft:"Staff review requested"},
+  regenerate:async()=>({structured:true,outcome:"review_required",reviewType:"information",text:draft,...overrides})});
+ for(const draft of ["Yes, the photo is genuine.","The treatment is safe for you.","Your appointment is confirmed.","The price is RM388.","Our team can treat your condition."]){assert.notEqual((await run(draft)).reply,draft);}
+ const natural="I'm sorry for the confusion. I understand why you are concerned.";
+ assert.notEqual((await run(natural,{bookingReady:true})).reply,natural);
+ assert.notEqual((await run(natural,{reviewType:"clinical"})).reply,natural);
+});
