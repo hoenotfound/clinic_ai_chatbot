@@ -54,6 +54,11 @@ const MAX_CONTEXT_MS = 30*24*3600000;
 const BARE_TIME=/^(?:(?:at|pukul|jam)\s+)?(?:\d{1,2}(?:[:.：]\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|pagi|petang|malam|tengah hari)|\d{1,2}[:.：]\d{2}|(?:上午|早上|中午|下午|晚上|傍晚)?[零〇一二两兩三四五六七八九十\d]{1,3}\s*(?:点|點|时|時)(?:\s*(?:半|[零〇一二两兩三四五六七八九十\d]{1,3}\s*分?))?|(?:morning|afternoon|evening|pagi|petang|malam|tengah hari|上午|早上|中午|下午|晚上|傍晚))[？?.!！。\s]*$/iu;
 function preferenceText(text){
   return String(text||"").normalize("NFKC").trim()
+    // Casual scheduling corrections often end in an emoji or Chinese question particle.
+    // Normalize the conversational wrapper only; never remove date/time evidence.
+    .replace(/(?:[\p{Extended_Pictographic}\uFE0F\s])+$/gu,"").trim()
+    .replace(/(?:呢|呀|啊|哦|喔|噢|哈)(?=[。.!?！？\s]*$)/u,"")
+    .replace(/^(?:sorry|抱歉|不好意思|对不起|對不起)[，,：:\s]+/iu,"")
     .replace(/^(?:yes|please|ok(?:ay)?|baik|boleh)[,\s]+/iu,"")
     .replace(/(?:[,\s]+(?:please|pls|thanks|thank you|ya|ok(?:ay)?(?:\s+ma)?|terima kasih|boleh)|[，,\s]*(?:谢谢|謝謝|可以吗|可以嗎|可以的))[。.!?！？\s]*$/iu,"").trim();
 }

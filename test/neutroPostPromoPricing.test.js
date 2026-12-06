@@ -383,3 +383,42 @@ test("Server uses only the original promotion selector and queue for First Trial
   assert.ok(source.includes("secondaryAiConversation ? secondaryAiMediaQueue : whatsappResultMediaQueue"));
   assert.ok(source.includes('channel === "whatsapp" && /^neutro'));
 });
+
+
+test("Regular-price enquiries independently use customer history, not trial media or an invented rate",()=>{
+  const {resolveRegularPriceReply,isExplicitNormalPriceQuestion}=require("../src/utils/repeatVisitPriceReply");
+  const configured=[{name:"脉冲波调理",priceRange:""},{name:"3D 小颜术",priceRange:"Normal Price RM888; promotional amount from active promotions"}];
+  const aliases=[{alias:"Pulse Wave",officialService:"脉冲波调理"},{alias:"黄金脉冲技术",officialService:"脉冲波调理"}];
+  const turn=(role,content,ago)=>({role,content,pricingCreatedAtMs:now-ago,pricingDeliveredBotMessage:role==="assistant"});
+  for(const customerText of ["Normal price how much","1st trial is rm388, normal price is?","原价多少钱？"]){
+    const history=[turn("user","我想了解黄金脉冲技术",60000),
+      turn("assistant","The First Trial promotional price for Pulse Wave treatment is RM388",30000),
+      turn("user",customerText,1000)];
+    const result=resolveRegularPriceReply({customerText,conversationHistory:history,services:configured,serviceAliases:aliases,language:"en",now});
+    assert.equal(result?.mode,"information_review",customerText);
+    assert.doesNotMatch(result.reply,/RM\s*(?:388|688|888)/iu);
+  }
+  const text="3D 小颜术 normal price how much";
+  const result=resolveRegularPriceReply({customerText:text,conversationHistory:[turn("user",text,1000)],
+    services:configured,draft:"The regular price for 3D 小颜术 is RM888",language:"en",now});
+  assert.equal(result?.mode,"regular_quote");
+  assert.match(result.reply,/RM888/u);
+  const conflict=resolveRegularPriceReply({customerText:text,conversationHistory:[turn("user",text,1000)],
+    services:configured,staffPriceConflict:true,language:"en",now});
+  assert.equal(conflict?.mode,"information_review");
+  for(const text of ["How much is the promotion?","What is the first trial price?","I don't need the normal price","Can I book at 11am?"]){
+    assert.equal(isExplicitNormalPriceQuestion(text),false,text);
+    assert.equal(resolveRegularPriceReply({customerText:text,services:configured,now}),null,text);
+  }
+});
+
+test("Regular-price responses remain text-only at the final promotion boundary",()=>{
+ const {finalizePricingMediaAuthority}=require("../src/utils/finalPricingMediaAuthority");
+ for(const mode of ["regular_quote","information_review"]){
+   const plan=finalizePricingMediaAuthority({authorityRequired:true,
+     approvedDecision:{type:"price",treatment:"脉冲波调理",prices:[{name:"Main offer",price:"RM388"}]},
+     repeatVisitPriceReply:{mode,treatment:"脉冲波调理"},reply:"The regular price needs confirmation."});
+   assert.equal(plan.decision,null);
+   assert.equal(plan.reason,"subsequent_session_text_only");
+ }
+});
