@@ -12,6 +12,14 @@ const PRICE_WORDS = /(?:价钱|價錢|价格|價格|价位|價位|收费|收費|
 const TOPIC_RESET = /(?:换个(?:疗程|療程|护理|護理)|換個(?:療程|护理|護理)|改聊|换话题|換話題|另外想(?:了解|问|問)(?:别的|別的|其他)|不要(?:这个|這個)(?:疗程|療程|护理|護理)|(?:不要|不想做|不考虑|不考慮|没兴趣|沒興趣)\s*(?:3D|9D)(?:\s*小颜术|\s*逆龄)?|不想(?:做|了解)(?:这个|這個)(?:疗程|療程|护理|護理)|\b(?:switch\s+treatment|another\s+treatment|different\s+treatment|not\s+interested\s+in\s+this\s+treatment|stop|unsubscribe)\b)/iu;
 const MAX_SESSION_AGE_MS = 3 * 60 * 60 * 1000;
 
+// An explicit normal-rate question is not permission to repeat a trial offer.
+// Keep this narrow: "per session" by itself can still refer to the current trial.
+function isExplicitNormalPriceQuestion(text) {
+  const value=String(text||"").normalize("NFKC").trim();
+  return /(?:\b(?:normal|regular|standard|original)\s+(?:session\s+)?(?:price|rate|fee)\b|正常[价價]|原[价價]|\bharga\s+(?:asal|biasa|normal)\b)/iu.test(value) &&
+    /(?:[?？]|\bhow\s+much\b|多少钱|多少錢|几多钱|幾多錢|多少|\bberapa\b)/iu.test(value);
+}
+
 function hasExplicitSubsequentPriceEvidence(text) {
   const value=String(text||"").trim();
   return SECOND_VISIT.test(value) && PRICE_WORDS.test(value) && hasExplicitPriceRequest(value);
@@ -131,4 +139,4 @@ function resolveRepeatVisitPriceReply({
   return { treatment: selected, reply };
 }
 
-module.exports = { resolveRepeatVisitPriceReply, hasExplicitSubsequentPriceEvidence };
+module.exports = { resolveRepeatVisitPriceReply, hasExplicitSubsequentPriceEvidence, isExplicitNormalPriceQuestion };
