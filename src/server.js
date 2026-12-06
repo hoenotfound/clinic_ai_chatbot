@@ -55,7 +55,7 @@ const { improveRepeatedPriceClarification } = require("./utils/repeatedPriceClar
 const { resolveNeutroPelvicPackageComparison } = require("./utils/neutroPelvicPackageComparison");
 const { resolveNeutroSubsequentPricing } = require("./services/neutroSubsequentPricingService");
 const {selectVerifiedSpecialReply}=require("./utils/verifiedSpecialReply");
-const { resolveRepeatVisitPriceReply } = require("./utils/repeatVisitPriceReply");
+const { resolveRepeatVisitPriceReply, isExplicitNormalPriceQuestion } = require("./utils/repeatVisitPriceReply");
 const { appendRequestedBusinessFacts,correctUnsupportedBranchReply,
   confirmedSingleBranchLocationAnswer, verifyLocationDraft, isBusinessLocationQuestion } =
   require("./utils/verifiedPricingBusinessFacts");
@@ -2867,8 +2867,21 @@ async function processIncomingMessage(
         services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
         promotions:clinicConfig.promotions,
       });
+    // A verified Pulse Wave normal-rate request must not authorize the trial
+    // quote or its graphic. Reuse the existing subsequent-price handoff below.
+    const normalPulsePriceRequest = naturalReplyAuthority && !twoTreatmentQuote &&
+      !flagged && !bookingReady && !keywordReason && !urgentSafety && !marketingStopQuestion &&
+      !isActiveSafetyConcern(text) && !hasClinicalMediaRisk(text) && !isExplicitStaffRequest(text) &&
+      isExplicitNormalPriceQuestion(text) &&
+      (selectedPricingApproval.decision?.treatment === "脉冲波调理" ||
+        resolveRepeatVisitPriceReply({
+          customerText:text,conversationHistory:commercialHistory,
+          services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
+          language:mediaLanguage,modelPricingStage:"subsequent_session",allowDirectNamedService:true,
+        })?.treatment === "脉冲波调理");
     const pricingApproval = staffPriceConflict
-      ? {decision:null,reason:"conflicting_staff_quote"} : selectedPricingApproval;
+      ? {decision:null,reason:"conflicting_staff_quote"} : normalPulsePriceRequest
+      ? {decision:null,reason:"normal_rate_requires_confirmation"} : selectedPricingApproval;
     const approvedPricingDecision = pricingApproval.decision;
     // Only a fully approved recovery may correct the turn's treatment.
     // Downstream duration, booking guard and result-media selection consume
@@ -3297,7 +3310,8 @@ async function processIncomingMessage(
             customerText: text, conversationHistory: commercialHistory,
             services: clinicConfig.services, serviceAliases: clinicConfig.serviceAliases,
             promotions: clinicConfig.promotions, language: mediaLanguage,
-            modelPricingStage,
+            modelPricingStage: normalPulsePriceRequest ? "subsequent_session" : modelPricingStage,
+            verifiedNormalPriceTreatment: normalPulsePriceRequest ? "脉冲波调理" : null,
           })
         : resolveRepeatVisitPriceReply({
             customerText: text, conversationHistory: commercialHistory,
