@@ -327,7 +327,7 @@ function hasUnsupportedOutcomePromise(reply) {
 }
 function isSafeUnquotedReply(reply) {
   const text=String(reply||"").trim();
-  if(!text || hasTreatmentPriceContent(text) || scanMyrAmounts(text).length ||
+  if(!text || scanMyrAmounts(text).length ||
       MEDIA_SEND_PROMISE.test(text) ||
       hasComplimentaryPriceClaim(text)) return false;
   // Unprefixed small amounts and spelled-out monetary claims are not
@@ -342,7 +342,9 @@ function isSafeUnquotedReply(reply) {
   // promise or an unverified payment/booking claim.
   if (hasClinicalMediaRisk(text) || hasUnsupportedOutcomePromise(text)) return false;
   const neutral=text.replace(/(?:[价價][钱錢格位]|收[费費]|[费費]用|\b(?:price|pricing|costs?|fees?|charges?|rates?|harga|bayaran|caj|kos)\b)/giu," ");
-  if(hasCommercialReplyContent(neutral))return false;
+  // A neutral mention of cost is not a quotation (e.g. "the price is a concern").
+  // Retain amount, voucher, offer, free, media and safety checks on the remainder.
+  if(hasTreatmentPriceContent(neutral)||hasCommercialReplyContent(neutral)||checkUnfulfilledPriceQuote(text).changed)return false;
   return !require("./unconfirmedMediaPromiseGuard").guardUnconfirmedMediaPromise(text).changed;
 }
 // Strictly scoped to the configured introductory offer. Permit natural
@@ -387,14 +389,22 @@ function allowsApprovedPromotionWithoutTextQuote({reply,decision}={}){
     isSafeUnquotedReply(reply);
 }
 function nonPriceExplanation(reply,{strictClaims=false}={}) {
-  const clauses = String(reply || "").split(/\n+|(?<=[。！？!?])\s*/u);
-  const kept = clauses.map((line) => line.trim()).filter((line) =>
-    line && !MEDIA_SEND_PROMISE.test(line) &&
-    (!strictClaims || (!hasComplimentaryPriceClaim(line) && !hasUnsupportedOutcomePromise(line) && !hasClinicalMediaRisk(line) &&
-      !scanMyrAmounts(line).length && !require("./unconfirmedMediaPromiseGuard").claimsMediaWasOrWillBeSent(line))) &&
-    !hasCommercialReplyContent(line) && !hasTreatmentPriceContent(line) &&
-    !/(?:[价價][钱錢格位]|收费|收費|费用|費用|原价|原價|优惠|優惠|折扣|voucher|discount|\b(?:price|pricing|cost|harga|promosi)\b)/iu.test(line)
-  );
+  const clauses = String(reply || "").split(strictClaims
+    ? /\n+|(?<=[。！？!?])\s*|(?<=\.)\s+/u
+    : /\n+|(?<=[。！？!?])\s*/u);
+  const kept = clauses.map(line=>line.trim()).filter(line=>{
+    if(!line||MEDIA_SEND_PROMISE.test(line))return false;
+    if(strictClaims){
+      // Preserve safe conversational wording about cost, assessment or care.
+      // A pricing rejection does not by itself invalidate the whole sentence.
+      if(isSafeUnquotedReply(line))return true;
+      if(hasComplimentaryPriceClaim(line)||hasUnsupportedOutcomePromise(line)||
+        hasClinicalMediaRisk(line)||scanMyrAmounts(line).length||
+        require("./unconfirmedMediaPromiseGuard").claimsMediaWasOrWillBeSent(line))return false;
+    }
+    return !hasCommercialReplyContent(line)&&!hasTreatmentPriceContent(line)&&
+      !/(?:[价價][钱錢格位]|收费|收費|费用|費用|原价|原價|优惠|優惠|折扣|voucher|discount|\b(?:price|pricing|cost|harga|promosi)\b)/iu.test(line);
+  });
   // Only remove a dangling menu introduction AFTER commercial cleanup.
   // A heading followed by retained inclusions (e.g. Package A 包含：) is
   // meaningful context, not an empty price heading. Leave legacy unchanged.
@@ -722,7 +732,7 @@ function ensureVerifiedPriceReply({
     // unsolicited numeric price or a promise of promotional media that may
     // never pass the provider's separate delivery checks.
     const mediaPromise = MEDIA_SEND_PROMISE.test(original);
-    const unsolicitedAmount = hasTreatmentPriceContent(original);
+    const unsolicitedAmount = hasTreatmentPriceContent(original) && !(aiFirstReplyAuthority && isSafeUnquotedReply(original));
     const verifiedFreeInvitation = aiFirstReplyAuthority &&
       hasOnlyVerifiedComplimentaryAssessmentClaims(original,language,
         clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true);
