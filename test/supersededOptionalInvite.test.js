@@ -12,6 +12,12 @@ test("a later explicit price question removes only the optional appointment invi
  assert.equal(supersededOptionalInvite({parts,newerText:"Whats the price again"})?.reply,"Got it! Our practitioner will cover the full body and tailor the focus across your areas during the session 😊");
  assert.equal(supersededOptionalInvite({parts,newerText:"Price"})?.reply,parts.prefix);
  assert.equal(supersededOptionalInvite({parts,newerText:"How long?"}),null);
+ for(const prefix of ["Useful explanation.","Got it! Our practitioner will cover the full body 😊","Useful explanation!\nAnother useful fact."]){
+   for(const separator of [" ","\n"]){
+     const parts=optionalInviteParts({reply:prefix+separator+"Would weekdays or weekends be more convenient for you?",customerText,history});
+     assert.equal(supersededOptionalInvite({parts,newerText:"Price"})?.reply,prefix);
+   }
+ }
  const pure=optionalInviteParts({reply:"Would weekdays or weekends be more convenient for you?",customerText,history});
  assert.ok(pure);assert.equal(supersededOptionalInvite({parts:pure,newerText:"Price"})?.reply,"");
 });

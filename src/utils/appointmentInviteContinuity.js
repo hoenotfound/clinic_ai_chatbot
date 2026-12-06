@@ -191,14 +191,16 @@ function optionalInviteParts({reply,customerText,history=[]}={}) {
   if(!prompt||!isTreatmentScopeQuestion(prompt.content))return null;
   // A separable final invitation is the only text we can safely discard.
   // Allow a preceding sentence boundary, newline, or standalone emoji.
-  const match=/(?:^|(?<=[.!。！?？])\s+|\n+|(?<=\p{Extended_Pictographic})\s+)([^\n.!。！？?]+[?？])\s*$/u.exec(original);
+  // Prefer the last valid boundary, not an earlier sentence before a
+  // factual explanation ending in an emoji.
+  const match=/^([\s\S]*(?:[.!。！?？\p{Extended_Pictographic}]\s+|\n+))?([^\n.!。！？?]+[?？])\s*$/u.exec(original);
   if(!match)return null;
-  const question=match[1].trim();
+  const question=match[2].trim();
   if(/[0-9]|(?:\b(?:RM|MYR|price|cost|fee|harga|payment|deposit|confirm(?:ed|ation)?|cancel|reschedule|booked|reserved|existing|already)\b|价格|價格|价钱|價錢|费用|費用|付款|订金|訂金|确认|確認|取消|改期)/iu.test(question))return null;
   const optional=isVerifiedSchedulingPrompt(question)||
     /^(?:would you like to (?:check out a day to come in|come in|visit|arrange a visit|make an appointment|book)|(?:would|are) (?:weekdays?|weekends?)\b)[^?？]*[?？]$/iu.test(question);
   if(!optional)return null;
-  return {prefix:original.slice(0,match.index).trim(),original};
+  return {prefix:(match[1]||"").trim(),original};
 }
 function supersededOptionalInvite({parts,newerText}={}) {
   if(!parts||!isStandalonePriceQuestion(newerText)||!hasExplicitPriceRequest(newerText))return null;
