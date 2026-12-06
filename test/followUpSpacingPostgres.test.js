@@ -229,12 +229,19 @@ test(
         activatedAt,
       });
       assert.ok(dueAt);
+      const scopedOptions={delayMinutes:delays,triggerMode:"all",activatedAt,contactIds:[]};
+      assert.equal(await followUpRepo.getNextCandidateDueAt(scopedOptions),null);
+      assert.deepEqual(await followUpRepo.findCandidates(scopedOptions),[]);
+
       const dueInHours =
         (new Date(dueAt).getTime() - Date.now()) / (60 * 60 * 1000);
       assert.ok(
         dueInHours > 4.9 && dueInHours < 5.1,
         `expected Step 2 about 5 hours from now, got ${dueInHours}`
       );
+
+      const futureContact=(await client.query("SELECT id FROM contacts ORDER BY id LIMIT 1")).rows[0].id;
+      assert.ok(await followUpRepo.getNextCandidateDueAt({...scopedOptions,contactIds:[futureContact]}));
 
       const prematureClaim = await followUpRepo.saveIfStillEligible({
         contactId: 1,
@@ -285,6 +292,9 @@ test(
       });
       assert.equal(dueCandidates.length, 1);
       assert.equal(Number(dueCandidates[0].next_follow_up_step), 2);
+
+      assert.equal((await followUpRepo.findCandidates({...scopedOptions,contactIds:[1]})).length,1);
+      assert.deepEqual(await followUpRepo.findCandidates({...scopedOptions,contactIds:[2147483647]}),[]);
 
       const claim = await followUpRepo.saveIfStillEligible({
         contactId: 1,

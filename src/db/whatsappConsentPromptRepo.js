@@ -1,4 +1,5 @@
 "use strict";
+const { normalizeContactIds } = require("../utils/contactScopedWorker");
 
 const { pool } = require("./db");
 const { CONVERSATION_LOCK_NAMESPACE } = require("./conversationLock");
@@ -17,13 +18,14 @@ const SAFETY_WINDOW_MINUTES = 10;
 // original latest-message, consent, appointment and delivery checks below.
 // Only seed contacts with an inbound inside the exact source-time window.
 // Never use stored creation time as a proxy for a delayed provider timestamp.
-const CONSENT_SEED_SQL = `
+const consentSeedSql = (contactIds) => `
 WITH consent_seed AS MATERIALIZED (
  SELECT DISTINCT step3.contact_id
  FROM messages step3
  JOIN messages seed_anchor ON seed_anchor.id=step3.automated_follow_up_for_message_id
   AND seed_anchor.contact_id=step3.contact_id
  WHERE step3.role='assistant'
+  ${contactIds ? 'AND step3.contact_id = ANY($6::int[])' : ''}
   AND step3.is_automated_follow_up=true
   AND step3.automated_follow_up_for_message_id IS NOT NULL
   AND step3.automated_follow_up_step=3
@@ -39,8 +41,8 @@ WITH consent_seed AS MATERIALIZED (
 
 // Shared eligibility body: discovery uses a bounded seed; claim checks only
 // the originally selected contact under its conversation lock.
-function candidateSql({ contactOnly = false } = {}) {
- return `${contactOnly ? "" : CONSENT_SEED_SQL}
+function candidateSql({ contactOnly = false, contactIds } = {}) {
+ return `${contactOnly ? "" : consentSeedSql(contactIds)}
 SELECT
  c.id AS contact_id,c.whatsapp_number,c.reply_language_preference, lead.id AS lead_id,
  lead.treatment_interest AS service_name, inbound.id AS inbound_id,
@@ -139,7 +141,8 @@ const CLAIM_CANDIDATES_SQL = candidateSql({contactOnly:true});
 
 // A timer restart must not lose pending retries. This is a read-only
 // scheduling query; the normal eligibility checks are repeated at claim time.
-async function nextDeferredRetryAt({ activatedAt, now=new Date() }, database=pool) {
+async function nextDeferredRetryAt({ contactIds, activatedAt, now=new Date() }, database=pool) {
+  contactIds = normalizeContactIds(contactIds);
   const result=await database.query(`
     SELECT MIN(p.retry_after) AS due_at
     FROM whatsapp_consent_prompts p
@@ -151,19 +154,21 @@ async function nextDeferredRetryAt({ activatedAt, now=new Date() }, database=poo
       ORDER BY created_at DESC,id DESC LIMIT 1
     ) inbound ON true
     WHERE p.status='deferred' AND p.attempts<3
+      ${contactIds ? 'AND p.contact_id = ANY($3::int[])' : ''}
       AND p.retry_after IS NOT NULL
       AND p.retry_after>=$2::timestamptz
       AND p.retry_after<inbound.source_at + interval '23 hours 50 minutes'
       AND anchor.created_at >= $1::timestamptz
       AND c.channel='whatsapp' AND c.whatsapp_opt_out_at IS NULL
       AND c.whatsapp_marketing_opt_out_at IS NULL`,
-    [activatedAt,new Date(now).toISOString()]);
+    [activatedAt,new Date(now).toISOString(), ...(contactIds ? [contactIds] : [])]);
   return result.rows?.[0]?.due_at || null;
 }
 
-async function listCandidates({ activatedAt, triggerMode, pricingEnabled = false, pricingActivation = null, now = new Date() }, database = pool) {
-  const result = await database.query(CANDIDATES_SQL,
-    [activatedAt,triggerMode,new Date(now).toISOString(),pricingEnabled,pricingActivation]);
+async function listCandidates({ contactIds, activatedAt, triggerMode, pricingEnabled = false, pricingActivation = null, now = new Date() }, database = pool) {
+  contactIds = normalizeContactIds(contactIds);
+  const result = await database.query(candidateSql({contactIds}),
+    [activatedAt,triggerMode,new Date(now).toISOString(),pricingEnabled,pricingActivation, ...(contactIds ? [contactIds] : [])]);
   return result.rows;
 }
 

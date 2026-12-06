@@ -127,12 +127,12 @@ async function sendOne(candidate,settings,now=new Date()) {
   return status==="accepted";
 }
 
-async function runFinalConsentPrompts(settings,now=new Date()) {
+async function runFinalConsentPrompts(settings,now=new Date(),{contactIds}={}) {
   if (settings?.consentRequest?.enabled!==true || settings.steps.length<3 ||
       !activationCutoff(settings)) return null;
   const candidates=await repo.listCandidates({
     activatedAt:activationCutoff(settings),
-    triggerMode:settings.triggerMode,...pricingCoordination(settings),now,
+    triggerMode:settings.triggerMode,...pricingCoordination(settings),now,contactIds,
   });
   let next=null;
   for (const candidate of candidates) {
@@ -158,7 +158,7 @@ async function runFinalConsentPrompts(settings,now=new Date()) {
   // Reconstruct the earliest durable retry after Render restarts. A deferred
   // row is hidden from ordinary candidates until its backoff expires.
   const deferredDue=await repo.nextDeferredRetryAt({
-    activatedAt:activationCutoff(settings),now,
+    activatedAt:activationCutoff(settings),now,contactIds,
   });
   if(deferredDue&&(!next||Date.parse(deferredDue)<Date.parse(next))) {
     next=new Date(deferredDue).toISOString();

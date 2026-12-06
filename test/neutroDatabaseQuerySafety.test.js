@@ -113,13 +113,14 @@ test("primary follow-ups ignore only proven CRM-only pipeline updates", () => {
 
 test("follow-up realtime subscriptions coalesce events but retain pipeline/config safeguards", () => {
   const source = fs.readFileSync(path.join(__dirname, "../src/services/followUpService.js"), "utf8");
-  assert.match(source, /createCoalescedImmediateWake/);
+  assert.match(source, /createContactScopedWorker/);
+  assert.match(source, /wakeContact\(payload\?\.contactId\)/);
   assert.match(source, /followUpChangeRequiresWake\(payload\)/);
   assert.match(source, /realtimeEvents\.subscribe\("pipeline_changed", \(payload\) => \{/);
   assert.match(source, /recordWorkerWake\("primary", "pipeline_changed", payload,/);
   assert.match(source, /if \(!primaryPipelineChangeRequiresWake\(payload\)\)/);
   assert.match(source, /recordWorkerWake\("primary", "pipeline_changed", payload, "ignored"\)/);
-  assert.match(source, /wakeForRealtimeStateChange\(\) \? "queued" : "coalesced"/);
+  assert.match(source, /wakeForRealtimeStateChange\(payload\) \? "queued" : "coalesced"/);
   assert.match(source, /policyHoldRepo\.releaseAll\(\)/);
   assert.match(source, /wakeAutomatedFollowUps\(0\)/);
 });

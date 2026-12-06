@@ -1,4 +1,5 @@
 "use strict";
+const { normalizeContactIds } = require("../utils/contactScopedWorker");
 const {deliveryOnlySql,deliveryOnlyAttentionSql}=require("../utils/whatsappSecondaryDeliveryOnly");
 // Standalone Neutro pricing reminder. Never depends on Follow-up 3 or
 // changes the existing follow-up scheduler's customer/marketing eligibility.
@@ -14,7 +15,7 @@ const { acceptedNormalOutboundSql } = require("../utils/normalOutboundProofSql")
 // enquiry. No separate treatment-specific marketing consent record is
 // required in this customer-service-window path. Never bypass opt-outs,
 // sender ownership, service-window expiry, or pre-send delivery checks.
-function buildEligibleSql(){return `
+function buildEligibleSql(contactIds){return `
 WITH latest_inbound AS (
   SELECT DISTINCT ON (m.contact_id)
     m.id, m.contact_id, m.created_at,
@@ -152,6 +153,7 @@ LEFT JOIN LATERAL (
   ORDER BY ad_inbound.created_at DESC,ad_inbound.id DESC LIMIT 1
 ) verified_ad ON TRUE
 WHERE c.channel='whatsapp' AND c.whatsapp_number IS NOT NULL
+  ${contactIds ? 'AND c.id = ANY($3::int[])' : ''}
   AND c.mode='ai' AND c.takeover_by IS NULL
   AND (${followUpAttentionAllowedSql("c")} OR ${deliveryOnlyAttentionSql("c")})
    AND ${pendingAcceptedAppointmentAllowedSql("c")}
@@ -246,9 +248,10 @@ ORDER BY inbound.source_at ASC,c.id ASC LIMIT 500
 `;}
 const ELIGIBLE_SQL=buildEligibleSql();
 
-async function listCandidates({senderKeys,activatedAt},database=pool){
+async function listCandidates({senderKeys,activatedAt,contactIds},database=pool){
+  contactIds = normalizeContactIds(contactIds);
   if(!senderKeys.length || !Number.isFinite(Date.parse(activatedAt)))return[];
-  const result=await database.query(buildEligibleSql(),[senderKeys,activatedAt]);
+  const result=await database.query(buildEligibleSql(contactIds),[senderKeys,activatedAt,...(contactIds ? [contactIds] : [])]);
   return result.rows||[];
 }
 

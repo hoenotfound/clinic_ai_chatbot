@@ -4398,3 +4398,27 @@ test("missing-video fallback is judged by the final safe copy rather than an uns
   assert.match(claimed.content, /轮廓|臉型|脸型/u);
   assert.doesNotMatch(claimed.content, /没有恢复期|沒有恢復期/u);
 });
+
+test('a targeted sweep passes the contact scope to every reminder lane and retains durable retry discovery',async t=>{
+  enableTool();
+  const pricing=require('../src/services/pricingReminderService');
+  const consent=require('../src/services/whatsappConsentPromptService');
+  const standalone=require('../src/services/standalonePricingReminderService');
+  const captured=[];
+  function stub(object,key,fn){const old=object[key];object[key]=fn;t.after(()=>object[key]=old);}
+  stub(followUpRepo,'findCandidates',async options=>{captured.push(options.contactIds);return [];});
+  stub(followUpRepo,'getNextCandidateDueAt',async options=>{captured.push(options.contactIds);return null;});
+  stub(followUpRepo,'markStaleClaimsUnconfirmed',async()=>assert.fail('event must not sweep unrelated stale claims'));
+  stub(followUpRepo,'getNextStaleClaimDueAt',async()=> '2030-01-01T00:00:00Z');
+  stub(pricing,'runPricingReminders',async(_,__,scope)=>{captured.push(scope.contactIds);return null;});
+  stub(consent,'runFinalConsentPrompts',async(_,__,scope)=>{captured.push(scope.contactIds);return null;});
+  stub(standalone,'runOnce',async(_,scope)=>{captured.push(scope.contactIds);return null;});
+  const result=await runAutomatedFollowUps({contactIds:[21,22]});
+  assert.deepEqual(captured,Array.from({length:5},()=>[21,22]));
+  assert.equal(result.nextRecoveryAt,'2030-01-01T00:00:00Z');
+  standalone.runOnce=async()=>{throw Error('temporary pricing read failure');};
+  const beforeRetry=Date.now();
+  const retry=await runAutomatedFollowUps({contactIds:[21]});
+  assert.ok(Date.parse(retry.nextDueAt)>=beforeRetry+60000);
+  assert.ok(Date.parse(retry.nextDueAt)<=Date.now()+60000);
+});

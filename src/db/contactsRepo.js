@@ -335,23 +335,25 @@ function senderAwareInboxReadsEnabled() {
   return process.env.WHATSAPP_MULTI_NUMBER_READ_ENABLED === "true";
 }
 
-async function getContactById(id) {
-  const result = await pool.query(senderAwareInboxReadsEnabled() ?
+async function getContactById(id, {includeAutomaticMediaReview = false, database = pool, env = process.env} = {}) {
+  const reviewColumn = includeAutomaticMediaReview
+    ? `, ${automaticMediaReviewAllowedSql(env)} AS automatic_media_review_allowed` : "";
+  const result = await database.query(senderAwareInboxReadsEnabled() ?
     "SELECT c.*, sa.sender_key AS whatsapp_sender_key, " +
     "sa.display_name AS whatsapp_sender_display_name, " +
     "sa.meta_phone_number_id AS whatsapp_sender_phone_number_id, " +
-    "sa.meta_account_id AS whatsapp_sender_account_id " +
+    "sa.meta_account_id AS whatsapp_sender_account_id" + reviewColumn + " " +
     "FROM contacts c " +
     "LEFT JOIN whatsapp_sender_conversations sc ON sc.contact_id = c.id AND sc.state = 'bound' " +
     "LEFT JOIN whatsapp_sender_accounts sa ON sa.id = sc.sender_id " +
-    "WHERE c.id = $1" : "SELECT * FROM contacts WHERE id = $1", [id]
+    "WHERE c.id = $1" : includeAutomaticMediaReview ? "SELECT c.*" + reviewColumn + " FROM contacts c WHERE c.id = $1" : "SELECT * FROM contacts WHERE id = $1", [id]
   );
   const contact = result.rows[0] || null;
   // After primary sender adoption, a feature-flag rollback must still
   // return the VERIFIED sender identity. A bare sender ID with no key is
   // indistinguishable from the secondary sender to outbound routing.
   if (contact?.whatsapp_sender_id != null && !contact.whatsapp_sender_key) {
-    const owner = await pool.query(
+    const owner = await database.query(
       "SELECT sender_key,display_name,meta_phone_number_id,meta_account_id,state " +
       "FROM whatsapp_sender_accounts WHERE id=$1",
       [contact.whatsapp_sender_id]
@@ -367,6 +369,10 @@ async function getContactById(id) {
     contact.whatsapp_sender_state = owner.rows[0].state;
   }
   return contact;
+}
+
+async function getContactForAutomaticMedia(id, options = {}) {
+  return getContactById(id, {...options, includeAutomaticMediaReview: true});
 }
 
 // Fail closed for optional automatic images. An unresolved clinical question
@@ -445,10 +451,8 @@ async function hasPendingClinicalAiReview(id) {
   }
 }
 
-async function canSendAutomaticReviewMedia(id,{database=pool,env=process.env}={}) {
-  try {
-    const result = await database.query(
-      `SELECT (
+function automaticMediaReviewAllowedSql(env) {
+  return `(
          c.mode = 'ai'
          AND (
            c.needs_attention = false OR (
@@ -462,7 +466,13 @@ async function canSendAutomaticReviewMedia(id,{database=pool,env=process.env}={}
              AND r.status = 'pending'
              AND r.category <> 'information'
          )
-       ) AS allowed
+       )`;
+}
+
+async function canSendAutomaticReviewMedia(id,{database=pool,env=process.env}={}) {
+  try {
+    const result = await database.query(
+      `SELECT ${automaticMediaReviewAllowedSql(env)} AS allowed
        FROM contacts c WHERE c.id = $1`,
       [id]
     );
@@ -1913,6 +1923,7 @@ module.exports = {
   getOrCreateChannelContact,
   getContactById,
   canSendAutomaticReviewMedia,
+  getContactForAutomaticMedia,
   hasPendingClinicalAiReview,
   getTcmReviewEvidence,
   updateContactName,
