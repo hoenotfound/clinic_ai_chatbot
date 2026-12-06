@@ -383,3 +383,22 @@ test("Server uses only the original promotion selector and queue for First Trial
   assert.ok(source.includes("secondaryAiConversation ? secondaryAiMediaQueue : whatsappResultMediaQueue"));
   assert.ok(source.includes('channel === "whatsapp" && /^neutro'));
 });
+
+
+test("Pulse Wave normal price uses existing staff confirmation, not trial media or an unverified rate", async () => {
+  const resolve = createNeutroSubsequentPricingService({
+    wasMediaRecentlySent: async () => { throw new Error("No promotion lookup needed"); },
+    hasRecentAcceptedPackageSuggestion: async () => { throw new Error("No package lookup needed"); },
+  });
+  for (const customerText of ["Normal price how much", "1st trial is rm388, normal price is?", "原价多少钱？"]) {
+    const result = await resolve(params(customerText, {
+      services: [{name:"脉冲波调理", priceRange:""}],
+      conversationHistory: [],
+      verifiedNormalPriceTreatment:"脉冲波调理",
+      language:"en",
+    }));
+    assert.equal(result?.mode,"staff_handoff");
+    assert.equal(result?.treatment,"脉冲波调理");
+    assert.doesNotMatch(result.reply,/RM\s*(?:388|688|888)/iu);
+  }
+});
