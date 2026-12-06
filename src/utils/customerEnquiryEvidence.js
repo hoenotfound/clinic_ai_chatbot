@@ -232,6 +232,8 @@ function isFirstTrialAmountQuestion(customerText) {
 // objections, future offers and questions about duration or recovery.
 function isGenericEnglishAmountQuestion(value) {
   const text=String(value||"").normalize("NFKC").trim();
+  // A repeat request is still a current amount question, not a subsequent-session quote.
+  if(text.length<=115 && /^(?:what(?:['’]?s| is| are)\s+(?:(?:the|your)\s+)?(?:price|cost|fee|rate)s?|(?:the\s+)?(?:price|cost|fee|rate)s?|how much(?: is it)?)\s+again[\s?？.!！]*$/iu.test(text))return true;
   return text.length<=115 &&
     /^(?:(?:and|so|please|may i ask)[, ]+)?(?:(?:what(?:'s| is| are)\s+(?:(?:the|your)\s+)?(?:prices?|costs?|fees?|charges?|rates?)(?:\s+like)?|(?:can|could|may)\s+i\s+(?:know|ask|find out|have|get)(?:\s+about)?\s+(?:(?:the|your)\s+)?(?:prices?|pricing|costs?|fees?|charges?|rates?)|(?:can|could|would)\s+you\s+(?:tell|show|send|share|give)\s+me\s+(?:(?:the|your)\s+)?(?:prices?|pricing|costs?|fees?|charges?|rates?)|(?:prices?|costs?|fees?|charges?|rates?)\s+please|(?:charges?|fees?|costs?|rates?)\s*[?？]|how\s+much\s+(?:is it|does it cost|do you charge)))(?:\s+please)?[\s?？.!！]*$/iu.test(text);
 }

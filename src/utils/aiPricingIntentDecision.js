@@ -898,9 +898,17 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
   const blocked=value=>RESET.test(value)||REFUSAL.test(value)||AD_NEGATED_TOPIC.test(value)||
     AD_BROAD_TOPIC.test(value)||SPECIFIC_ADMIN_FEE.test(value)||
     hasFuturePromotionPermissionWithoutPrice(value);
+  // Verified, readable staff participation can preserve an existing topic.
+  // It cannot establish a treatment on its own or authorize a price.
+  const safeStaffBridge=t=>isVerifiedStaffTurn(t) && t.pricingVerifiedStaffText===true &&
+    !t.pricingBusinessAppPlaceholder && !t.verifiedOutboundImageUrl &&
+    Boolean(pricingMessageText(t).trim()) &&
+    !/\[unsupported|message deleted/iu.test(pricingMessageText(t)) &&
+    !hasClinicalMediaRisk(pricingMessageText(t)) && !blocked(pricingMessageText(t)) &&
+    !hasCommercialReplyContent(pricingMessageText(t)) && !hasTreatmentPriceContent(pricingMessageText(t));
   for(let i=end-1;i>floor;i--){
     const bot=turns[i],copy=pricingMessageText(bot).trim();
-    if(isVerifiedStaffTurn(bot)) return null;
+    if(isVerifiedStaffTurn(bot)){if(!safeStaffBridge(bot))return null;continue;}
     if(bot?.role==="user" && (blocked(copy)||hasClinicalMediaRisk(copy))) return null;
     if(bot?.role!=="assistant" || bot.pricingDeliveredBotMessage!==true ||
        bot.verifiedOutboundImageUrl || !namesOf(bot).length) continue;
@@ -911,14 +919,22 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
     const treatment=names[0];
     // Intervening neutral acknowledgements, contextual questions, delivered
     // same-service images or follow-ups do not supply new treatment authority.
+    let openQuestion=/[?？]/u.test(copy);
     for(const t of turns.slice(i+1,end)){
       const value=pricingMessageText(t).trim(), mentioned=namesOf(t);
-      if(isVerifiedStaffTurn(t) || !value || blocked(value)) return null;
+      if(!value || blocked(value)) return null;
+      if(isVerifiedStaffTurn(t)){
+        if(!safeStaffBridge(t)||mentioned.some(n=>n!==treatment))return null;
+        continue;
+      }
       if(t.role==="user"){
         if(hasClinicalMediaRisk(value)||mentioned.some(n=>n!==treatment) || isGreetingOrLanguageOnly(value) ||
            (UNRELATED.test(value)&&!isBriefLocationHoursQuestion(value)) ||
            !(ack(value)||mentioned.includes(treatment)||BRIDGE.test(value)||
-             isBriefLocationHoursQuestion(value)||hasCurrentPriceAmountRequest(value))) return null;
+             isBriefLocationHoursQuestion(value)||hasCurrentPriceAmountRequest(value)||
+             (openQuestion && value.length<=100 && !/[?？]/u.test(value) &&
+               !hasExplicitPackageOptionsRequest(value) && !hasExplicitPriceRequest(value)))) return null;
+        openQuestion=false;
         continue;
       }
       if(t.role!=="assistant" || !(t.pricingDeliveredBotMessage===true ||
@@ -928,6 +944,7 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
         mentioned.length===1 && mentioned[0]==="1对1体态评估" &&
         /(?:安排|先|邀请|邀請|预约|預約|体验|體驗|\b(?:arrange|book|try|assessment|penilaian|tempah)\b)/iu.test(value);
       if(!intro && (mentioned.some(n=>n!==treatment)||hasCommercialReplyContent(value))) return null;
+      openQuestion=!t.verifiedOutboundImageUrl && /[?？]/u.test(value);
       // A caption can omit a service name. Bridge it ONLY using the exact
       // stored delivered image URL, uniquely owned by that enabled service.
       // The photo still cannot establish a treatment without customer/intro proof.
@@ -950,14 +967,23 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
       const before=prior?.role==="user" && permission.hasFuturePermission &&
         safeServiceFromCustomer(permission.text,services,serviceAliases)?.name===treatment
         ? permission.text : rawBefore;
-      if(isVerifiedStaffTurn(prior)) return null;
+      if(isVerifiedStaffTurn(prior)){
+        if(!safeStaffBridge(prior)||namesOf(prior).some(n=>n!==treatment))return null;
+        continue;
+      }
       if(prior?.role==="assistant"){
         if(namesOf(prior).some(n=>n!==treatment)) return null;
         continue;
       }
       if(prior?.role!=="user" || !before || blocked(before) || hasClinicalMediaRisk(before) ||
          isGreetingOrLanguageOnly(before) || UNRELATED.test(before) ||
-         hasExplicitPriceRequest(before) || namesOf(prior).some(n=>n!==treatment)) return null;
+         namesOf(prior).some(n=>n!==treatment)) return null;
+      // A repeated price enquiry does not reset an already engaged topic.
+      // Keep looking for participation; do not use the price request itself as the anchor.
+      if(hasExplicitPriceRequest(before)){
+        if(isStandalonePriceQuestion(before)&&hasCurrentPriceAmountRequest(before))continue;
+        return null;
+      }
       if(ack(before)) continue;
       if(!isRecentPricingThread(turns,j,now)) return null;
       return {treatment,index:j};
