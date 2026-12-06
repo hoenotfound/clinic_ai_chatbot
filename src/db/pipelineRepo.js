@@ -318,7 +318,7 @@ async function markContactedForContact(contactId, actor = "Automation") {
     return current.id;
   });
 
-  if (movedLeadId) publishPipelineChange(movedLeadId);
+  if (movedLeadId) publishPipelineChange(movedLeadId, { contactId });
   return Boolean(movedLeadId);
 }
 
@@ -770,6 +770,7 @@ async function updateLead(id, patch, actor, { expectedBookingRecovery = null } =
       }
     }
     publishPipelineChange(updatedLead.id, {
+      contactId: updatedLead.contact_id,
       refreshInbox: Object.hasOwn(patch, "ownerUsername"),
     });
   }
@@ -822,7 +823,7 @@ async function applyRuleBasedTemperature(
     return updated;
   });
 
-  if (updatedLead) publishPipelineChange(updatedLead.id);
+  if (updatedLead) publishPipelineChange(updatedLead.id, { contactId: updatedLead.contact_id });
   return updatedLead;
 }
 
@@ -837,9 +838,11 @@ async function listActivities(leadId) {
 }
 
 async function addNote(leadId, content, actor) {
+  let contactId = null;
   const activity = await withTransaction(async (client) => {
-    const lead = await client.query("SELECT id FROM leads WHERE id = $1", [leadId]);
+    const lead = await client.query("SELECT id, contact_id FROM leads WHERE id = $1", [leadId]);
     if (!lead.rows[0]) return null;
+    contactId = lead.rows[0].contact_id;
     const result = await client.query(
       `INSERT INTO lead_activities (lead_id, activity_type, description, actor)
        VALUES ($1, 'note', $2, $3)
@@ -849,7 +852,7 @@ async function addNote(leadId, content, actor) {
     await client.query("UPDATE leads SET updated_at = now() WHERE id = $1", [leadId]);
     return result.rows[0];
   });
-  if (activity) publishPipelineChange(leadId);
+  if (activity) publishPipelineChange(leadId, { contactId });
   return activity;
 }
 
