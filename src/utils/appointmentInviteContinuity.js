@@ -178,16 +178,23 @@ function optionalInviteParts({reply,customerText,history=[]}={}) {
     history.at(-1)?.role!=="user"||String(history.at(-1).content||"").trim()!==String(customerText||"").trim())return null;
   // The customer was selecting the areas in a real delivered question.
   // Staff clarification may intervene; an unrelated customer turn may not.
-  const prompt=history.slice(0,-1).reverse().find(t=>t?.role==="user"||
-    (t?.role==="assistant"&&t.pricingDeliveredBotMessage===true&&!t.pricingStaffAuthored));
-  if(prompt?.role!=="assistant"||prompt.verifiedOutboundImageUrl||
-    !isTreatmentScopeQuestion(prompt.content))return null;
+  let prompt=null;
+  for(const t of history.slice(0,-1).reverse()){
+    if(t?.role!=="assistant"||t.verifiedOutboundImageUrl||t.pricingBusinessAppPlaceholder)return null;
+    if(t.pricingStaffAuthored===true){
+      if(t.pricingVerifiedStaffText!==true)return null;
+      continue;
+    }
+    if(t.pricingDeliveredBotMessage!==true)return null;
+    prompt=t;break;
+  }
+  if(!prompt||!isTreatmentScopeQuestion(prompt.content))return null;
   // A separable final invitation is the only text we can safely discard.
   // Allow a preceding sentence boundary, newline, or standalone emoji.
   const match=/(?:^|(?<=[.!。！?？])\s+|\n+|(?<=\p{Extended_Pictographic})\s+)([^\n.!。！？?]+[?？])\s*$/u.exec(original);
   if(!match)return null;
   const question=match[1].trim();
-  if(/[0-9]|(?:\b(?:RM|MYR|price|cost|fee|harga|payment|deposit|confirm(?:ed|ation)?|cancel|reschedule)\b|价格|價格|价钱|價錢|费用|費用|付款|订金|訂金|确认|確認|取消|改期)/iu.test(question))return null;
+  if(/[0-9]|(?:\b(?:RM|MYR|price|cost|fee|harga|payment|deposit|confirm(?:ed|ation)?|cancel|reschedule|booked|reserved|existing|already)\b|价格|價格|价钱|價錢|费用|費用|付款|订金|訂金|确认|確認|取消|改期)/iu.test(question))return null;
   const optional=isVerifiedSchedulingPrompt(question)||
     /^(?:would you like to (?:check out a day to come in|come in|visit|arrange a visit|make an appointment|book)|(?:would|are) (?:weekdays?|weekends?)\b)[^?？]*[?？]$/iu.test(question);
   if(!optional)return null;
