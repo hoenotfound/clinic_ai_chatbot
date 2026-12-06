@@ -159,6 +159,7 @@ test("verified RM68 availability review can recover without silencing clinical r
     const keywordReason = input.keywordReason || null;
     const urgentSafety = false;
     const marketingStopQuestion = null;
+    const repeatVisitPriceReply = input.repeatVisitPriceReply || null;
     let flagged = true, reviewRequired = true;
     let reviewType = input.reviewType || "information";
     let reply = "model asked for staff review";
@@ -189,6 +190,13 @@ test("verified RM68 availability review can recover without silencing clinical r
   assert.equal(recovered.reviewRequired, false);
   assert.equal(recovered.reviewContinuationTextOnly, true);
   assert.match(recovered.reply, /具体名额需要由门店确认/);
+  const pendingPriceReview = await runReview({
+    text: "还有名额吗？", history: getHistory("还有名额吗？"),
+    repeatVisitPriceReply: {mode:"information_review"},
+  });
+  assert.equal(pendingPriceReview.flagged,true);
+  assert.equal(pendingPriceReview.reviewRequired,true);
+  assert.equal(pendingPriceReview.reply,"model asked for staff review");
   const blockedClinical = await runReview({
     text: "还有名额吗？", history: getHistory("还有名额吗？"), pendingClinicalReview: true,
   });
