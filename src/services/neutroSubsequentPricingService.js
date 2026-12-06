@@ -7,7 +7,7 @@
 const messagesRepo = require("../db/messagesRepo");
 const { getPricePromotionBundle } = require("../utils/activePromotion");
 const { mediaVariants } = require("../utils/mediaLocalization");
-const { resolveRepeatVisitPriceReply, isExplicitNormalPriceQuestion } = require("../utils/repeatVisitPriceReply");
+const { resolveRepeatVisitPriceReply } = require("../utils/repeatVisitPriceReply");
 const { hasExplicitPriceRequest } = require("../utils/customerEnquiryEvidence");
 const { hasClinicalMediaRisk } = require("../utils/aiReviewPolicy");
 const { findServicesInText, serviceCandidates } = require("../utils/conversationPromptContext");
@@ -78,7 +78,7 @@ function createNeutroSubsequentPricingService({
   return async function resolveNeutroSubsequentPricing({
     contactId, inboundMessageId, customerText, conversationHistory = [],
     services = [], serviceAliases = [], promotions = [], language = "zh",
-    modelPricingStage = null, verifiedNormalPriceTreatment = null, now = Date.now(),
+    modelPricingStage = null, now = Date.now(),
   } = {}) {
     const classification = resolveRepeatVisitPriceReply({
       customerText, conversationHistory, services, serviceAliases, language, now,
@@ -88,19 +88,6 @@ function createNeutroSubsequentPricingService({
         !Number.isSafeInteger(Number(inboundMessageId))) return null;
     let service = classification?.treatment;
     let priorSuggested = false;
-    // The Pulse Wave trial is not a verified standing treatment rate. The
-    // same subsequent-price handoff can be used for an explicitly requested
-    // normal price, without re-sending the introductory creative.
-    if ((service === "脉冲波调理" || verifiedNormalPriceTreatment === "脉冲波调理") &&
-        isExplicitNormalPriceQuestion(customerText) && !hasClinicalMediaRisk(customerText) &&
-        services.some(entry => entry?.name === "脉冲波调理")) {
-      service = "脉冲波调理";
-      return {
-        treatment: service, mode: "staff_handoff",
-        reply: textForStage(service, language, "staff_handoff"),
-        staffReason: "Customer asked for the normal Pulse Wave price. Confirm the standing rate with the clinic; the First Trial amount is not the normal rate.",
-      };
-    }
 
     // A customer may reply "But how much?" after the package invitation.
     // Recover the treatment from the exact accepted invitation, NOT an ad,
