@@ -78,7 +78,7 @@ function createNeutroSubsequentPricingService({
   return async function resolveNeutroSubsequentPricing({
     contactId, inboundMessageId, customerText, conversationHistory = [],
     services = [], serviceAliases = [], promotions = [], language = "zh",
-    modelPricingStage = null, now = Date.now(),
+    modelPricingStage = null, verifiedNormalPriceTreatment = null, now = Date.now(),
   } = {}) {
     const classification = resolveRepeatVisitPriceReply({
       customerText, conversationHistory, services, serviceAliases, language, now,
@@ -91,7 +91,10 @@ function createNeutroSubsequentPricingService({
     // The Pulse Wave trial is not a verified standing treatment rate. The
     // same subsequent-price handoff can be used for an explicitly requested
     // normal price, without re-sending the introductory creative.
-    if (service === "脉冲波调理" && isExplicitNormalPriceQuestion(customerText)) {
+    if ((service === "脉冲波调理" || verifiedNormalPriceTreatment === "脉冲波调理") &&
+        isExplicitNormalPriceQuestion(customerText) && !hasClinicalMediaRisk(customerText) &&
+        services.some(entry => entry?.name === "脉冲波调理")) {
+      service = "脉冲波调理";
       return {
         treatment: service, mode: "staff_handoff",
         reply: textForStage(service, language, "staff_handoff"),
