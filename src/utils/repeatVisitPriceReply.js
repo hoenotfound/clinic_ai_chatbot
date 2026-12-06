@@ -49,7 +49,9 @@ function resolveRegularPriceReply({customerText,conversationHistory=[],services=
   // substitute one for the other. Competing service evidence is ambiguous.
   const scoped=approvedDecision?.prices?.some(p=>p.name!=="Main offer")||
     /(?:\b(?:package|pakej|bundle|combo)\b|配套|套餐|组合|組合)/iu.test(customerText);
-  const rate=!staffPriceConflict&&!scoped&&service?configuredRegularRate(service):null;
+  const verifiedIdentity=Boolean(service && (approvedDecision?.treatment===treatment || context?.treatment===treatment));
+  const rate=!staffPriceConflict&&!scoped&&verifiedIdentity&&approvedDecision?.pendingClinicalContinuation!==true&&
+    approvedDecision?.clinicalHistory!==true?configuredRegularRate(service):null;
   const locale=String(language).slice(0,2).toLowerCase();
   if(!rate) return {treatment,mode:"information_review",
     reply:locale==="en"?"The regular price needs to be confirmed by our clinic team first 😊":
