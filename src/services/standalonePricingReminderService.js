@@ -417,7 +417,7 @@ async function reviewUnknownSecondaryBillingHoldsOnce(nowMs=Date.now()){
     unknownHoldReviewInFlight=false;
   }
 }
-async function runOnce(now=new Date()){
+async function runOnce(now=new Date(),{contactIds}={}){
   const options=settings();
   if(!options)return null;
   // Surface existing unknown billing states even while quiet hours prevent
@@ -425,7 +425,7 @@ async function runOnce(now=new Date()){
   try{await reviewUnknownSecondaryBillingHoldsOnce();}
   catch(error){console.warn("[Standalone pricing] Billing hold alert check failed:",error?.message);}
   if(quietHoursStatus(now,options.quietHours).active)return null;
-  const candidates=await repo.listCandidates(options);
+  const candidates=await repo.listCandidates({...options,contactIds});
   let sends=0,nextDue=null;
   const soon=(delayMs=90000)=>new Date(new Date(now).getTime()+delayMs);
   const track=(timestamp)=>{

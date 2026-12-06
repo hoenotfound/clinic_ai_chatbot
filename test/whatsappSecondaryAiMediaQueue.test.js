@@ -1019,3 +1019,13 @@ test("midnight solicited pricing queue retains its real retry deadline and secon
  assert.equal(args.calls.filter(x=>x.send).length,1);
  assert.equal(args.calls.find(x=>x.send).send.contact.whatsapp_sender_key,"ariel");
 });
+
+test('combined media safety read is refreshed at send boundaries and blocks a newly raised review',async()=>{
+ const h=mocks();let checks=0;
+ const original=h.contacts.getContactById;
+ h.contacts.getContactForAutomaticMedia=async()=>({...await original(),automatic_media_review_allowed:++checks===1});
+ h.contacts.canSendAutomaticReviewMedia=async()=>assert.fail('no duplicate safety query');
+ const result=await worker.runOnce({...h,env:approved});
+ assert.equal(result.accepted,0);
+ assert.ok(checks>=2,'fresh safety check after preparing the outbound message');
+});

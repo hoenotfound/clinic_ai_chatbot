@@ -603,10 +603,16 @@ async function runOnce({
          env.WHATSAPP_SECONDARY_AUTOMATION_AUDIENCE,originalAdsOnlyCutoff(env),
        ]);
        if(check.rows?.[0]?.allowed!==true)return false;
-       const current=await contacts.getContactById(job.contact_id);
+       // Fetch current routing and clinical-review safety together. Repeat at
+       // every existing send boundary; never cache across uploads or receipts.
+       const combined=typeof contacts.getContactForAutomaticMedia==="function";
+       const current=combined
+         ? await contacts.getContactForAutomaticMedia(job.contact_id,{database,env})
+         : await contacts.getContactById(job.contact_id);
        if(current?.whatsapp_sender_key!==env.WHATSAPP_SECONDARY_SENDER_KEY ||
           current.mode!=="ai" ||
-          !(await contacts.canSendAutomaticReviewMedia(current.id,{database,env})))return false;
+          !(combined ? current.automatic_media_review_allowed===true
+            : await contacts.canSendAutomaticReviewMedia(current.id,{database,env})))return false;
        const preview=await policy.previewSecondaryFreeformPolicy(current,{
          database,env,now:new Date(),purpose:"service",
        });

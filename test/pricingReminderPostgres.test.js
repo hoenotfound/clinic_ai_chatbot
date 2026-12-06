@@ -156,6 +156,10 @@ test("pricing reminder is atomically claimed without advancing regular steps", {
     const candidates = await pricingRepo.listEligible({ activatedAt, triggerMode: "all", settings });
     assert.equal(candidates.length, 1);
     const candidate = candidates[0];
+    assert.equal((await pricingRepo.listEligible({activatedAt,triggerMode:"all",contactIds:[candidate.contact_id]})).length,1);
+    assert.equal((await pricingRepo.listEligible({activatedAt,triggerMode:"all",contactIds:[]})).length,0);
+    assert.equal((await pricingRepo.listEligible({activatedAt,triggerMode:"all",contactIds:[2147483647]})).length,0);
+
     assert.equal(candidate.third_id,104);
     assert.ok(candidate.third_accepted_at);
     const offer = {

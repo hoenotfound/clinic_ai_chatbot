@@ -177,6 +177,11 @@ test("Postgres final consent: eligible FU3 -> atomic prompt -> verified button o
     // batch became eligible. Recheck it by identity even if the global
     // top 200 has moved, but never waive current eligibility.
     const initiallySelected=(await repo.listCandidates(settings,pool))[0];
+    assert.equal((await repo.listCandidates({...settings,contactIds:[initiallySelected.contact_id]},pool)).length,1);
+    assert.equal((await repo.listCandidates({...settings,contactIds:[]},pool)).length,0);
+    assert.equal((await repo.listCandidates({...settings,contactIds:[2147483647]},pool)).length,0);
+    await repo.nextDeferredRetryAt({...settings,contactIds:[initiallySelected.contact_id]},pool);
+
     await pool.query(`UPDATE messages SET created_at=now()-interval '20 hours'
       WHERE contact_id BETWEEN 200 AND 404 AND role='user'`);
     await pool.query(`UPDATE messages SET whatsapp_accepted_at=now()-interval '40 minutes'

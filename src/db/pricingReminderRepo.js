@@ -1,3 +1,4 @@
+const { normalizeContactIds } = require("../utils/contactScopedWorker");
 const { followUpAttentionAllowedSql } = require("../utils/aiReviewPolicy");
 const { terminalFollowUpDecisionSql } = require("../utils/followUpDecisionSql");
 const { pool } = require("./db");
@@ -20,7 +21,7 @@ function acceptedFollowUpSql(channel, alias = "") {
 }
 
 // Pricing is an auxiliary message, not a sequential fourth step.
-const eligibleSql = () => `
+const eligibleSql = (contactIds) => `
 WITH eligible AS (
  SELECT
    c.id AS contact_id, c.channel, c.whatsapp_number, c.channel_user_id, c.reply_language_preference, anchor.id AS anchor_id,
@@ -123,6 +124,7 @@ WITH eligible AS (
    WHERE anchor_id = anchor.id
  ) retries ON true
  WHERE c.channel = ANY($5::text[])
+   ${contactIds ? "AND c.id = ANY($7::int[])" : ""}
    AND ((c.channel = 'whatsapp' AND c.whatsapp_number IS NOT NULL)
      OR (c.channel IN ('facebook','instagram') AND c.channel_user_id IS NOT NULL))
    AND ${followUpAttentionAllowedSql("c")}
@@ -161,10 +163,11 @@ WHERE ($3::timestamptz IS NULL
 ORDER BY due_at ASC, anchor_id ASC LIMIT 200
 `;
 
-async function listEligible({ activatedAt, socialActivatedAt = null, triggerMode, after = null, channels = ["whatsapp"] }) {
+async function listEligible({ contactIds, activatedAt, socialActivatedAt = null, triggerMode, after = null, channels = ["whatsapp"] }) {
+  contactIds = normalizeContactIds(contactIds);
   const allowed = channels.filter((channel) => ["whatsapp","facebook","instagram"].includes(channel));
-  const result = await pool.query(eligibleSql(),
-    [activatedAt, triggerMode, after?.dueAt || null, after?.anchorId || null, allowed, socialActivatedAt]);
+  const result = await pool.query(eligibleSql(contactIds),
+    [activatedAt, triggerMode, after?.dueAt || null, after?.anchorId || null, allowed, socialActivatedAt, ...(contactIds ? [contactIds] : [])]);
   return result.rows;
 }
 

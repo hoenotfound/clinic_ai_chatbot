@@ -9,9 +9,9 @@ const policyHoldRepo = require("../db/whatsappFollowUpPolicyHoldRepo");
 const contactsRepo = require("../db/contactsRepo");
 const pipelineRepo = require("../db/pipelineRepo");
 const realtimeEvents = require("../utils/realtimeEvents");
-const { createAdaptiveWorkerTimer } = require("../utils/adaptiveWorkerTimer");
+const { createContactScopedWorker } = require("../utils/contactScopedWorker");
 const { recordWorkerWake, recordPresentationWakeSkip } = require("../utils/refreshWakeDiagnostics");
-const { createCoalescedImmediateWake, followUpChangeRequiresWake,
+const { followUpChangeRequiresWake,
   primaryPipelineChangeRequiresWake } =
   require("../utils/followUpWakePolicy");
 const { detectConversationLanguage } = require("../utils/chatLanguage");
@@ -2294,7 +2294,7 @@ async function nextInterruptedRecoveryAt() {
   });
 }
 
-async function runAutomatedFollowUps({ now = new Date() } = {}) {
+async function runAutomatedFollowUps({ now = new Date(), contactIds } = {}) {
   if (sweepRunning) {
     return {
       enabled: Boolean(getActiveSettings()),
@@ -2310,7 +2310,7 @@ async function runAutomatedFollowUps({ now = new Date() } = {}) {
     // Recovery is independent of the current tool setting. A staff member
     // may disable the tool after a restart, but an already-claimed message
     // must still become visible and retryable in the Inbox.
-    const recoveredCount = await recoverInterruptedFollowUps();
+    const recoveredCount = contactIds === undefined ? await recoverInterruptedFollowUps() : 0;
 
     const settings = getActiveSettings();
     if (!settings) {
@@ -2335,6 +2335,7 @@ async function runAutomatedFollowUps({ now = new Date() } = {}) {
     }
 
     const candidates = await followUpRepo.findCandidates({
+      contactIds,
       delayMinutes: settings.steps.map((step) => step.delayMinutes),
       timingModes: settings.steps.map((step) => step.timingMode),
       beforeWindowExpiryMinutes: settings.steps.map(
@@ -2358,20 +2359,23 @@ async function runAutomatedFollowUps({ now = new Date() } = {}) {
       }
     }
 
-    const pricingNextDueAt = await pricingReminderService.runPricingReminders(settings, now);
-    const consentNextDueAt = await whatsappConsentPromptService.runFinalConsentPrompts(settings, now);
+    const pricingNextDueAt = await pricingReminderService.runPricingReminders(settings, now, {contactIds});
+    const consentNextDueAt = await whatsappConsentPromptService.runFinalConsentPrompts(settings, now, {contactIds});
 
     // Pricing is lowest priority. Never spend image-upload time ahead of the
     // existing 2h / 6h / 20h and consent workers.
     const standalonePricingNextDueAt = await standalonePricingReminderService
-      .runOnce(now).catch(error => {
+      .runOnce(now, {contactIds}).catch(error => {
         console.error("[Standalone pricing] Isolated scheduler failed:", error);
-        return null;
+        // A failed lane cannot establish its next due time. Keep a full retry
+        // even when this was the only contact with outstanding pricing work.
+        return new Date(Date.now() + FOLLOW_UP_CHECK_INTERVAL_MS).toISOString();
       });
 
     const liveSettings = getActiveSettings();
     const nextDueAt = liveSettings && typeof followUpRepo.getNextCandidateDueAt === "function"
       ? await followUpRepo.getNextCandidateDueAt({
+          contactIds,
           delayMinutes: liveSettings.steps.map((step) => step.delayMinutes),
           timingModes: liveSettings.steps.map((step) => step.timingMode),
           beforeWindowExpiryMinutes: liveSettings.steps.map(
@@ -2446,7 +2450,7 @@ function startAutomatedFollowUps() {
     return () => followUpTimer.stop();
   }
 
-  followUpTimer = createAdaptiveWorkerTimer({
+  followUpTimer = createContactScopedWorker({
     run: runAutomatedFollowUps,
     delayForResult: delayUntilNextFollowUp,
     errorRetryDelayMs: FOLLOW_UP_CHECK_INTERVAL_MS,
@@ -2456,10 +2460,11 @@ function startAutomatedFollowUps() {
 }
 
 // Keep first actionable events immediate and fold synchronous multi-publish
-// bursts into one wake in the next microtask. Scheduled due times never move.
-const wakeForRealtimeStateChange = createCoalescedImmediateWake(
-  () => wakeAutomatedFollowUps(0)
-);
+// bursts into one pending timer while retaining every affected contact.
+// The worker preserves the existing global due time across targeted runs.
+function wakeForRealtimeStateChange(payload) {
+  return followUpTimer?.wakeContact(payload?.contactId) || false;
+}
 
 // Real messages, mode/attention changes and delivery status still re-evaluate
 // promptly. Reactions and presentation-only profile updates cannot change
@@ -2471,7 +2476,7 @@ realtimeEvents.subscribe("conversation_changed", (payload) => {
     return;
   }
   recordWorkerWake("primary", "conversation_changed", payload,
-    wakeForRealtimeStateChange() ? "queued" : "coalesced");
+    wakeForRealtimeStateChange(payload) ? "queued" : "coalesced");
 });
 
 // Booking, consent, and lead changes always wake the same worker, including
@@ -2482,7 +2487,7 @@ realtimeEvents.subscribe("pipeline_changed", (payload) => {
     return;
   }
   recordWorkerWake("primary", "pipeline_changed", payload,
-    wakeForRealtimeStateChange() ? "queued" : "coalesced");
+    wakeForRealtimeStateChange(payload) ? "queued" : "coalesced");
 });
 
 realtimeEvents.subscribe("config_changed", (payload) => {
