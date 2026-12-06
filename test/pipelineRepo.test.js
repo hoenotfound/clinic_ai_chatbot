@@ -208,7 +208,7 @@ test("a successful first outbound message moves a new lead to contacted", async 
   assert.ok(queries.some(({ sql, params }) =>
     /INSERT INTO lead_stage_history/.test(sql) && params[3] === "staff@example.com"
   ));
-  assert.deepEqual(published, [{ event: "pipeline_changed", payload: { leadId: 51 } }]);
+  assert.deepEqual(published, [{ event: "pipeline_changed", payload: { leadId: 51, contactId: 7 } }]);
 });
 
 test("outbound messages do not pull progressed leads back to contacted", async (t) => {
@@ -370,7 +370,7 @@ test("rule-based temperature update atomically claims the expected current tempe
     query: async (sql, params) => {
       queries.push({ sql, params });
       if (/UPDATE leads/.test(sql)) {
-        return { rows: [{ id: 81, temperature: "hot" }] };
+        return { rows: [{ id: 81, contact_id: 17, temperature: "hot" }] };
       }
       return { rows: [] };
     },
@@ -396,7 +396,7 @@ test("rule-based temperature update atomically claims the expected current tempe
   assert.equal(activity.params[3], "Rule automation");
   assert.equal(activity.params[4].source, "conversation_rules");
   assert.equal(activity.params[4].matchedRule, "booking_intent");
-  assert.deepEqual(published, [{ event: "pipeline_changed", payload: { leadId: 81 } }]);
+  assert.deepEqual(published, [{ event: "pipeline_changed", payload: { leadId: 81, contactId: 17 } }]);
 });
 
 test("rule transitions recover Cold leads, cool Hot leads to Warm, and keep final rejection protection", async (t) => {
@@ -620,4 +620,62 @@ test("staff appointment status changes record structured activity metadata", asy
     appointmentStatus: "set",
     previousAppointmentStatus: "none",
   });
+});
+
+test("lead reassignment scopes both pipeline and Inbox events after commit without another read", async t => {
+  const oldConnect=pool.connect, oldPublish=realtimeEvents.publish;
+  t.after(()=>{pool.connect=oldConnect;realtimeEvents.publish=oldPublish;});
+  let committed=false, reads=0;
+  const current={id:101,contact_id:27,stage_id:2,stage_type:"open",system_key:"contacted",owner_username:"old"};
+  pool.connect=async()=>({release(){},async query(sql){
+    if(sql==="COMMIT")committed=true;
+    if(/SELECT l\.\*/.test(sql)){reads++;return {rows:[current]};}
+    if(/UPDATE leads SET/.test(sql))return {rows:[{...current,owner_username:"new"}]};
+    assert.match(sql,/^(BEGIN|COMMIT)$|INSERT INTO lead_activities/);
+    return {rows:[]};
+  }});
+  const published=[];
+  realtimeEvents.publish=(event,payload)=>{assert.equal(committed,true);published.push({event,payload});};
+  await pipelineRepo.updateLead(101,{ownerUsername:"new"},"staff");
+  assert.equal(reads,1);
+  assert.deepEqual(published,[
+    {event:"pipeline_changed",payload:{leadId:101,contactId:27}},
+    {event:"conversation_changed",payload:{contactId:27,reason:"lead_assignment_changed"}},
+  ]);
+});
+
+test("note events reuse the existing lead lookup and retain unknown-contact fallback", async t => {
+  const oldConnect=pool.connect, oldPublish=realtimeEvents.publish;
+  t.after(()=>{pool.connect=oldConnect;realtimeEvents.publish=oldPublish;});
+  for(const contactId of [28,null]){
+    let committed=false,reads=0;
+    const activity={id:500,content:"note"};
+    pool.connect=async()=>({release(){},async query(sql){
+      if(sql==="COMMIT")committed=true;
+      if(/^SELECT/.test(sql)){reads++;assert.match(sql,/SELECT id, contact_id FROM leads/);return {rows:[{id:102,contact_id:contactId}]};}
+      if(/INSERT INTO lead_activities/.test(sql))return {rows:[activity]};
+      assert.match(sql,/^(BEGIN|COMMIT)$|UPDATE leads SET updated_at/);
+      return {rows:[]};
+    }});
+    const published=[];
+    realtimeEvents.publish=(event,payload)=>{assert.equal(committed,true);published.push({event,payload});};
+    assert.deepEqual(await pipelineRepo.addNote(102,"note","staff"),activity);
+    assert.equal(reads,1);
+    assert.deepEqual(published,[{event:"pipeline_changed",payload:{leadId:102,...(contactId==null?{}:{contactId})}}]);
+  }
+});
+
+test("failed note transactions never publish a contact wake",async t=>{
+  const oldConnect=pool.connect,oldPublish=realtimeEvents.publish;
+  t.after(()=>{pool.connect=oldConnect;realtimeEvents.publish=oldPublish;});
+  let rolledBack=false;
+  pool.connect=async()=>({release(){},async query(sql){
+    if(/^SELECT/.test(sql))return {rows:[{id:102,contact_id:28}]};
+    if(/INSERT INTO lead_activities/.test(sql))throw Error("write failed");
+    if(sql==="ROLLBACK")rolledBack=true;
+    return {rows:[]};
+  }});
+  realtimeEvents.publish=()=>assert.fail("must not publish uncommitted changes");
+  await assert.rejects(pipelineRepo.addNote(102,"note","staff"),/write failed/);
+  assert.equal(rolledBack,true);
 });

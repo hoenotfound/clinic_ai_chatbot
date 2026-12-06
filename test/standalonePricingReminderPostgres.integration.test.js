@@ -46,6 +46,10 @@ test("standalone pricing uses migrated sender receipts, safe retry and captionle
     [msg,conversation]);
   const activatedAt=new Date(Date.now()-23*3600000).toISOString();
   const opts={senderKeys:["neutro_secondary"],activatedAt};
+  assert.equal((await repo.listCandidates({...opts,contactIds:[contact]},db)).length,1);
+  assert.equal((await repo.listCandidates({...opts,contactIds:[]},db)).length,0);
+  assert.equal((await repo.listCandidates({...opts,contactIds:[2147483647]},db)).length,0);
+
   assert.equal((await repo.listCandidates(opts,db)).length,1,
     "a genuine in-window enquiry and accepted business reply needs no extra marketing opt-in");
   await db.query(

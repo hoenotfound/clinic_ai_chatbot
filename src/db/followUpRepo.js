@@ -1,3 +1,4 @@
+const { normalizeContactIds } = require("../utils/contactScopedWorker");
 const { acceptedNormalOutboundSql } = require("../utils/normalOutboundProofSql");
 const { followUpAttentionAllowedSql, clinicalFollowUpAnchorAllowedSql } = require("../utils/aiReviewPolicy");
 const { terminalFollowUpDecisionSql, continuableFollowUpSkipSql } = require("../utils/followUpDecisionSql");
@@ -255,6 +256,7 @@ function normalizeBeforeWindowExpiryMinutes(value, count) {
  * to inspect or retry.
  */
 async function findCandidates({
+  contactIds,
   delayMinutes,
   timingModes,
   beforeWindowExpiryMinutes,
@@ -263,6 +265,7 @@ async function findCandidates({
   quietHours,
   limit = 25,
 }) {
+  contactIds = normalizeContactIds(contactIds);
   const delays = normalizeDelayMinutes(delayMinutes);
   const modes = normalizeTimingModes(timingModes, delays.length);
   const expiryOffsets = normalizeBeforeWindowExpiryMinutes(
@@ -274,6 +277,7 @@ async function findCandidates({
        SELECT DISTINCT recent.contact_id
        FROM messages recent
        WHERE recent.role = 'user'
+         ${contactIds ? 'AND recent.contact_id = ANY($9::int[])' : ''}
          AND recent.created_at > now() - interval '23 hours 50 minutes'
      ), conversation_state AS (
        SELECT
@@ -560,7 +564,7 @@ async function findCandidates({
        contact_id ASC
      LIMIT $4`,
     [delays, triggerMode, activatedAt, limit, modes, expiryOffsets,
-      process.env.WHATSAPP_PHONE_NUMBER_ID || "", process.env.WHATSAPP_WABA_ID || ""]
+      process.env.WHATSAPP_PHONE_NUMBER_ID || "", process.env.WHATSAPP_WABA_ID || "", ...(contactIds ? [contactIds] : [])]
   );
   return result.rows;
 }
@@ -570,6 +574,7 @@ async function findCandidates({
  * sleeps until this timestamp rather than polling Postgres every minute.
  */
 async function getNextCandidateDueAt({
+  contactIds,
   delayMinutes,
   timingModes,
   beforeWindowExpiryMinutes,
@@ -577,6 +582,7 @@ async function getNextCandidateDueAt({
   activatedAt,
   quietHours,
 }) {
+  contactIds = normalizeContactIds(contactIds);
   const delays = normalizeDelayMinutes(delayMinutes);
   const modes = normalizeTimingModes(timingModes, delays.length);
   const expiryOffsets = normalizeBeforeWindowExpiryMinutes(
@@ -588,6 +594,7 @@ async function getNextCandidateDueAt({
        SELECT DISTINCT recent.contact_id
        FROM messages recent
        WHERE recent.role = 'user'
+         ${contactIds ? 'AND recent.contact_id = ANY($8::int[])' : ''}
          AND recent.created_at > now() - interval '23 hours 50 minutes'
      ), conversation_state AS (
        SELECT
@@ -754,7 +761,7 @@ async function getNextCandidateDueAt({
          ? `(next_follow_up_step <> 3 OR ${skipNonPricingChannel("channel")} OR now() < latest_inbound_created_at + interval '23 hours 35 minutes')`
          : "TRUE"}`,
     [delays, triggerMode, activatedAt, modes, expiryOffsets,
-      process.env.WHATSAPP_PHONE_NUMBER_ID || "", process.env.WHATSAPP_WABA_ID || ""]
+      process.env.WHATSAPP_PHONE_NUMBER_ID || "", process.env.WHATSAPP_WABA_ID || "", ...(contactIds ? [contactIds] : [])]
   );
   return result.rows[0]?.due_at || null;
 }

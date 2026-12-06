@@ -22,6 +22,6 @@ test("both candidate discovery and next-due hint use the identical sender restri
   );
   assert.match(source, /primaryFollowUpSenderSql\('\$7', '\$8'\)/);
   assert.match(source, /primaryFollowUpSenderSql\('\$6', '\$7'\)/);
-  assert.match(source, /\[delays, triggerMode, activatedAt, limit, modes, expiryOffsets,\s*process\.env\.WHATSAPP_PHONE_NUMBER_ID \|\| "", process\.env\.WHATSAPP_WABA_ID \|\| ""\]/);
-  assert.match(source, /\[delays, triggerMode, activatedAt, modes, expiryOffsets,\s*process\.env\.WHATSAPP_PHONE_NUMBER_ID \|\| "", process\.env\.WHATSAPP_WABA_ID \|\| ""\]/);
+  assert.match(source, /\[delays, triggerMode, activatedAt, limit, modes, expiryOffsets,\s*process\.env\.WHATSAPP_PHONE_NUMBER_ID \|\| "", process\.env\.WHATSAPP_WABA_ID \|\| "", \.\.\.\(contactIds \? \[contactIds\] : \[\]\)\]/);
+  assert.match(source, /\[delays, triggerMode, activatedAt, modes, expiryOffsets,\s*process\.env\.WHATSAPP_PHONE_NUMBER_ID \|\| "", process\.env\.WHATSAPP_WABA_ID \|\| "", \.\.\.\(contactIds \? \[contactIds\] : \[\]\)\]/);
 });

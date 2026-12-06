@@ -246,7 +246,7 @@ async function sendPricingReminder(candidate, offer, settings, imageCount = 1, o
 
 // Called by the existing follow-up worker so this feature does not add another
 // scheduler, timer, or process to each clinic's Render instance.
-async function runPricingReminders(settings, now = new Date()) {
+async function runPricingReminders(settings, now = new Date(), {contactIds} = {}) {
   // Preserve the scheduled worker's Date-or-null return contract.
   if (clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled === true) return null;
   if (settings?.pricingReminder?.enabled !== true ||
@@ -265,6 +265,7 @@ async function runPricingReminders(settings, now = new Date()) {
       channels: settings.pricingReminder.enableSocialChannels === true
         ? ["whatsapp","facebook","instagram"] : ["whatsapp"],
       after: cursor,
+      contactIds,
     });
     if (!candidates.length) break;
     let foundFuture = false;
