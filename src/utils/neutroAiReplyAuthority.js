@@ -581,13 +581,14 @@ function createClinicalReviewEvidenceReader(read,{reuseVeto=false}={}){
  // ownership, appointments or delivery permission. Source evidence is the
  // exact current inbound, and reopened interest must be a real new enquiry.
 const {isDistanceOnlyTurn}=require("./neutroRemoteLeadContext");
-function salesFollowUpIntent({config,parsed,customerText,keywordReason,urgentSafety,marketingStopQuestion,verifiedReopen=false}={}){
+function salesFollowUpIntent({config,parsed,customerText,keywordReason,urgentSafety,marketingStopQuestion,verifiedReopen=false,priorNonCustomer=false}={}){
   if(!usesNaturalReplyAuthority(config)||parsed?.structured!==true||parsed.flagged||
     parsed.reviewRequired||parsed.languageCorrectionFailed||
     !["normal","no_reply"].includes(parsed.outcome)||keywordReason||urgentSafety||marketingStopQuestion)return null;
   const text=String(customerText||"").trim();
   const intent=parsed.details?.salesFollowUpIntent;
-  if(!text||text.length>500||parsed.details?.salesFollowUpEvidence!==text||
+  const implicitReopen=priorNonCustomer===true&&verifiedReopen===true&&intent==null&&parsed.outcome==="normal";
+  if(!text||text.length>500||(!implicitReopen&&parsed.details?.salesFollowUpEvidence!==text)||
     hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isExplicitStaffRequest(text)||
     isDefiniteAppointmentCancellation(text)||detectExplicitLanguagePreference(text))return null;
   // Non-customer enquiries may themselves be questions. Genuine treatment
@@ -608,7 +609,7 @@ function salesFollowUpIntent({config,parsed,customerText,keywordReason,urgentSaf
     if(/^(?:ok(?:ay)?|yes|no|can|sure|thanks|thank you|好的?|嗯|可以|谢谢|謝謝|boleh|baik|ya|[\p{Extended_Pictographic}\uFE0F\u200D\s]+)[.!。！\s]*$/iu.test(text))return null;
     return intent;
   }
-  if(intent==="reopened"&&verifiedReopen&&(parsed.serviceQuery||parsed.priceQuery||parsed.packageQuery))return intent;
+  if((intent==="reopened"||implicitReopen)&&verifiedReopen&&(parsed.serviceQuery||parsed.priceQuery||parsed.packageQuery))return "reopened";
   return null;
 }
 const SALES_STATE_INSERT_SQL=`
@@ -626,8 +627,8 @@ const SALES_STATE_INSERT_SQL=`
       AND existing.metadata->>'outcome'='customer_sales_followup_state' AND existing.metadata->>'inboundMessageId'=inbound.id::text)
     AND $4::text IN ('declined','deferred','reopened','non_customer')
   RETURNING id`;
-async function persistSalesFollowUpIntent({contactId,inboundId,customerText,intent,requestedCallbackDate=null,database}={}){
-  if(!["declined","deferred","reopened","non_customer"].includes(intent)||
+async function persistSalesFollowUpIntent({contactId,inboundId,customerText,intent,requestedCallbackDate=null,onlyNonCustomer=false,database}={}){
+  if((onlyNonCustomer&&intent!=="reopened")||!["declined","deferred","reopened","non_customer"].includes(intent)||
     ![contactId,inboundId].every(id=>Number.isSafeInteger(Number(id))&&Number(id)>0))return false;
   const db=database||require("../db/db").pool;
   const client=await db.connect();
@@ -635,9 +636,11 @@ async function persistSalesFollowUpIntent({contactId,inboundId,customerText,inte
     await client.query("BEGIN");
     await require("../db/conversationLock").lockConversation(client,contactId);
     const callback=intent==="deferred" && /^20\d{2}-\d{2}-\d{2}$/u.test(String(requestedCallbackDate||""));
-    const sql=callback?SALES_STATE_INSERT_SQL.replace(
+    const baseSql=onlyNonCustomer?SALES_STATE_INSERT_SQL.replace("  RETURNING id",
+      `    AND (${require("./pendingAcceptedAppointmentFollowUp").latestRecordedSalesStateSql("lead.id","inbound.contact_id")})='non_customer'\n  RETURNING id`):SALES_STATE_INSERT_SQL;
+    const sql=callback?baseSql.replace(
       "'state',$4::text)","'state',$4::text,'requestedCallbackDate',$5::text)"
-    ).replace("Customer sales follow-up preference recorded.","Customer requested a personal callback. See requested date in activity metadata."):SALES_STATE_INSERT_SQL;
+    ).replace("Customer sales follow-up preference recorded.","Customer requested a personal callback. See requested date in activity metadata."):baseSql;
     const result=await client.query(sql,[contactId,inboundId,String(customerText).trim(),intent,...(callback?[requestedCallbackDate]:[])]);
     await client.query("COMMIT");
     return Boolean(result.rows?.length);

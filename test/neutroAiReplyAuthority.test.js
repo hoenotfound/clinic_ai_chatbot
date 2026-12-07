@@ -93,6 +93,12 @@ test("model sales decisions require current evidence; reopening requires a genui
  assert.equal(decide(vendor,"non_customer",{serviceQuery:true}),null);
  assert.equal(decide("How much?","non_customer",{priceQuery:true}),null);
  assert.equal(decide("Hi","non_customer"),null);
+ const base={config,customerText:"How much?",verifiedReopen:true,priorNonCustomer:true,parsed:{structured:true,outcome:"normal",priceQuery:true,details:{}}};
+ assert.equal(salesFollowUpIntent(base),"reopened");
+ assert.equal(salesFollowUpIntent({...base,priorNonCustomer:false}),null);
+ assert.equal(salesFollowUpIntent({...base,verifiedReopen:false}),null);
+ assert.equal(salesFollowUpIntent({...base,marketingStopQuestion:true}),null);
+ assert.equal(salesFollowUpIntent({...base,parsed:{...base.parsed,details:{salesFollowUpIntent:"declined"}}}),null);
  assert.equal(decide("How much?","reopened",{priceQuery:true}),null);
  assert.equal(decide("How much?","reopened",{priceQuery:true},true),"reopened");
  assert.equal(decide("Thank you","reopened"),null);
@@ -137,6 +143,11 @@ test("sales preference write locks conversation, accepts older decisions and is 
  assert.doesNotMatch(SALES_STATE_INSERT_SQL,/newer\.id>inbound\.id/);
  assert.match(SALES_STATE_INSERT_SQL,/existing\.metadata->>'inboundMessageId'/);
  assert.equal(calls.at(-1).sql,"COMMIT");
+ calls.length=0;
+ await persistSalesFollowUpIntent({database:db,contactId:2,inboundId:4,customerText:"How much?",intent:"reopened",onlyNonCustomer:true});
+ assert.match(calls[2].sql,/ORDER BY source.id DESC,a.id DESC LIMIT 1/);
+ assert.match(calls[2].sql,/='non_customer'/);
+ assert.match(calls[2].sql,/source.whatsapp_customer_mutation IS NULL/);
 });
 
 test("AI reply authority rollout is independent, scoped and reversible",()=>{

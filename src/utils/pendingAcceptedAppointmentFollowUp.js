@@ -114,4 +114,20 @@ function pendingAcceptedAppointmentAllowedSql(contactAlias = "c") {
           )))
   )${salesState}`;
 }
-module.exports = { pendingAcceptedAppointmentAllowedSql };
+// Current recorded state for the existing lead read and conditional reopen.
+// Inputs are internal SQL expressions. Callback completion and marketing/
+// booking eligibility remain in the existing send gate.
+function latestRecordedSalesStateSql(leadId,contactId){
+  return `SELECT a.metadata->>'state'
+    FROM lead_activities a JOIN messages source
+      ON source.id=CASE WHEN a.metadata->>'inboundMessageId' ~ '^[1-9][0-9]{0,17}
+
+        THEN (a.metadata->>'inboundMessageId')::bigint END
+      AND source.contact_id=${contactId}
+    WHERE a.lead_id=${leadId}
+      AND a.metadata->>'outcome'='customer_sales_followup_state'
+      AND source.role='user' AND source.whatsapp_customer_mutation IS NULL
+      AND source.is_forwarded IS DISTINCT FROM TRUE
+    ORDER BY source.id DESC,a.id DESC LIMIT 1`;
+}
+module.exports = { pendingAcceptedAppointmentAllowedSql,latestRecordedSalesStateSql };

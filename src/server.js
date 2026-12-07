@@ -1622,8 +1622,10 @@ async function processIncomingMessage(
       // verified status so an accepted staff offer does not become a fabricated
       // reservation, and a confirmed booking does not request confirmation again.
       let bookingContext = null;
+      let priorNonCustomer=false;
       try {
-        const lead = await pipelineRepo.getActiveLeadForContact(contact.id);
+        const lead = await pipelineRepo.getActiveLeadForContact(contact.id,undefined,{includeSalesState:usesNaturalReplyAuthority(clinicConfig)});
+        priorNonCustomer=lead?.sales_followup_state==="non_customer";
         if (lead) {
           bookingContext = {
             status: lead.appointment_status,
@@ -1884,7 +1886,7 @@ async function processIncomingMessage(
         if(naturalReplyAuthority && !languageCheckedReply.languageCorrectionFailed){
           reviewCorrectionInput={history:modelReplyHistory,options:{...replyOptions,replyLanguage:mediaLanguage,languageRequestCandidate:null,generateFirstIntro:false,isFirstMessage:false}};
         }
-        acceptedSalesDecision=languageCheckedReply;
+        acceptedSalesDecision={...languageCheckedReply,priorNonCustomer};
         // Use the existing model call to understand natural appointment
         // agreement. Only verified staff source messages can authorize a
         // hold; the model itself cannot mark a booking as confirmed.
@@ -4325,7 +4327,8 @@ async function processIncomingMessage(
     // Reopening sales is a positive action: use the independently approved
     // pricing decision or an explicit customer-named current service enquiry.
     // Never reopen on an unverified model service/price flag, or on review.
-    if(acceptedSalesDecision?.details?.salesFollowUpIntent==="reopened"&&
+    if((acceptedSalesDecision?.details?.salesFollowUpIntent==="reopened"||
+        (acceptedSalesDecision?.priorNonCustomer===true&&acceptedSalesDecision?.details?.salesFollowUpIntent==null))&&
       !flagged&&!reviewRequired&&!bookingReady&&!reviewContinuationTextOnly&&!rm68CampaignContinuationTextOnly&&
       !staffPriceConflict&&!rejectedModelPricing&&(!canSendAutomatedReply||canSendAutomatedReply())){
       const namedService=safeServiceFromCustomer(text,clinicConfig.services,clinicConfig.serviceAliases);
@@ -4333,8 +4336,8 @@ async function processIncomingMessage(
         (serviceQuery&&serviceQuerySource==="customer_message"&&namedService?.name&&
           namedService.name===details?.treatment&&require("./utils/customerEnquiryEvidence").hasCustomerServiceEnquiry(text)));
       if(salesFollowUpIntent({config:clinicConfig,parsed:acceptedSalesDecision,customerText:text,
-        keywordReason,urgentSafety,marketingStopQuestion,verifiedReopen})==="reopened"){
-        try{await persistSalesFollowUpIntent({contactId:contact.id,inboundId:savedInbound.id,customerText:text,intent:"reopened"});}
+        keywordReason,urgentSafety,marketingStopQuestion,verifiedReopen,priorNonCustomer:acceptedSalesDecision.priorNonCustomer})==="reopened"){
+        try{await persistSalesFollowUpIntent({contactId:contact.id,inboundId:savedInbound.id,customerText:text,intent:"reopened",onlyNonCustomer:acceptedSalesDecision.details?.salesFollowUpIntent!=="reopened"});}
         catch(error){console.warn("[Sales follow-up] unable to reopen customer preference contact="+contact.id,error?.code||"unknown");}
       }
     }
