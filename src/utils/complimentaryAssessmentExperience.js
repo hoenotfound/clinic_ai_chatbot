@@ -122,7 +122,7 @@ function assessmentPriceReferenceTurns(current,conversationHistory,now){
 // A configured introductory assessment is distinct from a paid trial, even
 // when both are discussed in one established treatment conversation.
 function verifiedRoutineAssessmentPriceService({customerText,conversationHistory=[],services=[],serviceAliases=[],enabled=false,now=Date.now()}={}){
-  if(!enabled||!isGenericEnglishAmountQuestion(customerText))return null;
+  if(!enabled||(!isGenericEnglishAmountQuestion(customerText)&&!isGenericChineseFeeQuestion(customerText)&&!BARE_ASSESSMENT_PRICE.test(String(customerText||"").normalize("NFKC").trim())))return null;
   const current=String(customerText||"").normalize("NFKC").trim();
   const turns=assessmentPriceReferenceTurns(current,conversationHistory,now);
   const preceding=turns.at(-2),last=turns.at(-1);
@@ -140,7 +140,7 @@ function verifiedRoutineAssessmentPriceService({customerText,conversationHistory
   const anchor=prior.findLastIndex(t=>t.role==="user"&&
     safeServiceFromCustomer(pricingMessageText(t),services,serviceAliases)?.name===selected.name);
   if(anchor<0||!isRecentPricingThread(turns,anchor,now)||
-     !prior.slice(anchor+1).some(t=>t.role==="assistant"&&t.pricingDeliveredBotMessage===true&&
+     !turns.slice(anchor+1,-1).some(t=>t.role==="assistant"&&t.pricingDeliveredBotMessage===true&&
        !t.verifiedOutboundImageUrl&&!isVerifiedStaffTurn(t)&&
        findServicesInText(pricingMessageText(t),candidates).includes(selected.name)&&
        !assistantIntroducesCompetingPaidService(t,selected.name,candidates)))return null;
