@@ -539,7 +539,7 @@ test("final send boundary reopens sales only for an independently approved curre
 });
 
 test("availability review persistence failure preserves a safe text-only reply but respects takeover",async()=>{
- const section=serverSection("    // One final actual-availability check.","    // A later text cleanup");
+ const section=serverSection("    // One final actual-availability check.","    // Do not ask for a booking after a newer explicit price question.");
  const {unsupportedSlotLimitClaim}=require("../src/utils/appointmentHoursGuard");
  const {safeReviewFailureReply}=require("../src/utils/neutroAiReplyAuthority");
  for(const outcome of ["error","no_row","human","cancelled"]){

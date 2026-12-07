@@ -33,6 +33,7 @@ const {resolveModelAppointmentEvidence,appointmentRecognitionEnabled}=require(".
 const {recordModelConfirmationHold}=require("./services/staffBookingConfirmationService");
 const conversationStore = require("./utils/conversationStore");
 const { resolvePricePromotionForReply, selectPromoDuplicateCheck } = require("./utils/pricePromotionTrigger");
+const {optionalInviteParts,supersededOptionalInvite}=require("./utils/appointmentInviteContinuity");
 const { resolveDeliveredResultPrice, resolveEngagedSingleServicePrice, isolatedVerifiedAmountQuestion, resolveAiPricingDecision, resolveModelLedPricingDecision, shouldApplyModelLedPricing, shouldBlockRejectedModelPricing, shouldRewriteRejectedPricingReply, hasConflictingStaffPrice, hasCustomerRequestedPriceReply, staleCommercialIntent } = require("./utils/aiPricingIntentDecision");
 const { resolveScopedPackagePriceContinuation,
   resolveCurrentThreadPackageRequest } = require("./utils/scopedPackagePriceContinuation");
@@ -4395,6 +4396,29 @@ async function processIncomingMessage(
       bookingReady=false;priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
       details=null;reviewContinuationTextOnly=true;
       replyOverrideAudit.note("unverified_slot_review_"+selected.source);
+    }
+    // Do not ask for a booking after a newer explicit price question.
+    // Restrict the lookup to a normal scope-selection reply with an optional
+    // final invitation. Preserve any preceding facts; the newer durable
+    // inbound will be answered independently by the existing reply queue.
+    if(naturalReplyAuthority&&!flagged&&!reviewRequired&&!bookingReady&&!keywordReason&&!urgentSafety&&
+      !marketingStopQuestion&&!priceQuery&&!packageQuery&&!serviceQuery&&!fixedAdFirstReply&&
+      !reviewContinuationTextOnly&&!wasFirstMessage&&!details?.appointmentScheduling&&
+      !details?.appointmentProposal&&!details?.appointmentPreference&&!hasClinicalMediaRisk(text)){
+      const parts=optionalInviteParts({reply,customerText:text,history:commercialHistory});
+      if(parts){
+        let newerText=null;
+        try{newerText=await messagesRepo.getNewerCustomerText(contact.id,savedInbound.id);}
+        catch(error){console.warn("[Optional invite] newer inbound unavailable",error?.code||"unknown");}
+        const superseded=supersededOptionalInvite({parts,newerText});
+        if(superseded){
+          reply=replyOverrideAudit.change("supersededOptionalAppointmentInvite",reply,superseded.reply);
+          if(!reply){
+            replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,final:reply,outcome:"no_reply"});
+            return {wasFirstMessage,keywordReason};
+          }
+        }
+      }
     }
     // A later text cleanup can remove the substance of an otherwise valid
     // draft. Do not send an emoji or empty heading as a completed answer.
