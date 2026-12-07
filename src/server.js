@@ -27,7 +27,7 @@ const {
   processClaimedBatch, preserveBlockedRecoveredSecondaryReply,
 } = require("./services/inboundProcessingService");
 const { markBookingReadyForContact } = require("./services/bookingReadyOutcomeService");
-const { guardAppointmentReply, guardAiAppointmentReply, durationMinutesForPackage, canRecoverBookingReady, isVerifiedSchedulingPrompt, unsupportedSlotLimitClaim, schedulingEvidence, localParts } = require("./utils/appointmentHoursGuard");
+const { guardAppointmentReply, guardAiAppointmentReply, durationMinutesForPackage, canRecoverBookingReady, isVerifiedSchedulingPrompt, unsupportedSlotLimitClaim } = require("./utils/appointmentHoursGuard");
 const { recordStaffAppointmentAcceptance } = require("./services/staffAppointmentAcceptanceService");
 const {resolveModelAppointmentEvidence,appointmentRecognitionEnabled}=require("./utils/aiLedAppointmentEvidence");
 const {recordModelConfirmationHold}=require("./services/staffBookingConfirmationService");
@@ -1375,10 +1375,9 @@ async function processIncomingMessage(
        !hasClinicalMediaRisk(text)&&
        !isExplicitStaffRequest(text)&&!whatsappPolicy.classifyOptOutText(text)&&
        await messagesRepo.hasActiveStaffBookingConversation(contact.id,savedInbound.id)){
-      // An actionable booking message must remain visible to staff even
-      // when verified human coordination suppresses a competing bot reply.
-      if(isDefiniteAppointmentCancellation(text) ||
-         schedulingEvidence(String(text||""),localParts()?.date)){
+      // A cancellation arriving while staff is handling the booking must
+      // reach the staff review queue; suppress the bot's competing reply.
+      if(isDefiniteAppointmentCancellation(text)){
         await contactsRepo.setAiReviewAttention(
           contact.id,savedInbound.id,String(text).slice(0,350),
           hasClinicalMediaRisk(text)?"clinical":"information");
