@@ -12,6 +12,91 @@ const PRICE_WORDS = /(?:价钱|價錢|价格|價格|价位|價位|收费|收費|
 const TOPIC_RESET = /(?:换个(?:疗程|療程|护理|護理)|換個(?:療程|护理|護理)|改聊|换话题|換話題|另外想(?:了解|问|問)(?:别的|別的|其他)|不要(?:这个|這個)(?:疗程|療程|护理|護理)|(?:不要|不想做|不考虑|不考慮|没兴趣|沒興趣)\s*(?:3D|9D)(?:\s*小颜术|\s*逆龄)?|不想(?:做|了解)(?:这个|這個)(?:疗程|療程|护理|護理)|\b(?:switch\s+treatment|another\s+treatment|different\s+treatment|not\s+interested\s+in\s+this\s+treatment|stop|unsubscribe)\b)/iu;
 const MAX_SESSION_AGE_MS = 3 * 60 * 60 * 1000;
 
+// Regular price is a different question from a current promotion or a
+// later-session package. Explicit customer evidence is needed even when the
+// model classifies the turn as pricing.
+function isExplicitNormalPriceQuestion(text) {
+  const value=String(text||"").normalize("NFKC").trim();
+  const normal=/(?:\b(?:normal|regular|standard|original|usual)\s+(?:session\s+)?(?:price|rate|fee)\b|(?:正常|原|正)[价價](?:格)?|\bharga\s+(?:asal|biasa|normal)\b)/iu;
+  // Evaluate the clause containing the regular-rate label. A question about
+  // discounts elsewhere in the message does not make a price objection a
+  // request for the regular rate.
+  return value.split(/[,，;；。\n!！]|[?？](?=\s*\S)/u).some(clause=>{
+    const match=normal.exec(clause);
+    if(!match)return false;
+    if(/(?:不要|不用|不想|不需要|无需|無需|别|別).{0,12}(?:原价|原價|正常价|正常價)|\b(?:don't|do not|no need to|not interested in)\b.{0,24}\b(?:normal|regular|original|standard|usual)\s+(?:price|rate|fee)/iu.test(clause))return false;
+    const before=clause.slice(0,match.index);
+    const after=clause.slice(match.index+match[0].length).trim();
+    return /(?:\b(?:how much|what(?:'s| is| are)?|tell me|may i know|can i know|could you (?:tell|share)|berapa|nak tahu|boleh tahu)\b|请问|請問|想知道|想了解)\s*.{0,55}$/iu.test(before)||
+      /^(?:(?:is|are|would be|please|多少钱|多少錢|几多钱|幾多錢|多少|呢|吗|嗎|how much|berapa)\s*)*[?？]\s*$|^(?:how much|多少钱|多少錢|几多钱|幾多錢|多少|berapa|呢|吗|嗎)\s*[?？]?\s*$/iu.test(after);
+  });
+}
+
+// A standing regular rate is a service fact, not the normal/reference amount
+// printed on an old offer. Accept only one explicitly labelled configured rate.
+function configuredRegularRate(service) {
+  const value=String(service?.priceRange||"").normalize("NFKC").trim();
+  const match=/^(?:(?:normal|regular|standard|usual)\s+(?:price|rate|fee)|正常[价價](?:格)?|正[价價]|harga\s+(?:biasa|normal))\s*[:：]?\s*(?:RM|MYR)\s*([1-9]\d{0,5}|\d{1,3}(?:,\d{3})+)(?:\.00)?(?:\s*(?:per\s+(?:session|treatment)|\/\s*(?:session|treatment)|每次))?(?:\s*;\s*promotional amount from active promotions)?$/iu.exec(value);
+  if(!match)return null;
+  const amount=Number(match[1].replace(/,/gu,""));
+  return Number.isSafeInteger(amount)&&amount>0&&amount<=999999?"RM"+amount:null;
+}
+
+// Reuse the existing verified treatment decision or existing customer-history
+// resolver. This is text-only: a regular question never licenses trial media.
+// A missing/conflicting rate is a business-information review, not takeover.
+function resolveRegularPriceReply({customerText,conversationHistory=[],services=[],serviceAliases=[],
+  approvedDecision=null,staffPriceConflict=false,draft="",language="zh",now=Date.now()}={}) {
+  if(!isExplicitNormalPriceQuestion(customerText)||hasClinicalMediaRisk(customerText))return null;
+  const context=resolveRepeatVisitPriceReply({customerText,conversationHistory,services,serviceAliases,
+    language,now,modelPricingStage:"subsequent_session",allowDirectNamedService:true});
+  const candidates=serviceCandidates(services,serviceAliases);
+  const named=[...new Set(findServicesInText(customerText,candidates))].filter(name=>!NON_TREATMENT_ANCHOR_PATTERN.test(name));
+  const treatment=named.length===1?named[0]:named.length===0?(approvedDecision?.treatment||context?.treatment||null):null;
+  const service=services.find(s=>s.name===treatment);
+  // Package reference prices are not standalone treatment rates; do not
+  // substitute one for the other. Competing service evidence is ambiguous.
+  const scoped=approvedDecision?.prices?.some(p=>p.name!=="Main offer")||
+    /(?:\b(?:package|pakej|bundle|combo)\b|配套|套餐|组合|組合)/iu.test(customerText);
+  const verifiedIdentity=Boolean(service && (approvedDecision?.treatment===treatment || context?.treatment===treatment));
+  let rate=!staffPriceConflict&&!scoped&&verifiedIdentity&&approvedDecision?.pendingClinicalContinuation!==true&&
+    approvedDecision?.clinicalHistory!==true?configuredRegularRate(service):null;
+  // A recent human quote for this same treatment is authoritative evidence
+  // of a potential conflict even if the model marked "subsequent_session".
+  if(rate){
+    const {scanMyrAmounts}=require("./myrAmountClaims");
+    const amount=Number(rate.slice(2));
+    for(const turn of conversationHistory){
+      if(!isVerifiedStaffTurn(turn)||!Number.isFinite(turn.pricingCreatedAtMs)||
+        now-turn.pricingCreatedAtMs<0||now-turn.pricingCreatedAtMs>24*3600000)continue;
+      const copy=pricingMessageText(turn);
+      const mentioned=findServicesInText(copy,candidates);
+      if(mentioned.length&&!mentioned.includes(treatment))continue;
+      const amounts=scanMyrAmounts(copy);
+      if(amounts.some(m=>m.amount!==amount)){
+        rate=null;break;
+      }
+    }
+  }
+  const locale=String(language).slice(0,2).toLowerCase();
+  if(!rate) return {treatment,mode:"information_review",
+    reply:locale==="en"?"The regular price needs to be confirmed by our clinic team first 😊":
+      locale==="ms"?"Harga biasa perlu disahkan oleh pihak pusat dahulu ya 😊":"正常收费需要由门店同事先确认哦 😊"};
+  const {localizedPriceServiceName,preserveVerifiedModelQuote}=require("./verifiedPriceReply");
+  const display=localizedPriceServiceName(treatment,locale);
+  const original=String(draft||"").trim();
+  // Normalize only the explicitly regular-price label for the existing
+  // bounded quote validator; keep the original wording when it validates.
+  const regularLabel=/(?:\b(?:normal|regular|standard|usual)\s+(?:price|rate|fee)\b|正常[价價](?:格)?|正[价價]|\bharga\s+(?:biasa|normal)\b)/iu;
+  const validation=original.replace(display,treatment).replace(regularLabel,locale==="zh"?"价格":locale==="ms"?"harga":"price");
+  const natural=regularLabel.test(original)&&
+    !/(?:\b(?:promo(?:tional)?|trial|offer|voucher|discount|not|maybe|approximately)\b|首次|优惠|優惠|折扣|不是|不确定|不確定|大概|可能|[?？])/iu.test(original)&&
+    preserveVerifiedModelQuote({reply:validation,treatment,prices:[{name:"Main offer",price:rate}],firstTrialQuote:false});
+  return {treatment,mode:"regular_quote",reply:natural?original:
+    locale==="en"?"The regular price for "+display+" is "+rate+" 😊":
+    locale==="ms"?"Harga biasa untuk "+display+" ialah "+rate+" 😊":display+" 的正常价格是 "+rate+" 😊"};
+}
+
 function hasExplicitSubsequentPriceEvidence(text) {
   const value=String(text||"").trim();
   return SECOND_VISIT.test(value) && PRICE_WORDS.test(value) && hasExplicitPriceRequest(value);
@@ -131,4 +216,4 @@ function resolveRepeatVisitPriceReply({
   return { treatment: selected, reply };
 }
 
-module.exports = { resolveRepeatVisitPriceReply, hasExplicitSubsequentPriceEvidence };
+module.exports = { resolveRepeatVisitPriceReply, hasExplicitSubsequentPriceEvidence, isExplicitNormalPriceQuestion, configuredRegularRate, resolveRegularPriceReply };

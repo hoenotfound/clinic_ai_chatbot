@@ -457,7 +457,7 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
   "customerEnquiryEvidence","complimentaryAssessmentExperience","shadowPriceException","neutroComboOfferReply",
   "unconfirmedMediaPromiseGuard","repeatedPriceClarification","verifiedPricingBusinessFacts","neutroBreastRm68Campaign",
   "neutroAdministrativeReviewReply","neutroUnverifiedPulseDepth","appointmentCancellationSafety","attentionTriggers",
-  "aiReviewPolicy","appointmentHoursGuard","replyLanguageGuard","verifiedSpecialReply","finalPricingMediaAuthority","resultMediaTrigger","aiSilentReviewPolicy"])
+  "aiReviewPolicy","appointmentHoursGuard","replyLanguageGuard","verifiedSpecialReply","finalPricingMediaAuthority","resultMediaTrigger","aiSilentReviewPolicy","appointmentInviteContinuity"])
   Object.assign(util,require("../src/utils/"+name));
  const fixture=require("./fixtures/neutro-pricing-assessment-20261127.json");
  const now=Date.now();
@@ -480,7 +480,7 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
     fixedAdFirstReply:null,verifiedAdOpeningUnavailable:false,verifiedPriceService:null,clarifiedPriceService:null,approvedPricingDecision:null,
     authorizedPricingInput:null,numberedPricingSelection:null,shadowPriceException:null,scopedPackagePrice:null,
     twoTreatmentQuote:null,staffPriceConflict:false,exceptionalPricingCandidate:null,pricingDecision:null,
-    pelvicPackageComparison:null,modelPricingStage:null,reviewContinuationTextOnly:false,modelLocationOnly:false,
+    pelvicPackageComparison:null,regularPriceReply:null,modelPricingStage:null,reviewContinuationTextOnly:false,modelLocationOnly:false,
     rejectedModelPricing,verifiedBookingForHours:null,recoveryPromptProof:null,recoveryOther:false,acceptedSalesDecision:null,
     aiCancellationKey:null,canSendAutomatedReply:()=>owned,responseAttempted:false,rm68ClinicalConcern:false,
     resolveNeutroSubsequentPricing:require("../src/services/neutroSubsequentPricingService").createNeutroSubsequentPricingService({
@@ -841,6 +841,26 @@ test("safe initial routine model text survives staff review without regeneration
  }
 });
 
+
+test("AI-first price cleanup preserves natural affordability and treatment answers without quoting an unverified amount",()=>{
+ const {ensureVerifiedPriceReply,isSafeUnquotedReply}=require("../src/utils/verifiedPriceReply");
+ const cases=[
+  ["en","It sounds quite expensive.","I understand the price is a concern. Take your time to decide.","The trial is RM999."],
+  ["zh","如果需要4-6次，那也需要不少钱。","明白，费用确实是需要考虑的因素。你可以先考虑看看。","护理价格是 RM999。"],
+  ["ms","Harga mahal.","Saya faham kos boleh menjadi pertimbangan. Ambil masa untuk membuat keputusan.","Harga RM999."],
+  ["zh","我的肩颈一直很不舒服，而且经期腰酸，请问该选哪一项护理呢？","可以先了解针对肩颈和腰背的护理，中医师会根据你的情况评估。","护理价钱 RM999。"]
+ ];
+ for(const [language,customerText,answer,unverified] of cases){
+  const result=ensureVerifiedPriceReply({customerText,reply:answer+"\n"+unverified,
+    pricingDecision:null,priceRequested:false,language,aiFirstReplyAuthority:true,preserveNaturalReply:true});
+  for(const sentence of answer.split(/(?<=[。.!?])\s*/u).filter(Boolean))assert.ok(result.reply.includes(sentence),JSON.stringify(result));
+  assert.doesNotMatch(result.reply,/RM999/iu);
+ }
+ assert.equal(isSafeUnquotedReply("The price is a concern."),true);
+ for(const unsafe of ["The price is 888.","The price is eight hundred.","Price is:","价格是888。","Free treatment.","The price is RM888.","Normal price RM888."]){
+   assert.equal(isSafeUnquotedReply(unsafe),false,unsafe);
+ }
+});
 
 test("information review correction preserves natural trust-recovery wording without requiring a repeated handoff sentence",async()=>{
  const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");

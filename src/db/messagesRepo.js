@@ -1377,6 +1377,26 @@ async function hasStaffReplyAfter(contactId, inboundMessageId, query = pool.quer
 // Final persisted ownership and same-turn reply check in a single query.
 // An explicitly generated AI handoff acknowledgement is the only exception
 // to AI mode; it cannot be sent after real staff take ownership.
+// Bounded, indexed lookup only when a separable optional invitation is
+// about to be sent. Read the actual newest inbound; do not skip media or
+// mutations to find an older price request.
+async function getNewerCustomerText(contactId,inboundMessageId,query=pool.query.bind(pool)){
+  const cid=Number(contactId),mid=Number(inboundMessageId);
+  if(!Number.isSafeInteger(cid)||cid<=0||!Number.isSafeInteger(mid)||mid<=0)return null;
+  const result=await query(`SELECT newer.content,newer.media_url,newer.media_mime_type,newer.media_key,
+    newer.whatsapp_customer_mutation,newer.is_forwarded
+    FROM messages inbound JOIN LATERAL (
+      SELECT m.content,m.media_url,m.media_mime_type,m.media_key,m.whatsapp_customer_mutation,m.is_forwarded
+      FROM messages m WHERE m.contact_id=inbound.contact_id AND m.role='user' AND m.id>inbound.id
+        AND (m.created_at,m.id)>(inbound.created_at,inbound.id)
+      ORDER BY m.created_at DESC,m.id DESC LIMIT 1
+    ) newer ON TRUE
+    WHERE inbound.contact_id=$1 AND inbound.id=$2 AND inbound.role='user'`,[cid,mid]);
+  const row=result.rows[0];
+  return row&&!row.media_url&&!row.media_mime_type&&!row.media_key&&!row.whatsapp_customer_mutation&&
+    row.is_forwarded!==true&&typeof row.content==='string'?row.content:null;
+}
+
 async function canSendTrackedAiReply(contactId,inboundMessageId,{handoff=false,query=pool.query.bind(pool)}={}){
  const cid=Number(contactId),mid=Number(inboundMessageId);
  if(!Number.isSafeInteger(cid)||cid<=0||!Number.isSafeInteger(mid)||mid<=0)return false;
@@ -1996,6 +2016,7 @@ module.exports = {
   getMessageByAnyProviderIdForContact,
   hasStaffReplyAfter,
   canSendTrackedAiReply,
+  getNewerCustomerText,
   hasRecentStaffConversation,
   hasActiveStaffBookingConversation,
   isDeletedWhatsappReactionEvent,

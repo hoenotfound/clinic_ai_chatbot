@@ -33,6 +33,7 @@ const {resolveModelAppointmentEvidence,appointmentRecognitionEnabled}=require(".
 const {recordModelConfirmationHold}=require("./services/staffBookingConfirmationService");
 const conversationStore = require("./utils/conversationStore");
 const { resolvePricePromotionForReply, selectPromoDuplicateCheck } = require("./utils/pricePromotionTrigger");
+const {optionalInviteParts,supersededOptionalInvite}=require("./utils/appointmentInviteContinuity");
 const { resolveDeliveredResultPrice, resolveEngagedSingleServicePrice, isolatedVerifiedAmountQuestion, resolveAiPricingDecision, resolveModelLedPricingDecision, shouldApplyModelLedPricing, shouldBlockRejectedModelPricing, shouldRewriteRejectedPricingReply, hasConflictingStaffPrice, hasCustomerRequestedPriceReply, staleCommercialIntent } = require("./utils/aiPricingIntentDecision");
 const { resolveScopedPackagePriceContinuation,
   resolveCurrentThreadPackageRequest } = require("./utils/scopedPackagePriceContinuation");
@@ -55,7 +56,7 @@ const { improveRepeatedPriceClarification } = require("./utils/repeatedPriceClar
 const { resolveNeutroPelvicPackageComparison } = require("./utils/neutroPelvicPackageComparison");
 const { resolveNeutroSubsequentPricing } = require("./services/neutroSubsequentPricingService");
 const {selectVerifiedSpecialReply}=require("./utils/verifiedSpecialReply");
-const { resolveRepeatVisitPriceReply } = require("./utils/repeatVisitPriceReply");
+const { resolveRepeatVisitPriceReply, resolveRegularPriceReply } = require("./utils/repeatVisitPriceReply");
 const { appendRequestedBusinessFacts,correctUnsupportedBranchReply,
   confirmedSingleBranchLocationAnswer, verifyLocationDraft, isBusinessLocationQuestion } =
   require("./utils/verifiedPricingBusinessFacts");
@@ -2867,8 +2868,22 @@ async function processIncomingMessage(
         services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
         promotions:clinicConfig.promotions,
       });
+    // Explicit regular-price questions use the standing service facts, not
+    // promotional authorization. Keep the same text-only reply/review path
+    // for all treatments and channels; do not weaken clinical or ownership gates.
+    const regularPriceReply = naturalReplyAuthority && !flagged && !bookingReady &&
+      !keywordReason && !urgentSafety && !marketingStopQuestion && !fixedAdFirstReply &&
+      !isActiveSafetyConcern(text) && !hasClinicalMediaRisk(text) && !isExplicitStaffRequest(text) &&
+      !isDefiniteAppointmentCancellation(text)
+      ? resolveRegularPriceReply({customerText:text,conversationHistory:commercialHistory,
+          services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
+          approvedDecision:selectedPricingApproval.decision,staffPriceConflict,
+          draft:languageCheckedModelReply,language:mediaLanguage})
+      : null;
+    if(regularPriceReply)twoTreatmentQuote=null;
     const pricingApproval = staffPriceConflict
-      ? {decision:null,reason:"conflicting_staff_quote"} : selectedPricingApproval;
+      ? {decision:null,reason:"conflicting_staff_quote"} : regularPriceReply
+      ? {decision:null,reason:"regular_price_text_only"} : selectedPricingApproval;
     const approvedPricingDecision = pricingApproval.decision;
     // Only a fully approved recovery may correct the turn's treatment.
     // Downstream duration, booking guard and result-media selection consume
@@ -3177,7 +3192,7 @@ async function processIncomingMessage(
     // Only a verified current price request may surface the separate 3D + 9D
     // combo. Reuse the SAME trusted, timestamped customer session as the
     // existing two-treatment resolver. No new pricing graphics are authorized.
-    let comboOfferDecision = !flagged && !bookingReady &&
+    let comboOfferDecision = !regularPriceReply && !flagged && !bookingReady &&
       !marketingStopQuestion && clinicConfig.businessType === "tcm_clinic" &&
       clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled === true
       ? resolveNeutroComboOfferReply({
@@ -3286,7 +3301,7 @@ async function processIncomingMessage(
     // handoff, never a quote, trial graphic or a clinical/safety review.
     const repeatVisitInfoReview = flagged && reviewRequired &&
       reviewType === "information" && modelPricingStage === "subsequent_session";
-    let repeatVisitPriceReply = !pelvicPackageComparison &&
+    let repeatVisitPriceReply = regularPriceReply || (!pelvicPackageComparison &&
       (!flagged || repeatVisitInfoReview) && !bookingReady &&
       !keywordReason && !marketingStopQuestion &&
       clinicConfig.businessType === "tcm_clinic" &&
@@ -3304,7 +3319,7 @@ async function processIncomingMessage(
             services: clinicConfig.services, serviceAliases: clinicConfig.serviceAliases,
             language: mediaLanguage, modelPricingStage,
           })
-      : null;
+      : null);
     if (repeatVisitInfoReview && repeatVisitPriceReply) {
       const evidence = await contactsRepo.getTcmReviewEvidence(
         contact.id, savedInbound.id
@@ -3315,16 +3330,23 @@ async function processIncomingMessage(
       }
     }
     if (repeatVisitPriceReply) {
-      const subsequentReply=naturalReplyAuthority&&!fixedAdFirstReply&&!isFirstMessage&&!flagged
+      const subsequentReply=regularPriceReply ? regularPriceReply.reply : naturalReplyAuthority&&!fixedAdFirstReply&&!isFirstMessage&&!flagged
         ? selectVerifiedSpecialReply({draft:languageCheckedModelReply,decision:repeatVisitPriceReply,language:mediaLanguage,kind:"subsequent"})
         : repeatVisitPriceReply.reply;
       replyOverrideAudit.change("resolveRepeatVisitPriceReply",reply,subsequentReply);
       reply = subsequentReply;
-      if (repeatVisitPriceReply.mode === "staff_handoff" || !repeatVisitPriceReply.mode) {
+      if (naturalReplyAuthority && ["information_review","staff_handoff"].includes(repeatVisitPriceReply.mode)) {
+        // Unknown commercial facts need an inbox task, not an indefinite AI pause.
+        flagged=true;reviewRequired=true;reviewType="information";
+        clinicalAcknowledgement=reply;
+        modelPricingIntent={structured:true,outcome:"review_required",reviewType:"information"};
+        reviewContinuationTextOnly=true;
+      } else if (repeatVisitPriceReply.mode === "staff_handoff" || !repeatVisitPriceReply.mode) {
         flagged = true;
         reviewRequired = false;
         reviewType = null;
       }
+      if(regularPriceReply){details=null;serviceQuery=false;serviceQuerySource=null;reviewContinuationTextOnly=true;}
       priceQuery = false;
       packageQuery = false;
       console.info("[Pricing] Neutro subsequent-session contact=" +
@@ -3397,7 +3419,7 @@ async function processIncomingMessage(
     // Recover only narrow, non-clinical continuations wrongly escalated by
     // the model. The previous question and fresh Neon clinical-review evidence
     // are verified; no medical decision, pricing or optional media is inferred.
-    if (routineReviewRecoveryEligible({config:clinicConfig,naturalReplyAuthority,flagged,reviewRequired,reviewType,
+    if (!repeatVisitPriceReply && routineReviewRecoveryEligible({config:clinicConfig,naturalReplyAuthority,flagged,reviewRequired,reviewType,
       keywordReason,urgentSafety,marketingStopQuestion,customerText:text,bookingReady,channel})) {
       const continuity = planNeutroReviewContinuation({
         customerText: text, conversationHistory: commercialHistory, language: mediaLanguage,
@@ -3420,7 +3442,7 @@ async function processIncomingMessage(
     // Recover only an INFORMATION review anchored to a verified prior
     // campaign opener, and only if the database has no unresolved clinical
     // review. Never silently clear a cancellation, complaint or safety issue.
-    if (routineReviewRecoveryEligible({config:clinicConfig,naturalReplyAuthority,flagged,reviewRequired,reviewType,
+    if (!repeatVisitPriceReply && routineReviewRecoveryEligible({config:clinicConfig,naturalReplyAuthority,flagged,reviewRequired,reviewType,
       keywordReason,urgentSafety,marketingStopQuestion,customerText:text,bookingReady,channel,whatsappOnly:true,informationOnly:true,requireNoBooking:true}) &&
         isCampaignAvailabilityQuestion(text) &&
         (!naturalReplyAuthority || String(text||"").trim().length>150)) {
@@ -3443,7 +3465,7 @@ async function processIncomingMessage(
     // questions. Verify there is no unresolved clinical review on this contact
     // before bypassing an erroneous model review. This path sends text only,
     // and does not clear staff reviews, override ownership or trigger media.
-    if (routineReviewRecoveryEligible({config:clinicConfig,naturalReplyAuthority,flagged,reviewRequired,reviewType,
+    if (!repeatVisitPriceReply && routineReviewRecoveryEligible({config:clinicConfig,naturalReplyAuthority,flagged,reviewRequired,reviewType,
       keywordReason,urgentSafety,marketingStopQuestion,customerText:text,bookingReady,channel,whatsappOnly:true,requireNoBooking:true})) {
       const adminAnswer = administrativeReviewReply({
         customerText: text, history: commercialHistory, branches: clinicConfig.branches,
@@ -4374,6 +4396,29 @@ async function processIncomingMessage(
       bookingReady=false;priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
       details=null;reviewContinuationTextOnly=true;
       replyOverrideAudit.note("unverified_slot_review_"+selected.source);
+    }
+    // Do not ask for a booking after a newer explicit price question.
+    // Restrict the lookup to a normal scope-selection reply with an optional
+    // final invitation. Preserve any preceding facts; the newer durable
+    // inbound will be answered independently by the existing reply queue.
+    if(naturalReplyAuthority&&!flagged&&!reviewRequired&&!bookingReady&&!keywordReason&&!urgentSafety&&
+      !marketingStopQuestion&&!priceQuery&&!packageQuery&&!serviceQuery&&!fixedAdFirstReply&&
+      !reviewContinuationTextOnly&&!wasFirstMessage&&!details?.appointmentScheduling&&
+      !details?.appointmentProposal&&!details?.appointmentPreference&&!hasClinicalMediaRisk(text)){
+      const parts=optionalInviteParts({reply,customerText:text,history:commercialHistory});
+      if(parts){
+        let newerText=null;
+        try{newerText=await messagesRepo.getNewerCustomerText(contact.id,savedInbound.id);}
+        catch(error){console.warn("[Optional invite] newer inbound unavailable",error?.code||"unknown");}
+        const superseded=supersededOptionalInvite({parts,newerText});
+        if(superseded){
+          reply=replyOverrideAudit.change("supersededOptionalAppointmentInvite",reply,superseded.reply);
+          if(!reply){
+            replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,final:reply,outcome:"no_reply"});
+            return {wasFirstMessage,keywordReason};
+          }
+        }
+      }
     }
     // A later text cleanup can remove the substance of an otherwise valid
     // draft. Do not send an emoji or empty heading as a completed answer.

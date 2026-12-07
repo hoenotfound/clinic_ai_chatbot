@@ -1109,3 +1109,51 @@ test("Generic fee enquiry retains a distinct complimentary offer unless the visi
  assert.equal(unresolvedIntroAssessmentPriceReference(opts),true);
  assert.equal(resolveEngagedSingleServicePrice(opts),null);
 });
+
+
+test("Dec 6: repeat price after a verified staff clarification and a whole-body discussion",async()=>{
+ const name="脉冲波调理", offer=promo(name,388);
+ const sv=[...services,{name}];
+ const aliases=[...serviceAliases,{alias:"Pulse Wave",officialService:name}];
+ const bot=(content,ms)=>({...turn("assistant",content,ms),pricingDeliveredBotMessage:true});
+ const staff={...turn("assistant","[Verified STAFF message] Yes for full body",5000),pricingStaffAuthored:true,pricingVerifiedStaffText:true};
+ const prior=[turn("user","Whole body body confouring",12000),
+   bot("Pulse Wave conditioning is actually a whole-body care session. Are there particular areas you'd like to pay extra attention to?",10000),staff,
+   turn("user","All",4000)];
+ const first="Whats the price again";
+ const second="Price";
+ const repeats=[...prior,turn("user",first,3000),bot("Got it! Since Pulse Wave is already a whole-body care session, our TCM practitioner will cover the full body. Would you like to check out a day to come in?",2000),bot("Would weekdays or weekends be more convenient for you?",1000)];
+ const {isStandalonePriceQuestion}=require("../src/utils/customerEnquiryEvidence");
+ const {hasCurrentPriceAmountRequest}=require("../src/utils/aiPricingIntentDecision");
+ for(const [current,history] of [[first,prior],[second,repeats]]){
+   assert.equal(isStandalonePriceQuestion(current),true);
+   assert.equal(hasCurrentPriceAmountRequest(current),true);
+   const opts=args(current,name,{services:sv,serviceAliases:aliases,promotions:[offer],conversationHistory:[...history,turn("user",current,0)]});
+   for(const treatment of [name,null]){
+     const input={...opts,modelIntent:{...opts.modelIntent,treatment,priceQuery:true}};
+     const decision=resolveModelLedPricingDecision(input);
+     assert.equal(decision?.treatment,name,current);
+     assert.equal(decision?.prices[0]?.price,"RM388");
+     const approval=resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:decision});
+     assert.equal(approval.reason,"approved");
+     const result=ensureVerifiedPriceReply({...input,reply:"Would weekdays or weekends be more convenient?",pricingDecision:approval.decision,treatment:name,priceRequested:true,language:"en",preserveNaturalReply:true});
+     assert.match(result.reply,/RM388/);
+     assert.doesNotMatch(result.reply,/Which treatment/iu);
+     const mediaInput={...input,aiPricingEnabled:true,pricingDecision:approval.decision,treatment:name,verifiedServiceFromText:name,textSendSucceeded:true,contactId:1,wasPromoRecentlySent:async()=>false,hasUnconfirmedMediaDelivery:async()=>false,now:new Date(now)};
+     assert.equal((await resolvePricePromotionForReply({...mediaInput,needsAttention:false}))?.packages?.length,1);
+     assert.equal(await resolvePricePromotionForReply({...mediaInput,needsAttention:true}),null);
+   }
+ }
+ // Arbitrary short statements cannot become a scope answer for a missing model treatment.
+ for(const unrelated of ["I need a refund","My car broke down","I want to ask about my insurance"]){
+   const input=args(first,name,{services:sv,serviceAliases:aliases,promotions:[offer],conversationHistory:[...prior.slice(0,-1),turn("user",unrelated,4000),turn("user",first,0)]});
+   input.modelIntent={...input.modelIntent,treatment:null};
+   assert.equal(resolveModelLedPricingDecision(input),null,unrelated);
+ }
+ const blocked=[{...staff,pricingVerifiedStaffText:false},{...staff,content:"[Verified STAFF message] 3D 小颜术"},{...staff,content:"[Verified STAFF message] RM999"},{...staff,content:"[Verified STAFF message] message deleted"}];
+ for(const bridge of blocked){
+   const input=args(first,name,{services:sv,serviceAliases:aliases,promotions:[offer],conversationHistory:[prior[0],prior[1],bridge,prior[3],turn("user",first,0)]});
+   assert.equal(resolveModelLedPricingDecision(input),null,bridge.content);
+ }
+ for(const current of ["How many sessions again?","How much time again?","Price too high","My budget is RM388"]){assert.equal(isStandalonePriceQuestion(current),false,current);}
+});

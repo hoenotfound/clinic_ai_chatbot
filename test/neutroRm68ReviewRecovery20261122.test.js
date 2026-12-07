@@ -134,12 +134,13 @@ const adminRecoverySection = serverSection(
   "    // A non-urgent urinary symptom merits one staff review"
 );
 
-async function runRealRecoveryBoundary({ pending, sender = 1, natural=false, reviewType="clinical", question="价钱呢？", checkedDraft=null, language="zh" }) {
+async function runRealRecoveryBoundary({ pending, sender = 1, natural=false, reviewType="clinical", question="价钱呢？", checkedDraft=null, language="zh", repeatVisitPriceReply=null }) {
   const history = [
     { role: "user", content: PREFILL },
     { role: "assistant", content: firstReply(Date.parse("2026-11-22T00:00:00Z")) },
   ];
   const context = {selectVerifiedRoutineReply: require("../src/utils/neutroAiReplyAuthority").selectVerifiedRoutineReply, resolveAiReplyAuthorityMode: require("../src/utils/neutroAiReplyAuthority").resolveAiReplyAuthorityMode, routineReviewTextOnlyState: require("../src/utils/neutroAiReplyAuthority").routineReviewTextOnlyState, routineReviewRecoveryEligible: require("../src/utils/neutroAiReplyAuthority").routineReviewRecoveryEligible, replyOverrideAudit: require("../src/utils/neutroAiReplyAuthority").createReplyOverrideAudit(()=>{}), naturalReplyAuthority:natural, modelPricingIntent:null, languageCheckedModelReply:checkedDraft, verifyLocationDraft, 
+    repeatVisitPriceReply,
     keywordReason: null, urgentSafety: false, flagged: true, reviewRequired: true,
     reviewType, bookingReady: false, text: question,
     marketingStopQuestion: null, clinicalAcknowledgement: null,
@@ -169,6 +170,16 @@ async function runRealRecoveryBoundary({ pending, sender = 1, natural=false, rev
     "\nreturn {flagged,reviewRequired,reply,reviewContinuationTextOnly};\n})()";
   return await vm.runInNewContext(code, context);
 }
+
+test("real admin recovery preserves an existing regular-price information review",async()=>{
+  for(const sender of [1,2]){
+    const result=await runRealRecoveryBoundary({pending:false,sender,natural:true,
+      reviewType:"information",repeatVisitPriceReply:{mode:"information_review"}});
+    assert.equal(result.flagged,true);
+    assert.equal(result.reviewRequired,true);
+    assert.equal(result.reply,"AI draft under review");
+  }
+});
 
 test("real server boundary never bypasses pending or unknown clinical reviews", async () => {
   for (const sender of [1, 2]) {
@@ -286,6 +297,7 @@ const oldContinuitySection = serverSection(
 test("older verified-price review path never clears pending clinical review", async () => {
   for (const pending of [true, false, null]) {
     const context = {pricingAuthorityRequired:false,unresolvedAssessmentPrice:false,selectVerifiedRoutineReply: require("../src/utils/neutroAiReplyAuthority").selectVerifiedRoutineReply, resolveAiReplyAuthorityMode: require("../src/utils/neutroAiReplyAuthority").resolveAiReplyAuthorityMode, routineReviewTextOnlyState: require("../src/utils/neutroAiReplyAuthority").routineReviewTextOnlyState, routineReviewRecoveryEligible: require("../src/utils/neutroAiReplyAuthority").routineReviewRecoveryEligible, replyOverrideAudit: require("../src/utils/neutroAiReplyAuthority").createReplyOverrideAudit(()=>{}), naturalReplyAuthority:false, modelPricingIntent:null, 
+      repeatVisitPriceReply:null,
       flagged: true, reviewRequired: true, reviewType: "clinical",
       keywordReason: null, urgentSafety: false, marketingStopQuestion: null,
       text: "价钱？", bookingReady: false, reply: "staff review",
@@ -527,7 +539,7 @@ test("final send boundary reopens sales only for an independently approved curre
 });
 
 test("availability review persistence failure preserves a safe text-only reply but respects takeover",async()=>{
- const section=serverSection("    // One final actual-availability check.","    // A later text cleanup");
+ const section=serverSection("    // One final actual-availability check.","    // Do not ask for a booking after a newer explicit price question.");
  const {unsupportedSlotLimitClaim}=require("../src/utils/appointmentHoursGuard");
  const {safeReviewFailureReply}=require("../src/utils/neutroAiReplyAuthority");
  for(const outcome of ["error","no_row","human","cancelled"]){

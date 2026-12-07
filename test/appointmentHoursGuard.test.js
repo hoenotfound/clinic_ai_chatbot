@@ -1036,3 +1036,22 @@ test("availability distinguishes offers to check from positive assertions",()=>{
  for(const draft of ["好的，我帮您确认2点的空档。","Is 2pm available?","Our 10am to 6pm business hours are available on Sunday."])
    assert.equal(unsupportedSlotLimitClaim(draft,"下午2点",[],now),false,draft);
 });
+
+
+test("December 5 appointment correction retains the corrected date for informal 11am replies", () => {
+  const receivedAt="2026-12-05T10:37:10Z";
+  for (const customerText of ["11am呢？","11am😂","11am"]) {
+    const result=evaluateAppointmentHours({
+      hours,customerText,receivedAt,now:receivedAt,
+      recentCustomerMessages:[
+        {content:"Sorry, 13/12星期日 😂",createdAt:"2026-12-05T10:36:00Z"},
+        {content:"14/12/26 星期日有位吗？一位",createdAt:"2026-12-05T10:35:00Z"},
+      ],
+      previousVerifiedSchedulingPrompt:"请问12月13日几点方便？",
+      durationMinutes:135,
+    });
+    assert.equal(result.status,"valid_preference",customerText);
+    assert.equal(result.date,"2026-12-13");
+    assert.deepEqual(result.times,[660]);
+  }
+});
