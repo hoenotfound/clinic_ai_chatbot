@@ -130,8 +130,18 @@ function verifiedRoutineAssessmentPriceService({customerText,conversationHistory
   const {serviceCandidates,findServicesInText}=require("./conversationPromptContext");
   const candidates=serviceCandidates(services,serviceAliases);
   if(last?.role!=="user"||pricingMessageText(last).normalize("NFKC").trim()!==current||
-     !ASSESSMENT.test(pricingMessageText(preceding))||!INTRO_EXPERIENCE.test(pricingMessageText(preceding))||
-     !isVerifiedRoutineAssessmentStep(preceding,candidates))return null;
+     !ASSESSMENT.test(pricingMessageText(preceding))||!INTRO_EXPERIENCE.test(pricingMessageText(preceding)))return null;
+  const copy=pricingMessageText(preceding);
+  const choice=turns.at(-3);
+  const chosen=choice?.role==="user" && require("./initialOfferReplyGuard").safeServiceFromCustomer(pricingMessageText(choice),services,serviceAliases);
+  if(chosen && chosen.name!=="1对1体态评估" && preceding?.role==="assistant" &&
+     preceding.pricingDeliveredBotMessage===true && !preceding.verifiedOutboundImageUrl &&
+     !isVerifiedStaffTurn(preceding) && !require("./priceFollowUpContext").isSeparateAssessmentOffer(copy) &&
+     !/(?:免费|免費|收费|收費|\bfree\b|\bcomplimentary\b|\bRM\s*\d)/iu.test(copy) &&
+     findServicesInText(copy,candidates).includes(chosen.name) &&
+     !assistantIntroducesCompetingPaidService(preceding,chosen.name,candidates) &&
+     isRecentPricingThread(turns,turns.length-3,now))return chosen.name;
+  if(!isVerifiedRoutineAssessmentStep(preceding,candidates))return null;
   const {resolveEstablishedTreatmentPrice}=require("./priceConversationRecovery");
   const selected=resolveEstablishedTreatmentPrice({customerText:current,session:turns,services,serviceAliases,now});
   if(!selected||selected.name==="1对1体态评估")return null;
