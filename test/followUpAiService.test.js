@@ -775,3 +775,30 @@ test("repeated non-scheduling AI follow-up returns skip instead of triggering fi
   assert.equal(decision.message,"");
  } finally {aiService.getReplyWithEnv=previous;}
 });
+
+test("early follow-up videos can still use a fresh relevant caption after a repetitive draft",async()=>{
+ const previous=aiService.getReplyWithEnv;
+ try {
+  for(const stepNumber of [1,2]){
+   let calls=0;
+   const repeated="Our treatment focuses on relaxing the facial muscles.";
+   const fresh=stepNumber===1
+     ?"This video shows how the practitioner performs the manual facial technique."
+     :"This video shares a customer's individual experience of the facial care session.";
+   aiService.getReplyWithEnv=async()=>{
+    calls++;
+    return JSON.stringify({action:"send",message:calls===1?repeated:fresh,topic:"3D 小颜术"});
+   };
+   const decision=await generatePersonalizedFollowUp({
+    conversation:[
+     {id:201,role:"user",content:"Tell me about 3D facial care."},
+     {id:202,role:"assistant",content:repeated,is_automated_follow_up:stepNumber===2,automated_follow_up_for_message_id:201},
+    ],triggerMessageId:201,stepNumber,mediaAttached:true,mediaTreatment:"3D 小颜术",
+   });
+   assert.equal(calls,2);
+   assert.equal(decision.action,"send");
+   assert.equal(decision.message,fresh);
+   assert.equal(decision.topic,"3D 小颜术");
+  }
+ } finally {aiService.getReplyWithEnv=previous;}
+});
