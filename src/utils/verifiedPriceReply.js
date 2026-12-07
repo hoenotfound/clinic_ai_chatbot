@@ -388,12 +388,20 @@ function allowsApprovedPromotionWithoutTextQuote({reply,decision}={}){
     Array.isArray(decision.prices) && decision.prices.length>0 &&
     isSafeUnquotedReply(reply);
 }
-function nonPriceExplanation(reply,{strictClaims=false}={}) {
+function nonPriceExplanation(reply,{strictClaims=false,repairPriceOnly=false}={}) {
   const clauses = String(reply || "").split(strictClaims
     ? /\n+|(?<=[。！？!?])\s*|(?<=\.)\s+/u
     : /\n+|(?<=[。！？!?])\s*/u);
   const kept = clauses.map(line=>line.trim()).filter(line=>{
     if(!line||MEDIA_SEND_PROMISE.test(line))return false;
+    // A replacement quote already supplies the monetary answer. Avoid
+    // orphaned list headings/items, a second greeting, and optional questions.
+    // Keep independently safe, self-contained explanations.
+    if(repairPriceOnly&&(
+      /^(?:hi|hello|hey|dear|sure|of course|你好|您好|亲爱的|親愛的|hai|baik|ya)[\s\p{P}\p{S}\uFE0F]*$/iu.test(line)||
+      /[:：]\s*$/u.test(line)||
+      /^(?:[•✅✔*-]\s*)?(?:includes?\b|including\b|包含|包括|termasuk\b)/iu.test(line)||
+      /[?？][\s\p{S}\uFE0F]*$/u.test(line)))return false;
     if(strictClaims){
       // Preserve safe conversational wording about cost, assessment or care.
       // A pricing rejection does not by itself invalidate the whole sentence.
@@ -510,13 +518,13 @@ function acknowledgementAfterCommercialCleanup(customerText,language="zh"){
   const locale=String(language||"zh").toLowerCase();
   return locale.startsWith("ms")?"Baik 😊":locale.startsWith("en")?"Of course 😊":"好的哦 😊";
 }
-function safeNonPriceExplanation(customerText, original, language, service=null,prices=[],strictClaims=false) {
+function safeNonPriceExplanation(customerText, original, language, service=null,prices=[],strictClaims=false,repairPriceOnly=false) {
   const recovery = recoveryPeriodGuidance(customerText, language);
   if (recovery) return recovery;
   const duration=configuredDurationAnswer(customerText,service,language,prices);
   if(duration)return duration;
   if (!SESSION_OR_DURATION_QUESTION.test(String(customerText || ""))) {
-    return nonPriceExplanation(original,{strictClaims});
+    return nonPriceExplanation(original,{strictClaims,repairPriceOnly});
   }
   const locale = String(language || "zh").toLowerCase();
   if (locale.startsWith("ms")) {
@@ -1012,9 +1020,10 @@ function ensureVerifiedPriceReply({
     Boolean(recoveryGuidance) || otherQuestion;
   const explanation = recoveryGuidance ||
     (hasClinicalMediaRisk(customerText) ||
-      ((priceOnlyResponse === true || directPriceOnly || (aiFirstReplyAuthority && aiLed && priceRequested && !independentServiceQuestion) ||
+      ((priceOnlyResponse === true || directPriceOnly ||
         (aiLed && ["meta_ad", "customer_current_offer"].includes(pricingDecision.source))) && !independentServiceQuestion)
-      ? "" : safeNonPriceExplanation(customerText, original, language,preserveNaturalReply?services.find(s=>s.name===treatment):null,prices,aiFirstReplyAuthority));
+      ? "" : safeNonPriceExplanation(customerText, original, language,preserveNaturalReply?services.find(s=>s.name===treatment):null,prices,aiFirstReplyAuthority,
+        aiFirstReplyAuthority&&aiLed&&priceRequested&&!independentServiceQuestion));
   const bothQuestion = aiLed && pricingDecision.source === "customer_concern_both"
     ? (locale.startsWith("ms")
       ? "Saya boleh sahkan harga rawatan ini dahulu. Bila sebut kedua-dua, adakah anda maksudkan dua rawatan berbeza atau dua bahagian yang ingin diperbaiki?"

@@ -130,11 +130,11 @@ function verifiedRoutineAssessmentPriceService({customerText,conversationHistory
   const {serviceCandidates,findServicesInText}=require("./conversationPromptContext");
   const candidates=serviceCandidates(services,serviceAliases);
   if(last?.role!=="user"||pricingMessageText(last).normalize("NFKC").trim()!==current||
-     !ASSESSMENT.test(pricingMessageText(preceding))||!INTRO_EXPERIENCE.test(pricingMessageText(preceding))||
-     (!isVerifiedRoutineAssessmentStep(preceding,candidates)&&!isNamedRoutineAssessmentStep(preceding,candidates,turns.at(-3),services,serviceAliases)))return null;
-  const {resolveEstablishedTreatmentPrice}=require("./priceConversationRecovery");
+     !ASSESSMENT.test(pricingMessageText(preceding))||!INTRO_EXPERIENCE.test(pricingMessageText(preceding)))return null;
   const namedStep=isNamedRoutineAssessmentStep(preceding,candidates,turns.at(-3),services,serviceAliases);
   if(namedStep&&isRecentPricingThread(turns,turns.length-3,now))return namedStep;
+  if(!isVerifiedRoutineAssessmentStep(preceding,candidates))return null;
+  const {resolveEstablishedTreatmentPrice}=require("./priceConversationRecovery");
   const selected=resolveEstablishedTreatmentPrice({customerText:current,session:turns,services,serviceAliases,now});
   if(!selected||selected.name==="1对1体态评估")return null;
   const prior=turns.slice(0,-2);

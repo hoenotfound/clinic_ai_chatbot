@@ -107,7 +107,7 @@ function isNamedRoutineAssessmentStep(turn,candidates,customer,services,aliases)
   const copy=pricingMessageText(turn);
   if(isSeparateAssessmentOffer(copy)||/(?:免费|免費|另(?:外)?收[费費]|正式(?:疗程|療程)|只做|单独|單獨|独立|獨立|\b(?:free|complimentary|separately|standalone|price|fee|cost|RM|MYR)\b)/iu.test(copy))return null;
   // A final question about the customer's concerns is not a treatment menu.
-  const facts=copy.replace(/(?:^|(?<=[。.!！?？])\s*|(?<=\p{Extended_Pictographic})\s+)(?:你|您)(?:目前|现在|現在)?主要(?:是)?(?:觉得|覺得|困扰|困擾|在意)[^。！？!?\n]*[?？]\s*$/u,"")
+  const facts=copy.replace(/[\uFE0E\uFE0F]/gu,"").replace(/(?:^|(?<=[。.!！?？])\s*|(?<=\p{Extended_Pictographic})\s+)(?:你|您)(?:目前|现在|現在)?主要(?:是)?(?:觉得|覺得|困扰|困擾|在意)[^。！？!?\n]*[?？]\s*$/u,"")
     .replace(/(?:产后|產後)(?:的)?(?:体态|體態|身材|身体|身體)(?:改变|改變|变化|變化)/gu," ");
   if(!/(?:先.{0,25}(?:体态评估|體態評估).{0,12}(?:体验|體驗).{0,25}再根据|first.{0,65}(?:posture|body) assessment.{0,35}(?:experience).{0,40}(?:to understand|to assess|to see))/iu.test(facts))return null;
   const names=findServicesInText(facts,candidates);

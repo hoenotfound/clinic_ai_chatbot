@@ -1167,6 +1167,10 @@ test("named treatment price after routine introductory assessment, including com
  const bot={...turn("assistant","了解～关于骨盆和体态调理，我们主要是用纯手法进行调理的哦 😊 比较多顾客会因为久坐腰酸、腰臀紧绷、小腹凸出或产后体态改变来了解。\n\n中医师会先帮你做一个1对1的体态评估+体验，再根据你的情况看怎样调理最合适 ❤️ 你目前主要是觉得腰臀酸紧、小腹比较明显，还是产后调理呢？",1000),pricingDeliveredBotMessage:true};
  const input=args(current,name,{services:sv,serviceAliases:aliases,enabled:true,complimentaryAssessmentExperienceEnabled:true,conversationHistory:[turn("user","盘骨",2000),bot,turn("user",current,0)]});
  assert.equal(verifiedRoutineAssessmentPriceService(input),name);
+ for(const separator of ["❤","❤️","❤︎","。","😊"]){
+   const history=[input.conversationHistory[0],{...bot,content:bot.content.replace("❤️",separator)},input.conversationHistory[2]];
+   assert.equal(verifiedRoutineAssessmentPriceService({...input,conversationHistory:history}),name,separator);
+ }
  assert.equal(unresolvedIntroAssessmentPriceReference(input),false);
  const d=resolveModelLedPricingDecision(input);
  assert.equal(d?.treatment,name);
@@ -1180,6 +1184,6 @@ test("price-only repair does not append orphaned greeting or unrequested draft f
  const input=args("Hi wanted to check with you on your price for pelvic adjustment, would you be able to share me? Thanks","骨盆调理",{serviceAliases:[...serviceAliases,{alias:"pelvic adjustment",officialService:"骨盆调理"}]});
  const decision=resolveModelLedPricingDecision(input);
  assert.ok(decision);
- const result=ensureVerifiedPriceReply({...input,treatment:decision.treatment,pricingDecision:decision,priceRequested:true,aiFirstReplyAuthority:true,preserveNaturalReply:true,language:"en",reply:"Hi!\nFor our pelvic adjustment, we have these promotional packages available:\nPackage A RM999\nIncludes pelvic adjustment and posture alignment.\nAre you looking to address any specific concerns?"});
- assert.match(result.reply,/RM388/);assert.match(result.reply,/RM268/);assert.doesNotMatch(result.reply,/RM999|Hi!|Are you looking|Includes pelvic/);
+ const result=ensureVerifiedPriceReply({...input,treatment:decision.treatment,pricingDecision:decision,priceRequested:true,aiFirstReplyAuthority:true,preserveNaturalReply:true,language:"en",reply:"Hi!\nFor our pelvic adjustment, we have these promotional packages available:\nPackage A RM999\nIncludes pelvic adjustment and posture alignment.\nOur practitioner will first assess your posture and concerns.\nAre you looking to address any specific concerns?"});
+ assert.match(result.reply,/RM388/);assert.match(result.reply,/RM268/);assert.doesNotMatch(result.reply,/RM999|Hi!|Are you looking|Includes pelvic/);assert.match(result.reply,/Our practitioner will first assess your posture and concerns\./);
 });
