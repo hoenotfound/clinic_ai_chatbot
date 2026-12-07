@@ -165,6 +165,7 @@ function selectReviewDraft(category, language, context={}) {
 // path to general process/assessment language; medical attribution, even if
 // the model endorses it, must still pass the stricter contextual validator.
 function independentlyCheckedNeutralReview(category,language,context={},routineWording=false){
+  const correctedInformation=category==="information"&&context.correctedInformation===true;
   if(context.persisted!==true||context.structuredReview!==true||(!routineWording&&context.verifiedParaphrase!==true))return null;
   const draft=String(context.draft||"").trim();
   if(!draft||draft.length>350||/[0-9<>{}\[\]"“”「」『』]/u.test(draft)||
@@ -176,9 +177,13 @@ function independentlyCheckedNeutralReview(category,language,context={},routineW
     : /(?:\b(?:clinic|team|staff|pusat|staf)\b.{0,70}\b(?:confirm|check|verify|semak|sahkan|mengesahkan)\b|\b(?:confirm|check|verify|semak|sahkan)\b.{0,70}\b(?:clinic|team|staff|pusat|staf)\b|(?:门店|門店|同事|工作人员|工作人員).{0,25}(?:确认|確認|核实|核實)|(?:确认|確認|核实|核實).{0,25}(?:门店|門店|同事))/iu.test(draft);
   // A clinical acknowledgement may not contain an affirmative opener,
   // clinical recommendation, or a separate unsupported factual sentence.
-  if(!hasReview||/^(?:yes|sure|ya|boleh|可以|当然|當然)[\s,，。!！:：]/iu.test(draft))return null;
+  // For a semantically corrected information reply, uncertainty itself is
+  // enough; do not require the model to repeat a staff-check sentence.
+  // This is a broad uncertainty boundary, not a customer-intent or sentence template.
+  const expressesUncertainty=correctedInformation&&/(?:\b(?:not sure|uncertain|don't know|do not know|cannot confirm|can't confirm|unable to confirm|don't have|do not have|not verified|not yet verified|inaccurate|mislead\w*|unverified|tidak pasti|belum pasti|tidak tahu|tidak tepat|belum disahkan|tidak dapat mengesahkan|tak pasti)\b|不确定|不確定|不清楚|还不清楚|還不清楚|无法确认|無法確認|未核实|未核實|还没确认|還沒確認|不准确|不準確|误导|誤導)/iu.test(draft);
+  if((!hasReview&&!expressesUncertainty)||/^(?:yes|sure|ya|boleh|可以|当然|當然)[\s,，。!！:：]/iu.test(draft))return null;
   if(lang==="zh"&&/(?:你|您)(?:有|患|得了|适合|適合|应该|應該|必须|必須|需要做)/u.test(draft))return null;
-  if(/\b(?:you (?:have|had|are|should|must|need to)|your (?:condition|symptoms?) (?:is|are)|anda (?:menghidap|mempunyai|sesuai|perlu menjalani))\b/iu.test(draft))return null;
+  if(/\b(?:you (?:have|had|should|must|need to)|your (?:condition|symptoms?) (?:is|are)|anda (?:menghidap|mempunyai|sesuai|perlu menjalani))\b/iu.test(draft)||(!correctedInformation&&/\byou are\b/iu.test(draft)))return null;
   return draft;
 }
 // Only used after a durable review and failed safe generation/validation.
@@ -383,14 +388,14 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
         // path may bypass the deterministic medical/action boundary.
         const sameDraft=proof.structuredReview===true&&typeof proof.draft==="string"&&typeof corrected.text==="string"&&
           corrected.text.trim()===proof.draft.trim();
-        const correctedProof={...proof,structuredReview:true,modelNormalDraft:false,draft:corrected.text,verifiedParaphrase:sameDraft};
+        const correctedProof={...proof,structuredReview:true,modelNormalDraft:false,draft:corrected.text,verifiedParaphrase:sameDraft,correctedInformation:category==="information"};
         const reply=(!requiredSafetyText && selectClinicalClarification(category,language,correctedProof)) || selectReviewDraft(category,language,correctedProof)||
           (!requiredSafetyText&&preferNaturalWording?selectRoutineReviewWording(category,language,correctedProof):null)||
-          (!allowGenericFallback&&!requiredSafetyText&&sameDraft?independentlyCheckedNeutralReview(category,language,correctedProof):null);
+          (!allowGenericFallback&&!requiredSafetyText&&sameDraft?independentlyCheckedNeutralReview(category,language,{...correctedProof,correctedInformation:false}):null);
         if(reply){const result=finish(reply,sameDraft?"verified_model":"corrected_model",correctedProof);if(result)return result;}
-        // If all facts are known, a validated model-authored assessment
-        // acknowledgement is useful even without another quotation.
-        if(category==="clinical"&&!allowGenericFallback&&!requiredSafetyText){
+        // A safe model-authored acknowledgement is preferable to canned text,
+        // even when there is no additional concern to quote.
+        if(!allowGenericFallback&&!requiredSafetyText){
           const neutral=selectReviewDraft(category,language,{...correctedProof,requireContext:false});
           if(neutral)return {reply:neutral,source:"corrected_neutral_model"};
         }
