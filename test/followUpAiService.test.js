@@ -753,3 +753,25 @@ test("AI follow-up attachment authorization accepts matching topic and rejects i
   const stop={action:"stop_sequence",reason:"customer deferred"};
   assert.equal(validateFollowUpMediaDecision(stop,"Pelvic Care",cfg),stop);
 });
+
+test("repeated non-scheduling AI follow-up returns skip instead of triggering fixed-copy fallback",async()=>{
+ const message="Our treatment focuses on relaxing the facial muscles.";
+ let calls=0;
+ const previous=aiService.getReplyWithEnv;
+ try {
+  aiService.getReplyWithEnv=async()=>{
+   calls++;
+   return JSON.stringify({action:"send",message,topic:"3D"});
+  };
+  const decision=await generatePersonalizedFollowUp({
+   conversation:[
+    {id:101,role:"user",content:"Tell me about 3D."},
+    {id:102,role:"assistant",content:message,is_automated_follow_up:true,automated_follow_up_for_message_id:101},
+   ],triggerMessageId:101,stepNumber:2,
+  });
+  assert.equal(calls,2);
+  assert.equal(decision.action,"skip");
+  assert.equal(decision.reason,"repeated_unanswered_message");
+  assert.equal(decision.message,"");
+ } finally {aiService.getReplyWithEnv=previous;}
+});
