@@ -1157,3 +1157,29 @@ test("Dec 6: repeat price after a verified staff clarification and a whole-body 
  }
  for(const current of ["How many sessions again?","How much time again?","Price too high","My budget is RM388"]){assert.equal(isStandalonePriceQuestion(current),false,current);}
 });
+
+
+test("named treatment price after routine introductory assessment, including common spelling",()=>{
+ const {unresolvedIntroAssessmentPriceReference,verifiedRoutineAssessmentPriceService}=require("../src/utils/complimentaryAssessmentExperience");
+ const sv=[...services,{name:"1对1体态评估"},{name:"产后调理"}];
+ const aliases=[...serviceAliases,{alias:"骨盆",officialService:"骨盆调理"},{alias:"体态评估",officialService:"1对1体态评估"},{alias:"产后",officialService:"产后调理"}];
+ const current="价格？",name="骨盆调理";
+ const bot={...turn("assistant","了解～关于骨盆和体态调理，我们主要是用纯手法进行调理的哦 😊 比较多顾客会因为久坐腰酸、腰臀紧绷、小腹凸出或产后体态改变来了解。\n\n中医师会先帮你做一个1对1的体态评估+体验，再根据你的情况看怎样调理最合适 ❤️ 你目前主要是觉得腰臀酸紧、小腹比较明显，还是产后调理呢？",1000),pricingDeliveredBotMessage:true};
+ const input=args(current,name,{services:sv,serviceAliases:aliases,enabled:true,complimentaryAssessmentExperienceEnabled:true,conversationHistory:[turn("user","盘骨",2000),bot,turn("user",current,0)]});
+ assert.equal(verifiedRoutineAssessmentPriceService(input),name);
+ assert.equal(unresolvedIntroAssessmentPriceReference(input),false);
+ const d=resolveModelLedPricingDecision(input);
+ assert.equal(d?.treatment,name);
+ assert.deepEqual(d?.prices?.map(x=>x.price),["RM388","RM268"]);
+ for(const copy of ["我们的1对1体态评估+体验是免费的，正式护理另收费。","骨盆调理之外也有独立的1对1体态评估+体验。"]){
+   const opts={...input,conversationHistory:[input.conversationHistory[0],{...bot,content:copy},input.conversationHistory[2]]};
+   assert.equal(unresolvedIntroAssessmentPriceReference(opts),true);
+ }
+});
+test("price-only repair does not append orphaned greeting or unrequested draft fragments",()=>{
+ const input=args("Hi wanted to check with you on your price for pelvic adjustment, would you be able to share me? Thanks","骨盆调理",{serviceAliases:[...serviceAliases,{alias:"pelvic adjustment",officialService:"骨盆调理"}]});
+ const decision=resolveModelLedPricingDecision(input);
+ assert.ok(decision);
+ const result=ensureVerifiedPriceReply({...input,treatment:decision.treatment,pricingDecision:decision,priceRequested:true,aiFirstReplyAuthority:true,preserveNaturalReply:true,language:"en",reply:"Hi!\nFor our pelvic adjustment, we have these promotional packages available:\nPackage A RM999\nIncludes pelvic adjustment and posture alignment.\nAre you looking to address any specific concerns?"});
+ assert.match(result.reply,/RM388/);assert.match(result.reply,/RM268/);assert.doesNotMatch(result.reply,/RM999|Hi!|Are you looking|Includes pelvic/);
+});

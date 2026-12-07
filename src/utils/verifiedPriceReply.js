@@ -1012,7 +1012,7 @@ function ensureVerifiedPriceReply({
     Boolean(recoveryGuidance) || otherQuestion;
   const explanation = recoveryGuidance ||
     (hasClinicalMediaRisk(customerText) ||
-      ((priceOnlyResponse === true || directPriceOnly ||
+      ((priceOnlyResponse === true || directPriceOnly || (aiFirstReplyAuthority && aiLed && priceRequested && !independentServiceQuestion) ||
         (aiLed && ["meta_ad", "customer_current_offer"].includes(pricingDecision.source))) && !independentServiceQuestion)
       ? "" : safeNonPriceExplanation(customerText, original, language,preserveNaturalReply?services.find(s=>s.name===treatment):null,prices,aiFirstReplyAuthority));
   const bothQuestion = aiLed && pricingDecision.source === "customer_concern_both"

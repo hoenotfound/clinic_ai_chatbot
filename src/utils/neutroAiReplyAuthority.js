@@ -590,6 +590,16 @@ function salesFollowUpIntent({config,parsed,customerText,keywordReason,urgentSaf
   if(!text||text.length>500||parsed.details?.salesFollowUpEvidence!==text||
     hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isExplicitStaffRequest(text)||
     isDefiniteAppointmentCancellation(text)||detectExplicitLanguagePreference(text))return null;
+  // Non-customer enquiries may themselves be questions. Genuine treatment
+  // or booking interest must never be suppressed by this preference.
+  if(intent==="non_customer"){
+    if(parsed.serviceQuery||parsed.priceQuery||parsed.packageQuery||parsed.bookingReady||
+      parsed.details?.treatment||parsed.details?.appointmentScheduling||parsed.details?.appointmentPreference||
+      parsed.details?.appointmentProposal||parsed.details?.appointmentIntent||isDistanceOnlyTurn(text)||
+      require("./customerEnquiryEvidence").hasExplicitPriceRequest(text)||
+      /^(?:hi|hello|hey|你好|您好|ok(?:ay)?|thanks|thank you|好的?|嗯|谢谢|謝謝|baik|terima kasih)[.!。！\s]*$/iu.test(text))return null;
+    return intent;
+  }
   if(intent==="declined"||intent==="deferred"){
     if(parsed.serviceQuery||parsed.priceQuery||parsed.packageQuery||parsed.bookingReady||
       parsed.details?.appointmentScheduling||/[?？]/u.test(text))return null;
@@ -614,10 +624,10 @@ const SALES_STATE_INSERT_SQL=`
     AND inbound.created_at>=lead.created_at-INTERVAL '30 minutes'
     AND NOT EXISTS(SELECT 1 FROM lead_activities existing WHERE existing.lead_id=lead.id
       AND existing.metadata->>'outcome'='customer_sales_followup_state' AND existing.metadata->>'inboundMessageId'=inbound.id::text)
-    AND $4::text IN ('declined','deferred','reopened')
+    AND $4::text IN ('declined','deferred','reopened','non_customer')
   RETURNING id`;
 async function persistSalesFollowUpIntent({contactId,inboundId,customerText,intent,requestedCallbackDate=null,database}={}){
-  if(!["declined","deferred","reopened"].includes(intent)||
+  if(!["declined","deferred","reopened","non_customer"].includes(intent)||
     ![contactId,inboundId].every(id=>Number.isSafeInteger(Number(id))&&Number(id)>0))return false;
   const db=database||require("../db/db").pool;
   const client=await db.connect();

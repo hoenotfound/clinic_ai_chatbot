@@ -122,17 +122,19 @@ function assessmentPriceReferenceTurns(current,conversationHistory,now){
 // A configured introductory assessment is distinct from a paid trial, even
 // when both are discussed in one established treatment conversation.
 function verifiedRoutineAssessmentPriceService({customerText,conversationHistory=[],services=[],serviceAliases=[],enabled=false,now=Date.now()}={}){
-  if(!enabled||!isGenericEnglishAmountQuestion(customerText))return null;
+  if(!enabled||!(isGenericEnglishAmountQuestion(customerText)||isGenericChineseFeeQuestion(customerText)||BARE_ASSESSMENT_PRICE.test(String(customerText||"").trim())))return null;
   const current=String(customerText||"").normalize("NFKC").trim();
   const turns=assessmentPriceReferenceTurns(current,conversationHistory,now);
   const preceding=turns.at(-2),last=turns.at(-1);
-  const {isVerifiedRoutineAssessmentStep,isVerifiedStaffTurn,pricingMessageText,assistantIntroducesCompetingPaidService,isRecentPricingThread}=require("./priceFollowUpContext");
+  const {isVerifiedRoutineAssessmentStep,isNamedRoutineAssessmentStep,isVerifiedStaffTurn,pricingMessageText,assistantIntroducesCompetingPaidService,isRecentPricingThread}=require("./priceFollowUpContext");
   const {serviceCandidates,findServicesInText}=require("./conversationPromptContext");
   const candidates=serviceCandidates(services,serviceAliases);
   if(last?.role!=="user"||pricingMessageText(last).normalize("NFKC").trim()!==current||
      !ASSESSMENT.test(pricingMessageText(preceding))||!INTRO_EXPERIENCE.test(pricingMessageText(preceding))||
-     !isVerifiedRoutineAssessmentStep(preceding,candidates))return null;
+     (!isVerifiedRoutineAssessmentStep(preceding,candidates)&&!isNamedRoutineAssessmentStep(preceding,candidates,turns.at(-3),services,serviceAliases)))return null;
   const {resolveEstablishedTreatmentPrice}=require("./priceConversationRecovery");
+  const namedStep=isNamedRoutineAssessmentStep(preceding,candidates,turns.at(-3),services,serviceAliases);
+  if(namedStep&&isRecentPricingThread(turns,turns.length-3,now))return namedStep;
   const selected=resolveEstablishedTreatmentPrice({customerText:current,session:turns,services,serviceAliases,now});
   if(!selected||selected.name==="1对1体态评估")return null;
   const prior=turns.slice(0,-2);

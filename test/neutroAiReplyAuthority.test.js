@@ -88,6 +88,11 @@ test("model sales decisions require current evidence; reopening requires a genui
  assert.equal(decide("离我家远，所以不去了。谢谢你","declined"),"declined");
  assert.equal(decide("等确定了，我再联系你","deferred"),"deferred");
  assert.equal(decide("Ok","declined"),null);
+ const vendor="Hi boss, is this Neutro Sense TCM Centre? We can make a free website for ur business, under dorraim.net. Want?";
+ assert.equal(decide(vendor,"non_customer"),"non_customer");
+ assert.equal(decide(vendor,"non_customer",{serviceQuery:true}),null);
+ assert.equal(decide("How much?","non_customer",{priceQuery:true}),null);
+ assert.equal(decide("Hi","non_customer"),null);
  assert.equal(decide("How much?","reopened",{priceQuery:true}),null);
  assert.equal(decide("How much?","reopened",{priceQuery:true},true),"reopened");
  assert.equal(decide("Thank you","reopened"),null);

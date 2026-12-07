@@ -1148,6 +1148,7 @@ function resolveModelLedPricingDecision({
   // timestamp, staff, conflicting-treatment and package checks below still
   // apply; an invalid or contradictory model label is not replaced.
   let intent = modelIntent;
+  const routineService=require("./complimentaryAssessmentExperience").verifiedRoutineAssessmentPriceService({customerText:original,conversationHistory,services,serviceAliases,enabled:complimentaryAssessmentExperienceEnabled,now});
   const directReference=directDeliveredPriceReference({
     customerText:original,conversationHistory,services,serviceAliases,resultMedia,complimentaryAssessmentExperienceEnabled,now,
   });
@@ -1160,6 +1161,7 @@ function resolveModelLedPricingDecision({
       intent.packageQuery!==true) {
     intent={...intent,priceQuery:true,treatment:directReference.treatment};
   }
+  if(routineService&&intent?.structured===true&&intent.outcome==="normal"&&intent.priceQuery===true&&intent.treatment==null&&intent.promotionOption==null)intent={...intent,treatment:routineService};
   if (intent?.structured === true && intent.outcome === "normal" &&
       intent.priceQuery === true && intent.treatment == null &&
       intent.promotionOption == null && hasCurrentPriceAmountRequest(original)) {
@@ -1289,7 +1291,8 @@ function resolveModelLedPricingDecision({
     if (!recommendationOnly && (!latestNamedResponse ||
         !findServicesInText(pricingMessageText(latestNamedResponse),candidates)
           .includes(intent.treatment) ||
-        assistantIntroducesCompetingPaidService(latestNamedResponse,intent.treatment,candidates))) return null;
+        (assistantIntroducesCompetingPaidService(latestNamedResponse,intent.treatment,candidates)&&
+          !(routineService===intent.treatment&&latestNamedResponse===turns.at(-2))))) return null;
   }
   // Known readable staff assistance is conversation evidence, not a
   // takeover. Unknown/deleted echoes and unverified/conflicting staff prices

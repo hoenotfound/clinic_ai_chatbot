@@ -73,7 +73,7 @@ function buildConversationOutputSchema(options = {}) {
       appointmentStaffEvidence: nullableString(),
       businessLocationOnly: { type: "boolean" },
       ...(options.languageRequestCandidate ? {requestedReplyLanguage:{enum:[options.languageRequestCandidate,null]},languageRequestEvidence:nullableString()} : {}),
-      salesFollowUpIntent: { enum: ["declined","deferred","reopened",null] },
+      salesFollowUpIntent: { enum: ["declined","deferred","reopened","non_customer",null] },
       salesFollowUpEvidence: nullableString(),
       projectLocation: nullableString(),
       projectSummary: nullableString(),

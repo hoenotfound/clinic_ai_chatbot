@@ -49,7 +49,7 @@ function pendingAcceptedAppointmentAllowedSql(contactAlias = "c") {
         )
       )
     ORDER BY source.id DESC,a.id DESC LIMIT 1
-  ),'reopened') NOT IN ('declined','deferred')` : "";
+  ),'reopened') NOT IN ('declined','deferred','non_customer')` : "";
   return `NOT EXISTS (
     SELECT 1 FROM leads booking_lead
     LEFT JOIN lead_activities booking_acceptance ON booking_acceptance.lead_id=booking_lead.id
