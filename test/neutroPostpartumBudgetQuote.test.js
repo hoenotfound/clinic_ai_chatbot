@@ -292,6 +292,10 @@ test("explicit two-treatment pricing includes every verified pelvic package and 
   assert.equal(quote.prices.find(p=>p.treatment==="脉冲波调理")?.amount,"RM388");
   assert.match(quote.reply,/Package A.*RM388.*优惠券/);
   assert.match(quote.reply,/Package B.*RM268.*预约专享/);
+  const {finalizePricingMediaAuthority}=require("../src/utils/finalPricingMediaAuthority");
+  const media=finalizePricingMediaAuthority({authorityRequired:true,twoTreatmentQuote:quote,reply:quote.reply,promotions:active,now});
+  assert.equal(media.decision,null);
+  assert.equal(media.reason,"two_treatments_text_only");
   assert.equal(resolveTwoTreatmentPriceReply({...args,promotions:active.filter(p=>p.linkedService!=="脉冲波调理")}),null);
   const invalid=active.map(p=>p.linkedService==="骨盆调理"?{...p,packages:p.packages.map(o=>o.name==="Package B"?{...o,caption:"RM999"}:o)}:p);
   assert.equal(resolveTwoTreatmentPriceReply({...args,promotions:invalid}),null);
