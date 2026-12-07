@@ -8,7 +8,8 @@ const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 const { safeServiceFromCustomer } = require("./initialOfferReplyGuard");
 const { serviceCandidates, findServicesInText } = require("./conversationPromptContext");
 const { verifiedPricesForService, localizedPriceServiceName, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply } = require("./verifiedPriceReply");
-const { getActivePromotions } = require("./activePromotion");
+const { getActivePromotions, promotionPackages, findMentionedPromotionPackages } = require("./activePromotion");
+const { verifiedOptions } = require("./neutroPostpartumBudgetQuote");
 const { pricingMessageText, isVerifiedStaffTurn, isRecentPricingThread,
   assistantIntroducesCompetingPaidService } = require("./priceFollowUpContext");
 
@@ -587,15 +588,16 @@ function resolveTwoTreatmentPriceReply({
   const separate = SEPARATE_PRICE.test(effective);
   const ampersandOnly = /(?:3\s*d\s*&\s*9\s*d|9\s*d\s*&\s*3\s*d)/iu.test(effective) &&
     !/(?:3\s*d\s*[+＋]\s*9\s*d|9\s*d\s*[+＋]\s*3\s*d|组合|組合|\b(?:combo|bundle)\b)/iu.test(effective);
-  const directNamedPair = separate && hasExplicitPriceRequest(effective) &&
-    new Set(findServicesInText(separatePriceServiceText(effective),serviceCandidates(services,serviceAliases))).size===2;
+  const directNamedPair = hasExplicitPriceRequest(effective) &&
+    new Set(findServicesInText(separate ? separatePriceServiceText(effective) : effective,
+      serviceCandidates(services,serviceAliases))).size===2;
   const comboRequested = (COMBO.test(effective) && !(ampersandOnly && separate)) ||
     JOINT_PRICE_INTENT.test(effective) || JOINT_PACKAGE_INTENT.test(effective);
   if (!turns || !current || current.length > 115 ||
-      !(TWO_REQUEST.test(effective) || (ampersandOnly && separate) || directNamedPair) ||
+      !(TWO_REQUEST.test(effective) || (ampersandOnly && separate) || (directNamedPair && separate)) ||
       NON_TREATMENT_COUNT.test(effective) ||
       RESET.test(effective) || BROAD.test(effective) || ADMIN_FEE.test(effective) ||
-      comboRequested || pricingMessageText(turns.at(-1)).trim() !== current)
+      REPEAT_SESSION_PRICE.test(effective) || comboRequested || pricingMessageText(turns.at(-1)).trim() !== current)
     return null;
   const before = turns.slice(0,-1);
   const direct = hasExplicitPriceRequest(effective);
@@ -643,8 +645,19 @@ function resolveTwoTreatmentPriceReply({
     const options = verifiedPricesForService(
       name, promotions, current, session, { allowTextOnlyOffers:true, now }
     );
-    if (!Array.isArray(options) || options.length !== 1 ||
-        !/^RM[1-9]\d{0,5}$/u.test(String(options[0]?.price || ""))) return null;
+    if (!Array.isArray(options) || !options.length ||
+        options.some(option => !/^RM[1-9]\d{0,5}$/u.test(String(option.price || "")))) return null;
+    const configuredOptions = promotionPackages(matching[0]);
+    if (configuredOptions.length > 1) {
+      // A current explicit two-treatment enquiry may include multiple packages.
+      // Require all verified options, not an older or ambiguous package choice.
+      if (!directNamedPair || findMentionedPromotionPackages(configuredOptions,current).length ||
+          options.length !== configuredOptions.length) return null;
+      const verified = verifiedOptions(name,promotions,[],now,"");
+      if (!verified || verified.options.length !== configuredOptions.length) return null;
+      return { treatment:name, amount:verified.options.map(option=>option.price).join(" / "),
+        label:"current_offer", options:verified.options };
+    }
     const description = [
       matching[0].name, options[0].name, options[0].title,
       options[0].caption, matching[0].caption,
@@ -661,16 +674,27 @@ function resolveTwoTreatmentPriceReply({
       : locale.startsWith("ms") ? "Harga First Trial" : "First Trial 体验价"
     : locale.startsWith("en") ? "Current offer"
       : locale.startsWith("ms") ? "Harga promosi semasa" : "当前优惠价";
+  const linesFor = entry => {
+    const name = localizedPriceServiceName(entry.treatment,locale);
+    if (!entry.options) return ["• " + name + " (" + label(entry) + "): " + entry.amount];
+    return entry.options.map(option => {
+      const terms = [
+        option.voucher ? (locale.startsWith("ms") ? "selepas baucar" : locale.startsWith("en") ? "after voucher" : "使用优惠券后") : "",
+        option.needsBooking ? (locale.startsWith("ms") ? "untuk tempahan" : locale.startsWith("en") ? "appointment offer" : "预约专享") : "",
+      ].filter(Boolean).join(", ");
+      return "• " + name + " " + option.name + ": " + option.price + (terms ? " ("+terms+")" : "");
+    });
+  };
   const reply = locale.startsWith("en")
     ? "Here are the prices for the two separate treatments:\n" +
-      prices.map(x => "• " + localizedPriceServiceName(x.treatment,locale) + " (" + label(x) + "): " + x.amount).join("\n") +
+      prices.flatMap(linesFor).join("\n") +
       "\nThese are individual treatment offers, not a combination package."
     : locale.startsWith("ms")
       ? "Harga untuk dua rawatan berasingan ialah:\n" +
-        prices.map(x => "• " + localizedPriceServiceName(x.treatment,locale) + " (" + label(x) + "): " + x.amount).join("\n") +
+        prices.flatMap(linesFor).join("\n") +
         "\nIni harga untuk setiap rawatan, bukan pakej gabungan."
       : "这两项护理各自的价格是：\n" +
-        prices.map(x => "• " + x.treatment + "（" + label(x) + "）：" + x.amount).join("\n") +
+        prices.flatMap(x=>x.options ? linesFor(x) : ["• " + x.treatment + "（" + label(x) + "）：" + x.amount]).join("\n") +
         "\n以上是两项分开的优惠，不是组合配套哦 😊";
   return { prices, reply, source:"verified_two_separate_treatments" };
 }
