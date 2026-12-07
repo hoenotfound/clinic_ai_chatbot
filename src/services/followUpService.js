@@ -1900,11 +1900,7 @@ async function sendCandidate(candidate) {
     followUpAiService.hasUnsafeClinicalFollowUpClaim(copy))
     ? "unsafe_clinical_promise" : null;
   if (!copyViolation && (appointmentRewritten || outboundVariants.some(copy =>
-      followUpAiService.isSchedulingNudge(copy)) ||
-      // Recheck the FINAL text after fallback/assessment/media rewrites using
-      // already-loaded context. Distinct configured videos/images may share a
-      // caption; do not suppress a new attachment solely for that caption.
-      (appointmentConversation.length && !effectiveVideoKey && !effectiveImageUrl && !effectiveVoice))) {
+      followUpAiService.isSchedulingNudge(copy)))) {
     try {
       // A rewritten slot-check is still a reminder even without a question.
       // Reuse the loaded history; retain the existing bounded safety read
