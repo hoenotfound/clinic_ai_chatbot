@@ -269,3 +269,34 @@ test("latest pelvic Package B RM268 stays verified in mixed-treatment pricing", 
   assert.doesNotMatch(result.reply, /RM288|须符合条件|确认名额|剩余名额/u);
   assert.equal(result.imageUrl, undefined);
 });
+
+test("explicit two-treatment pricing includes every verified pelvic package and Pulse Wave",()=>{
+ const {resolveTwoTreatmentPriceReply}=require("../src/utils/priceConversationRecovery");
+ const active=promotions.map(p=>p.linkedService==="骨盆调理"?{
+  ...p,packages:p.packages.map(o=>o.name==="Package B"?{
+   ...o,pricing:{currency:"MYR",offer:268,normal:368},
+   caption:"RM100 优惠券，原价 RM368，现在只需 RM268，预约专享",
+   mediaTranslations:{en:{caption:"RM100 voucher, original price RM368, now only RM268. Exclusive for appointments"}},
+  }:o),
+ }:p);
+ for(const current of [
+  "骨盆调理跟脉冲波，这两个是多少钱？",
+  "骨盆调理和脉冲波分别多少钱？",
+  "🎤 我是刚才回我下你先我在Instagram看那女生做就是呃可能肚子那一部分的呃调理的话是大概是多少钱？如果是讲骨盆，骨盆调理跟那个脉冲波的话，这两个的话呃是多少钱？",
+ ]){
+  const session=[turn("user",current,0)];
+  const args={customerText:current,session,services,serviceAliases,promotions:active,now,language:"zh"};
+  const quote=resolveTwoTreatmentPriceReply(args);
+  assert.equal(quote?.source,"verified_two_separate_treatments",current);
+  assert.deepEqual(quote.prices.find(p=>p.treatment==="骨盆调理")?.options.map(o=>[o.name,o.price]),[["Package A","RM388"],["Package B","RM268"]]);
+  assert.equal(quote.prices.find(p=>p.treatment==="脉冲波调理")?.amount,"RM388");
+  assert.match(quote.reply,/Package A.*RM388.*优惠券/);
+  assert.match(quote.reply,/Package B.*RM268.*预约专享/);
+  assert.equal(resolveTwoTreatmentPriceReply({...args,promotions:active.filter(p=>p.linkedService!=="脉冲波调理")}),null);
+  const invalid=active.map(p=>p.linkedService==="骨盆调理"?{...p,packages:p.packages.map(o=>o.name==="Package B"?{...o,caption:"RM999"}:o)}:p);
+  assert.equal(resolveTwoTreatmentPriceReply({...args,promotions:invalid}),null);
+ }
+ for(const current of ["骨盆调理和脉冲波一起做多少钱？","骨盆调理和脉冲波第二次分别多少钱？","骨盆调理和脉冲波两个多少钱？我有乳腺结节"]){
+  assert.equal(resolveTwoTreatmentPriceReply({customerText:current,session:[turn("user",current,0)],services,serviceAliases,promotions:active,now}),null,current);
+ }
+});
