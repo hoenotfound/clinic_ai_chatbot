@@ -866,12 +866,13 @@ function unsupportedSlotLimitClaim(reply,customerText="",staffHistory=[],now=new
 function staffReminderSlot(text,staffAt,now){
   const source=String(text||"").replace(/^\[Verified STAFF message\]\s*/u,"").normalize("NFKC").trim();
   if(!/[?？]$/u.test(source)||
-     /(?:\b(?:cancel\w*|reschedul\w*|not|unavailable|available|availability|tentative|pending|maybe|if|alternative|or|offer\w*|propos\w*|book you|new slot|can arrange|can book|change|instead)\b|取消|改期|改时间|改時間|待确认|待確認|可能|或者|还是|還是|空档|空檔|空位|有位|可以安排|可以预约|可以預約|batal|tukar|mungkin|atau|kekosongan|slot kosong)/iu.test(source))return null;
+     /(?:\b(?:cancel\w*|reschedul\w*|not|unavailable|available|availability|tentative|pending|maybe|if|alternative|or|offer\w*|propos\w*|book you|new slot|new appointment|can arrange|can book|can (?:we|i) (?:arrange|book)|(?:can|could) you make|would you like|would (?:that|this) work|change|instead)\b|取消|改期|改时间|改時間|待确认|待確認|可能|或者|还是|還是|空档|空檔|空位|有位|可以安排|可以预约|可以預約|batal|tukar|mungkin|atau|kekosongan|slot kosong)/iu.test(source))return null;
   const en=/\breminder\b/iu.test(source)&&/\bappointment\b/iu.test(source)&&/\bconfirm(?:\s+(?:your\s+)?attendance)?\s*[?？]$/iu.test(source);
   const zh=/(?:提醒|温馨提示|溫馨提示)/u.test(source)&&/(?:预约|預約)/u.test(source)&&/(?:确认|確認)(?:一下|出席|到诊|到診)?\s*[?？]$/u.test(source);
   const ms=/\bperingatan\b/iu.test(source)&&/\b(?:temujanji|janji temu)\b/iu.test(source)&&/\b(?:sahkan|pengesahan|confirm)(?:\s+kehadiran)?\s*[?？]$/iu.test(source);
   if(!en&&!zh&&!ms)return null;
   const normalized=source.replace(/\b(?:tmr|tmrw|tomoro)\b/giu,"tomorrow");
+  if(staffAt==null||!Number.isFinite(new Date(now).getTime()))return null;
   const anchor=localParts(staffAt);
   if(!anchor)return null;
   const date=parseCalendar(normalized,anchor.date);
@@ -906,9 +907,13 @@ function acknowledgeStaffReminder(original,language,evidence,receivedAt){
   const clock=parseClockPreference(value.replace(/\b20\d{2}[/-]\d{1,2}[/-]\d{1,2}\b|\b\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?\b/gu," "));
   // Preserve conversational wording. Only reject conflicting objective facts,
   // a fresh booking claim, or an attempt to reopen availability.
+  const bareClock=!clock.hasClock&&/\b(?:at|pukul|jam)\s+\d{1,2}\b/iu.test(value);
+  const daypart=/(?:\b(?:see you|come|visit|appointment)\b|见面|見面|到店|过来|過來|预约|預約|jumpa|datang|temujanji)/iu.test(value)?daypartInText(value):null;
+  const range=daypart&&DAYPART_RANGES[daypart];
   const conflicting=date&&(date.invalid||date.ambiguous||date.date!==evidence.date)||
     clock.invalid||clock.rejected||clock.range||clock.times.some(t=>t!==evidence.minute)||
-    clock.hasClock&&!clock.times.length;
+    clock.hasClock&&!clock.times.length||bareClock||
+    range&&(evidence.minute<range[0]||evidence.minute>=range[1]);
   const attendanceOnly=value.replace(/\bsee you (?:on|at|then)\b/giu,"see you");
   const reopens=/(?:\b(?:availability|available|free slot|open slot|(?:check|confirm|verify) with (?:the |our )?(?:clinic|team)|(?:check|confirm|verify) (?:your |the )?(?:appointment|slot|time)|(?:clinic|team) (?:will |would )?(?:need to |must )?(?:check|confirm|verify)|(?:book|reserve|schedule) (?:you|your|a|the)|reschedul\w*)\b|空档|空檔|空位|重新预约|重新預約|改期|核实|核實|向(?:门店|門店|诊所|診所)确认|kekosongan|semak|tukar)/iu.test(value);
   if(value&&!conflicting&&!reopens&&!claimsConfirmedAppointment(attendanceOnly)&&!asksSchedulingQuestion(value))return original;
