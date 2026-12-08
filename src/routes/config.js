@@ -4,6 +4,7 @@ const os = require("node:os");
 const express = require("express");
 const multer = require("multer");
 const configRepo = require("../db/configRepo");
+const { getInboxAdOpenings, validInboxAdOpenings } = require("../utils/suspectedInboxAd");
 const followUpMediaReferencesRepo = require("../db/followUpMediaReferencesRepo");
 const promoImagesRepo = require("../db/promoImagesRepo");
 const mediaStorage = require("../services/mediaStorageService");
@@ -197,6 +198,7 @@ const VALIDATORS = {
   aiReplyAuthorityMode: (v) => ["legacy", "observe", "enabled"].includes(v),
   aiPricingOfferEnquiriesEnabled: (v) => typeof v === "boolean",
   recoveryTreatmentOrder: (v) => require("../services/whatsapp131060Recovery").validRecoveryOrder(v),
+  inboxAdOpenings: validInboxAdOpenings,
   adFirstReply: (v) => isPlainObject(v) && typeof v.enabled === "boolean" &&
     (v.rm68ImageUrl === undefined ||
       (typeof v.rm68ImageUrl === "string" &&
@@ -391,6 +393,7 @@ function decorateConfig(config) {
   };
   return {
     ...normalizedConfig,
+    inboxAdOpenings: getInboxAdOpenings(normalizedConfig),
     clientSetup: evaluateClientSetup(normalizedConfig),
   };
 }

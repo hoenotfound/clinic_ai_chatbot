@@ -96,6 +96,23 @@ function isVerifiedRoutineAssessmentStep(turn,candidates){
     !/(?:\b(?:RM|MYR)\s*\d|\b(?:free|complimentary|fee|fees|charges?|price|cost|separate|different treatment|another treatment|also offer|package)\b|免费|免費|收费|收費|另外|配套)/iu.test(copy);
 }
 
+// A delivered explanation of the customer's own named treatment may include
+// the routine preliminary assessment. A separate offer or treatment menu
+// is not equivalent. This establishes the topic, not the price.
+function isNamedRoutineAssessmentStep(turn,candidates,customer,services,aliases){
+  if(turn?.role!=="assistant"||turn.pricingDeliveredBotMessage!==true||
+    turn.verifiedOutboundImageUrl||isVerifiedStaffTurn(turn)||customer?.role!=="user")return null;
+  const selected=safeServiceFromCustomer(pricingMessageText(customer),services,aliases)?.name;
+  if(!selected||selected==="1对1体态评估"||hasClinicalMediaRisk(pricingMessageText(customer)))return null;
+  const copy=pricingMessageText(turn);
+  if(isSeparateAssessmentOffer(copy)||/(?:免费|免費|另(?:外)?收[费費]|正式(?:疗程|療程)|只做|单独|單獨|独立|獨立|\b(?:free|complimentary|separately|standalone|price|fee|cost|RM|MYR)\b)/iu.test(copy))return null;
+  // A final question about the customer's concerns is not a treatment menu.
+  const facts=copy.replace(/[\uFE0E\uFE0F]/gu,"").replace(/(?:^|(?<=[。.!！?？])\s*|(?<=\p{Extended_Pictographic})\s+)(?:你|您)(?:目前|现在|現在)?主要(?:是)?(?:觉得|覺得|困扰|困擾|在意)[^。！？!?\n]*[?？]\s*$/u,"")
+    .replace(/(?:产后|產後)(?:的)?(?:体态|體態|身材|身体|身體)(?:改变|改變|变化|變化)/gu," ");
+  if(!/(?:先.{0,25}(?:体态评估|體態評估).{0,12}(?:体验|體驗).{0,25}再根据|first.{0,65}(?:posture|body) assessment.{0,35}(?:experience).{0,40}(?:to understand|to assess|to see))/iu.test(facts))return null;
+  const names=findServicesInText(facts,candidates);
+  return names.includes(selected)&&!names.some(name=>name!==selected&&name!=="1对1体态评估")?selected:null;
+}
 function assistantIntroducesCompetingPaidService(turn, chosenService, candidates) {
   if(chosenService!=="1对1体态评估"&&isVerifiedRoutineAssessmentStep(turn,candidates))return false;
   const message = pricingMessageText(turn);
@@ -541,7 +558,7 @@ function resolveVerifiedPriceFollowUpService({
 module.exports = {
   isContextualPriceReference, isContinuedTreatmentPriceQuestion,
   pricingMessageText, isVerifiedStaffTurn, isRecentPricingThread,
-  assistantIntroducesCompetingPaidService, isVerifiedRoutineAssessmentStep, isSeparateAssessmentOffer,
+  assistantIntroducesCompetingPaidService, isVerifiedRoutineAssessmentStep, isNamedRoutineAssessmentStep, isSeparateAssessmentOffer,
   resolveContinuedTreatmentPriceService, resolveVerifiedPriceFollowUpService,
   resolveRecentFirstTreatmentPriceService, resolveBookingResponsePriceService,
   resolveAnsweredConcernPriceService, resolveAnsweredConcernBothContinuation,

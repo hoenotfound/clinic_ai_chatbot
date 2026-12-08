@@ -58,3 +58,24 @@ test("loads the current Inbox lead with Meta hierarchy fallback", async (t) => {
   assert.notEqual(context.meta_ad_id, context.latest_meta_ad_id,
     "the Inbox can show a newer ad without rewriting the original lead attribution");
 });
+
+test("opening evidence is opt-in for Inbox and does not add a separate query", async (t) => {
+  const originalQuery = pool.query;
+  t.after(() => { pool.query = originalQuery; });
+  const calls = [];
+  pool.query = async (sql, params) => {
+    calls.push(sql);
+    assert.deepEqual(params, [42]);
+    return { rows: [{ lead_id: 9 }] };
+  };
+  await leadAttributionRepo.getForContactCurrentLead(42);
+  await leadAttributionRepo.getForContactCurrentLead(42, { includeInboxOpening: true });
+  assert.equal(calls.length, 2);
+  assert.doesNotMatch(calls[0], /inbox_opening_text/);
+  assert.match(calls[1], /AS inbox_opening_text/);
+  assert.match(calls[1], /opening.id = la.first_message_id/);
+  assert.match(calls[1], /opening.contact_id = l.contact_id/);
+  assert.match(calls[1], /opening.is_forwarded IS NOT TRUE/);
+  assert.match(calls[1], /opening.whatsapp_customer_mutation IS NULL/);
+  assert.match(calls[1], /AS inbox_has_verified_referral/);
+});

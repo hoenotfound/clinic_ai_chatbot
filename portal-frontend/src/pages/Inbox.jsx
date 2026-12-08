@@ -2927,7 +2927,23 @@ function AcquisitionContextBar({ context, loading }) {
   // First-touch attribution remains unchanged for CRM and analytics.
   const attribution = context?.latestAd || context?.attribution;
   const lead = context?.lead;
-  if (!attribution || attribution.source !== "meta_ads") return null;
+  if (!attribution || attribution.source !== "meta_ads") {
+    const suspected = context?.suspectedAd;
+    if (suspected?.evidence !== "matched_campaign_opening" || !suspected.label) return null;
+    return (
+      <div className="border-t border-amber-200 bg-amber-50 px-3 py-1.5 sm:px-5 sm:py-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[10px] sm:text-[11px]">
+          <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 font-bold text-amber-900">
+            Suspected Meta Ad
+          </span>
+          <span className="min-w-0 truncate font-semibold text-[var(--color-text)]" title={suspected.label}>
+            {suspected.label}
+          </span>
+          <span className="text-amber-900">Unverified · exact ad unavailable</span>
+        </div>
+      </div>
+    );
+  }
 
   const adName = attribution.ad_name || attribution.headline || (attribution.meta_ad_id ? `Ad ${attribution.meta_ad_id}` : "Meta ad");
   const campaignName = attribution.campaign_name || "Campaign details pending";
