@@ -6,7 +6,7 @@ const webPushNotifications = require("./webPushNotificationService");
 const { markBookingReadyForContact } = require("./bookingReadyOutcomeService");
 const clinicConfig=require("../config/clinicConfig");
 const {verifiedStaffSlot}=require("../utils/verifiedStaffAppointmentSlot");
-const {localParts}=require("../utils/appointmentHoursGuard");
+const {localParts,staffReminderSlot}=require("../utils/appointmentHoursGuard");
 
 const AGREED_TIME_REASON =
   "Booking ready: customer accepted a staff-offered time; clinic should finalize the appointment.";
@@ -16,7 +16,7 @@ function isBriefAcceptance(value) {
   // Normalize only known short affirmative words, not arbitrary sentences.
   if(/^(?:o\s*k(?:\s*a\s*y)?|y\s*e\s*s)$/iu.test(text))text=text.replace(/\s+/gu,"");
   if (!text || text.length > 45) return false;
-  return /^(?:ok(?:ay)?|yes|sure|can|confirmed?|alright|fine|好的?|可以(?:的)?|没问题|沒問題|行|嗯|好呀|可以呀|是的|boleh|baik|ya|setuju)$/iu.test(text);
+  return /^(?:ok(?:ay)?|yes(?:\s*,?\s*confirm(?:ed)?)?|sure|can|confirmed?|alright|fine|好的?|可以(?:的)?|没问题|沒問題|行|嗯|好呀|可以呀|是的|boleh|baik|ya|setuju)$/iu.test(text);
 }
 
 function isDirectBookingIntent(value) {
@@ -28,7 +28,7 @@ function isDirectBookingIntent(value) {
 
 function hasSpecificStaffTimeOffer(value) {
   const text = String(value || "");
-  const date = /(?:\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b|星期[一二三四五六日天]|周[一二三四五六日天]|週[一二三四五六日天]|\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|isnin|selasa|rabu|khamis|jumaat|sabtu|ahad)\b)/iu;
+  const date = /(?:\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b|星期[一二三四五六日天]|周[一二三四五六日天]|週[一二三四五六日天]|\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|isnin|selasa|rabu|khamis|jumaat|sabtu|ahad|tomorrow|today|esok)\b|明天|今天|后天|後天)/iu;
   const time = /(?:\b(?:[01]?\d|2[0-3])[:：.][0-5]\d\s*(?:a\.?m\.?|p\.?m\.?)?\b|\b(?:1[0-2]|0?[1-9])\s*(?:a\.?m\.?|p\.?m\.?)\b|(?:[一二三四五六七八九十]|\d{1,2})\s*[点點](?:半|[0-5]?\d\s*分)?)/iu;
   const isSchedulingOffer = /(?:方便吗|方便嗎|可以吗|可以嗎|合适吗|合適嗎|这个时间|這個時間|预约|預約|安排|时间你|時間你|works?\??|\bok(?:ay)?\s*[?？]|availab|time\s*slot|appointment|booking|temujanji|boleh\s*(?:tak|ke)|sesuai\s*(?:tak|ke))/iu;
   const namedDate=/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}\b|\b\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/iu;
@@ -255,6 +255,9 @@ function createStaffAppointmentAcceptanceService({
         [contactId, inboundMessageId]
       );
       let offer = selected.rows[0];
+      if(strictEvidence && offer && staffReminderSlot(offer.staff_text,new Date(offer.staff_at),now())){
+        await client.query("COMMIT");return null;
+      }
       if(strictEvidence && !modelStaffEvidence && isBriefAcceptance(customerText) && offer && !hasSpecificStaffTimeOffer(offer.staff_text)) {
         offer=recoverSplitStaffOffer(offer,config,now()) || offer;
       }
@@ -306,7 +309,7 @@ function createStaffAppointmentAcceptanceService({
         offer = relayed.rows.find(row =>
           sameSpecificOfferedSlot(row.staff_text, row.relay_text));
       }
-      if (!offer || !hasSpecificStaffTimeOffer(offer.staff_text) ||
+      if (!offer || (strictEvidence && staffReminderSlot(offer.staff_text,new Date(offer.staff_at),now())) || !hasSpecificStaffTimeOffer(offer.staff_text) ||
           (modelStaffEvidence && (!modelAccepted || ["set","visited","cancelled","reschedule"].includes(offer.appointment_status) || Number(offer.staff_message_id)!==modelStaffEvidence.id ||
            String(offer.staff_text||"").trim()!==modelStaffEvidence.text.trim()))) {
         await client.query("COMMIT");

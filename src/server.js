@@ -27,7 +27,7 @@ const {
   processClaimedBatch, preserveBlockedRecoveredSecondaryReply,
 } = require("./services/inboundProcessingService");
 const { markBookingReadyForContact } = require("./services/bookingReadyOutcomeService");
-const { guardAppointmentReply, guardAiAppointmentReply, durationMinutesForPackage, canRecoverBookingReady, isVerifiedSchedulingPrompt, unsupportedSlotLimitClaim } = require("./utils/appointmentHoursGuard");
+const { guardAppointmentReply, guardAiAppointmentReply, resolveStaffReminderAcceptance, durationMinutesForPackage, canRecoverBookingReady, isVerifiedSchedulingPrompt, unsupportedSlotLimitClaim } = require("./utils/appointmentHoursGuard");
 const { recordStaffAppointmentAcceptance } = require("./services/staffAppointmentAcceptanceService");
 const {resolveModelAppointmentEvidence,appointmentRecognitionEnabled}=require("./utils/aiLedAppointmentEvidence");
 const {recordModelConfirmationHold}=require("./services/staffBookingConfirmationService");
@@ -1488,12 +1488,15 @@ async function processIncomingMessage(
         console.warn("[Reply language] preference persistence unavailable contact=" + contact.id, error?.code || "unknown");
       }
     }
+    const staffReminderAcceptance = appointmentRecognitionEnabled(clinicConfig) && resolveStaffReminderAcceptance({
+      history,inboundId:savedInbound.id,customerText:text,receivedAt:savedInbound.created_at,now:new Date(),
+    });
     let mediaLanguage = explicitReplyLanguage || detectReplyConversationLanguage(
       readableRecoveryHistory
         .slice()
         .reverse()
         .filter((message) => message?.role === "user")
-        .map((message) => message.content), "en", currentSavedPreference,{history:readableRecoveryHistory}
+        .map((message) => message.content), "en", currentSavedPreference || staffReminderAcceptance?.language,{history:readableRecoveryHistory}
     );
     const marketingStopQuestion = whatsappPolicy.extractQuestionAfterMarketingOptOut(text);
     const commercialHistory = secondaryAiConversation ? scopeRecoveryCommercialHistory(history) : history;
@@ -1604,7 +1607,7 @@ async function processIncomingMessage(
         if(!isFirstMessage && metaAdContext){
           mediaLanguage=explicitReplyLanguage||detectReplyConversationLanguage(
             readableRecoveryHistory.slice().reverse().filter(row=>row?.role==="user").map(row=>row.content),
-            "en",currentSavedPreference,{history:readableRecoveryHistory,metaAdContext});
+            "en",currentSavedPreference || staffReminderAcceptance?.language,{history:readableRecoveryHistory,metaAdContext});
         }
         metaAdCreativeService = resolveMetaAdCreativeService(
           metaAdContext,
@@ -1890,7 +1893,7 @@ async function processIncomingMessage(
         // Use the existing model call to understand natural appointment
         // agreement. Only verified staff source messages can authorize a
         // hold; the model itself cannot mark a booking as confirmed.
-        if(appointmentRecognitionEnabled(clinicConfig)&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
+        if(appointmentRecognitionEnabled(clinicConfig)&&!staffReminderAcceptance&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
           !isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)){
           const appointmentEvidence=resolveModelAppointmentEvidence({
             config:clinicConfig,history,parsed:languageCheckedReply,customerText:text,
@@ -3958,7 +3961,19 @@ async function processIncomingMessage(
     // Correct an invalid day before the Meta send AND before booking_ready.
     // Never contradict a provider/staff-verified appointment or override
     // the staff's accepted offer unless the customer asks to reschedule.
-    if (!flagged && !keywordReason && !urgentSafety &&
+    if (staffReminderAcceptance && !flagged && !keywordReason && !urgentSafety &&
+        !isActiveSafetyConcern(text) && !hasClinicalMediaRisk(text) &&
+        !isExplicitStaffRequest(text) && !marketingStopQuestion) {
+      // An authenticated reminder is acknowledgement-only even when CRM
+      // already has a booking. Model intent flags cannot turn it into a sale.
+      const checked=guardAiAppointmentReply({reply,language:mediaLanguage,
+        staffReminderAcceptance,receivedAt:savedInbound.created_at,now:new Date()});
+      replyOverrideAudit.change("guardAiAppointmentReply",reply,checked.reply);
+      reply=checked.reply;
+      bookingReady=false;
+      priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
+      if(details)details={...details,appointmentPreference:null,appointmentProposal:null};
+    } else if (!flagged && !keywordReason && !urgentSafety &&
         !isActiveSafetyConcern(text) && !hasClinicalMediaRisk(text) &&
         !isExplicitStaffRequest(text) && !marketingStopQuestion &&
         clinicConfig.hours?.weekly &&
