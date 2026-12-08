@@ -1055,3 +1055,39 @@ test("December 5 appointment correction retains the corrected date for informal 
     assert.deepEqual(result.times,[660]);
   }
 });
+
+
+test("verified staff appointment reminder acceptance acknowledges the customer rather than creating a new booking",()=>{
+  const {resolveStaffReminderAcceptance,guardAiAppointmentReply}=require("../src/utils/appointmentHoursGuard");
+  const receivedAt="2026-12-07T14:51:00Z";
+  const staff={role:"assistant",contextMessageId:27707,pricingVerifiedStaffText:true,
+    pricingCreatedAtMs:Date.parse("2026-12-07T13:40:00Z"),content:"[Verified STAFF message] Reminder tmr appointment at 1pm confirm?"};
+  const current={role:"user",contextMessageId:27745,content:"Yes confirm"};
+  const args={history:[staff,current],inboundId:27745,customerText:current.content,receivedAt,now:receivedAt};
+  const evidence=resolveStaffReminderAcceptance(args);
+  assert.deepEqual(evidence,{language:"en"});
+  const common={hours,receivedAt,now:receivedAt,language:evidence.language,customerText:current.content,staffReminderAcceptance:evidence,requireValidPreference:true};
+  const natural=guardAiAppointmentReply({...common,reply:"Thank you for confirming! See you then 😊"});
+  assert.equal(natural.reply,"Thank you for confirming! See you then 😊");
+  assert.equal(natural.blocked,true);
+  assert.equal(natural.issue.status,"staff_reminder_acknowledged");
+  const corrected=guardAiAppointmentReply({...common,reply:"Your appointment is confirmed for 3pm."});
+  assert.equal(corrected.reply,"Thanks for confirming 😊");
+  assert.equal(corrected.blocked,true);
+  for(const invalid of [
+    {history:[{...staff,pricingVerifiedStaffText:false},current]},
+    {history:[{...staff,content:"Tomorrow 1pm appointment available, confirm?"},current]},
+    {history:[{...staff,content:"Reminder tmr appointment at 1pm or 2pm confirm?"},current]},
+    {history:[{...staff,content:"Reminder tmr appointment at 1pm cancelled, confirm?"},current]},
+    {history:[{...staff,content:"Reminder tmr appointment confirm?"},current]},
+    {history:[{...staff,pricingCreatedAtMs:Date.parse("2026-12-05T13:40:00Z")},current]},
+    {history:[staff,{role:"assistant",content:"Unrelated message"},current]},
+    {customerText:"Yes confirm but can change to 3pm?"},
+    {customerText:"No"},
+    {inboundId:27746},
+    {now:"2026-12-08T06:00:00Z"}
+  ])assert.equal(resolveStaffReminderAcceptance({...args,...invalid}),null,JSON.stringify(invalid));
+  const unverified=guardAiAppointmentReply({hours,receivedAt,now:receivedAt,language:"en",customerText:"Yes confirm",reply:"Your appointment is confirmed."});
+  assert.equal(unverified.issue.status,"unverified_confirmation");
+  assert.equal(unverified.blocked,true);
+});
