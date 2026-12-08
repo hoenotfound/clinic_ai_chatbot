@@ -21,6 +21,7 @@ function harness({
   appointmentAt = "2026-10-17T08:00:00.000Z",
   attentionUpdated = true,
   telegramStatus = "queued",
+  config, now, staffAt,
 } = {}) {
   const queries = [], events = [], alerts = [], pushes = [], wakes = [];
   const database = {
@@ -40,7 +41,7 @@ function harness({
           }
           if (/SELECT staff\.id AS staff_message_id/.test(sql)) {
             return { rows: staffAuthored ? [{
-              staff_message_id: 1475, staff_text: offerText,
+              staff_message_id: 1475, staff_text: offerText, staff_at:staffAt,
               lead_id: 116, appointment_status: bookingStatus, old_stage_id: 3,
               appointment_at: appointmentAt,
             }] : [] };
@@ -56,7 +57,7 @@ function harness({
   return {
     queries, events, alerts, pushes, wakes,
     service: createStaffAppointmentAcceptanceService({
-      database,
+      database, ...(config?{config}:{}), ...(now?{now}:{}),
       lockContactAlertQueue: async (id, query) => {
         queries.push({ sql: "TEST_ADVISORY_LOCK", params: [id] });
       },
@@ -266,4 +267,21 @@ test("Nov 29 split staff alternative is pending acceptance, not an automatic CRM
  assert.equal(recoverSplitStaffOffer(row,config,at)?.staff_message_id,25479);
  assert.equal(recoverSplitStaffOffer({...row,staff_text:"12pm not available ya"},config,at),null);
  assert.equal(recoverSplitStaffOffer({...row,staff_text:"Sorry cannot make it"},config,at),null);
+});
+
+
+test("Neutro reminders do not enter pending booking flow, while genuine new staff offers do",async()=>{
+  const common={config:{businessType:"tcm_clinic",businessName:"Neutro Sense",
+    hours:{weekly:{tuesday:{open:"10:00",close:"20:00"}}}},
+    now:()=>new Date("2026-12-07T14:51:32.364Z"),staffAt:"2026-12-07T13:40:34.637Z"};
+  for(const bookingStatus of ["none","set","visited"]){
+    const h=harness({...common,bookingStatus,offerText:"Reminder 8/12 appointment at 1pm confirm?"});
+    assert.equal(await h.service(372,1476,"Yes confirm"),null);
+    assert.equal(h.queries.some(q=>/INSERT INTO lead_activities/.test(q.sql)),false);
+    assert.equal(h.alerts.length,0);
+  }
+  const offer=harness({...common,offerText:"Reminder: we have an available appointment tomorrow at 1pm, can you confirm?"});
+  assert.equal((await offer.service(372,1476,"Yes confirm"))?.leadId,116);
+  assert.equal(offer.alerts.length,1);
+  assert.ok(offer.queries.some(q=>/INSERT INTO lead_activities/.test(q.sql)));
 });
