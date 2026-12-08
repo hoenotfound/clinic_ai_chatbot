@@ -131,7 +131,7 @@ function recordSseLifecycle(event, durationMs) {
 const SECONDARY_DUE_DECISIONS = new Set([
   "quiet_hours_skipped", "hint_query", "hint_failed", "scan_skipped",
   "scan_performed", "due_found", "hint_uncertain", "post_hint_query",
-  "backlog", "receipt_coalesced",
+  "backlog", "receipt_coalesced", "scoped_hint_query", "global_hint_query",
 ]);
 const SECONDARY_DUE_LANES = new Set(["secondary_service", "secondary_marketing"]);
 function recordSecondaryDueDecision(lane, decision) {

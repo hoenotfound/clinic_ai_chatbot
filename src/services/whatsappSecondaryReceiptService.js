@@ -308,6 +308,14 @@ const MATCH_SECONDARY_ATTEMPT_SQL = `
  FOR UPDATE OF a
 `;
 
+// A signed event may contain both a phone number and a BSUID. Resolve
+// all supplied addresses together, with the same row locks and sender gates.
+// Never cache ownership or billing state across statuses or transactions.
+const MATCH_SECONDARY_RECIPIENTS_SQL = MATCH_SECONDARY_ATTEMPT_SQL
+  .replace("SELECT a.reservation_id", "SELECT COALESCE(a.recipient_address,c.whatsapp_number) AS matched_recipient, a.reservation_id")
+  .replace("a.recipient_address=$2", "a.recipient_address=ANY($2::text[])")
+  .replace("c.whatsapp_number=$2", "c.whatsapp_number=ANY($2::text[])");
+
 // A signed callback only records provider facts. It cannot release an
 // unresolved gate or authorize a retry. Failed/billable callbacks move an
 // accepted attempt to 'unknown' for manual billing review.
@@ -412,16 +420,18 @@ async function recordSignedSecondaryStatusBatch({
       // WAMID alone when the signed provider recipient is opaque/masked.
       let attempt = null;
       let matchedRecipient = null;
-      for (const address of event.recipientVerified
-          ? event.recipientCandidates : []) {
-        const owner = await client.query(MATCH_SECONDARY_ATTEMPT_SQL, [
-          event.wamid,address,env.WHATSAPP_SECONDARY_SENDER_KEY,
+      const addresses=event.recipientVerified?[...new Set(event.recipientCandidates)]:[];
+      if(addresses.length){
+        const multiple=addresses.length>1;
+        const owner=await client.query(multiple?MATCH_SECONDARY_RECIPIENTS_SQL:MATCH_SECONDARY_ATTEMPT_SQL,[
+          event.wamid,multiple?addresses:addresses[0],env.WHATSAPP_SECONDARY_SENDER_KEY,
           event.phoneId,event.accountId,
         ]);
-        if (owner.rows?.length === 1) {
-          if (attempt) throw new Error("Ambiguous signed receipt recipient.");
-          attempt = owner.rows[0];
-          matchedRecipient = address;
+        if(multiple && owner.rows?.length>1)throw new Error("Ambiguous signed receipt recipient.");
+        if(owner.rows?.length===1){
+          attempt=owner.rows[0];
+          matchedRecipient=multiple?attempt.matched_recipient:addresses[0];
+          if(!addresses.includes(matchedRecipient))throw new Error("Unverified signed receipt recipient.");
         }
       }
       const stored = await client.query(
@@ -898,7 +908,7 @@ module.exports = {
   normalizedSecondarySubsetEvents,
   safeMetaFailureCode,
   safeMetaDeliveryError,
-  MATCH_SECONDARY_ATTEMPT_SQL,
+  MATCH_SECONDARY_ATTEMPT_SQL, MATCH_SECONDARY_RECIPIENTS_SQL,
   recordSignedSecondaryStatusBatch,
   inspectSecondaryRetryHold,
 };
