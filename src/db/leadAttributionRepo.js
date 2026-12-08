@@ -362,7 +362,7 @@ async function recoverUnavailableFirstTouchAd({
   }
 }
 
-async function getForContactCurrentLead(contactId) {
+async function getForContactCurrentLead(contactId, { includeInboxOpening = false } = {}) {
   const id = Number(contactId);
   if (!Number.isSafeInteger(id) || id <= 0) return null;
 
@@ -399,7 +399,30 @@ async function getForContactCurrentLead(contactId) {
        latest_ref.meta_ad_id AS latest_meta_ad_id,
        COALESCE(NULLIF(BTRIM(latest_insights.ad_name), ''),
                 NULLIF(BTRIM(latest_ref.ad_name), '')) AS latest_ad_name,
-       latest_insights.campaign_name AS latest_campaign_name
+       latest_insights.campaign_name AS latest_campaign_name${includeInboxOpening ? `,
+       CASE WHEN la.source = 'whatsapp_unattributed'
+              AND la.channel = 'whatsapp'
+              AND la.meta_ad_id IS NULL AND la.ctwa_clid IS NULL
+              AND latest_ref.meta_ad_id IS NULL
+         THEN (
+           SELECT opening.content FROM messages opening
+           WHERE opening.id = la.first_message_id
+             AND opening.contact_id = l.contact_id
+             AND opening.role = 'user'
+             AND opening.is_forwarded IS NOT TRUE
+             AND opening.whatsapp_customer_mutation IS NULL
+             AND opening.media_mime_type IS NULL
+             AND opening.media_url IS NULL
+             AND opening.media_key IS NULL
+         ) END AS inbox_opening_text,
+       CASE WHEN la.source = 'whatsapp_unattributed' AND la.channel = 'whatsapp'
+         THEN EXISTS (
+           SELECT 1 FROM whatsapp_free_entry_referrals verified
+           WHERE verified.contact_id = l.contact_id
+             AND verified.source_type = 'ad'
+             AND (NULLIF(BTRIM(verified.ctwa_clid), '') IS NOT NULL
+                  OR NULLIF(BTRIM(verified.meta_ad_id), '') IS NOT NULL)
+         ) ELSE false END AS inbox_has_verified_referral` : ""}
      FROM leads l
      JOIN pipeline_stages s ON s.id = l.stage_id
      LEFT JOIN lead_attributions la ON la.lead_id = l.id
