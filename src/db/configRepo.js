@@ -40,6 +40,7 @@ const CONFIG_KEYS = [
   "aiPricingOfferEnquiriesEnabled",
   "recoveryTreatmentOrder",
   "adFirstReply",
+  "inboxAdOpenings",
   "resultMedia",
   "services",
   "serviceAliases",
