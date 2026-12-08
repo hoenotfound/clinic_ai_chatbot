@@ -1065,18 +1065,31 @@ test("verified staff appointment reminder acceptance acknowledges the customer r
   const current={role:"user",contextMessageId:27745,content:"Yes confirm"};
   const args={history:[staff,current],inboundId:27745,customerText:current.content,receivedAt,now:receivedAt};
   const evidence=resolveStaffReminderAcceptance(args);
-  assert.deepEqual(evidence,{language:"en"});
+  assert.equal(evidence.language,"en");
+  assert.equal(evidence.date,"2026-12-08");
+  assert.equal(evidence.minute,780);
   const common={hours,receivedAt,now:receivedAt,language:evidence.language,customerText:current.content,staffReminderAcceptance:evidence,requireValidPreference:true};
   const natural=guardAiAppointmentReply({...common,reply:"Thank you for confirming! See you then 😊"});
   assert.equal(natural.reply,"Thank you for confirming! See you then 😊");
   assert.equal(natural.blocked,true);
   assert.equal(natural.issue.status,"staff_reminder_acknowledged");
+  for(const reply of ["See you tomorrow at 1pm 😊","Thanks for confirming, see you tomorrow!","Thank you, dear! 😊"]){
+    assert.equal(guardAiAppointmentReply({...common,reply}).reply,reply);
+  }
+  for(const reply of ["See you tomorrow at 3pm 😊","See you Wednesday!","I'll check availability with the clinic.","Your appointment is confirmed for 3pm."]){
+    assert.equal(guardAiAppointmentReply({...common,reply}).reply,"Thanks for confirming 😊");
+  }
+  for(const [customerText,language] of [["好的","zh"],["Ya","ms"],["Sure dear","en"],["OK","en"]]){
+    assert.equal(resolveStaffReminderAcceptance({...args,customerText}).language,language);
+  }
   const corrected=guardAiAppointmentReply({...common,reply:"Your appointment is confirmed for 3pm."});
   assert.equal(corrected.reply,"Thanks for confirming 😊");
   assert.equal(corrected.blocked,true);
   for(const invalid of [
     {history:[{...staff,pricingVerifiedStaffText:false},current]},
     {history:[{...staff,content:"Tomorrow 1pm appointment available, confirm?"},current]},
+    {history:[{...staff,content:"Reminder: we have an available appointment tomorrow at 1pm, can you confirm?"},current]},
+    {history:[{...staff,content:"Reminder: your appointment tomorrow at 1pm, confirm you received the address?"},current]},
     {history:[{...staff,content:"Reminder tmr appointment at 1pm or 2pm confirm?"},current]},
     {history:[{...staff,content:"Reminder tmr appointment at 1pm cancelled, confirm?"},current]},
     {history:[{...staff,content:"Reminder tmr appointment confirm?"},current]},
