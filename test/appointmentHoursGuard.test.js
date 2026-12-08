@@ -1073,10 +1073,10 @@ test("verified staff appointment reminder acceptance acknowledges the customer r
   assert.equal(natural.reply,"Thank you for confirming! See you then 😊");
   assert.equal(natural.blocked,true);
   assert.equal(natural.issue.status,"staff_reminder_acknowledged");
-  for(const reply of ["See you tomorrow at 1pm 😊","Thanks for confirming, see you tomorrow!","Thank you, dear! 😊"]){
+  for(const reply of ["See you tomorrow at 1pm 😊","Thanks for confirming, see you tomorrow!","Thank you, dear! 😊","See you tomorrow afternoon!"]){
     assert.equal(guardAiAppointmentReply({...common,reply}).reply,reply);
   }
-  for(const reply of ["See you tomorrow at 3pm 😊","See you Wednesday!","I'll check availability with the clinic.","Our team will need to confirm your appointment first.","Let me confirm with the clinic.","Your appointment is confirmed for 3pm."]){
+  for(const reply of ["See you tomorrow at 3pm 😊","See you at 3","See you in the morning","See you Wednesday!","I'll check availability with the clinic.","Our team will need to confirm your appointment first.","Let me confirm with the clinic.","Your appointment is confirmed for 3pm."]){
     assert.equal(guardAiAppointmentReply({...common,reply}).reply,"Thanks for confirming 😊");
   }
   for(const [customerText,language] of [["好的","zh"],["Ya","ms"],["Sure dear","en"],["OK","en"]]){
@@ -1090,6 +1090,7 @@ test("verified staff appointment reminder acceptance acknowledges the customer r
     {history:[{...staff,content:"Tomorrow 1pm appointment available, confirm?"},current]},
     {history:[{...staff,content:"Reminder: we have an available appointment tomorrow at 1pm, can you confirm?"},current]},
     {history:[{...staff,content:"Reminder: your appointment tomorrow at 1pm, confirm you received the address?"},current]},
+    {history:[{...staff,content:"Reminder: can we book an appointment tomorrow at 1pm, confirm?"},current]},
     {history:[{...staff,content:"Reminder tmr appointment at 1pm or 2pm confirm?"},current]},
     {history:[{...staff,content:"Reminder tmr appointment at 1pm cancelled, confirm?"},current]},
     {history:[{...staff,content:"Reminder tmr appointment confirm?"},current]},
