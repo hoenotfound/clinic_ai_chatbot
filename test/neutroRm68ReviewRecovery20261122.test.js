@@ -214,7 +214,7 @@ const finalLocationSection = serverSection(
 test("real final-send guard replaces Puchong on both sender paths", async () => {
   for (const sender of [1, 2]) {
     const context = {...finalSendOpeningState,pricingAuthorityRequired:false,unresolvedAssessmentPrice:false,selectVerifiedRoutineReply: require("../src/utils/neutroAiReplyAuthority").selectVerifiedRoutineReply, resolveAiReplyAuthorityMode: require("../src/utils/neutroAiReplyAuthority").resolveAiReplyAuthorityMode, routineReviewTextOnlyState: require("../src/utils/neutroAiReplyAuthority").routineReviewTextOnlyState, routineReviewRecoveryEligible: require("../src/utils/neutroAiReplyAuthority").routineReviewRecoveryEligible, replyOverrideAudit: require("../src/utils/neutroAiReplyAuthority").createReplyOverrideAudit(()=>{}), naturalReplyAuthority:false, modelPricingIntent:null, acceptedSalesDecision:null, 
-      flagged:false, bookingReady:false, verifiedBookingForHours:null, keywordReason:null,
+      flagged:false, bookingReady:false, verifiedBookingForHours:null, staffReminderAcceptance:null, keywordReason:null,
       staffPriceConflict:false, rejectedModelPricing:false, approvedPricingDecision:null,
       marketingStopQuestion:null, urgentSafety:false,
       text:"你们的店是在哪？", reply:"我们的店在 Puchong。",
