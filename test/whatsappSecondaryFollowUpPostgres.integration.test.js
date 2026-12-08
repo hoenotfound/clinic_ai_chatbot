@@ -38,6 +38,29 @@ test("PostgreSQL compiles both sender-specific followup queries against migrated
    await db.query(
      "PREPARE sender_followup_due(text,text,text,timestamptz,timestamptz,text,timestamptz,timestamptz) AS "+POTENTIAL_DUE_SQL
    );
+   // Exercise the new parameter layouts against the isolated CI schema only.
+   const {scopeSecondaryDueSql}=require('../src/utils/secondaryDueTimeScheduler');
+   const marketing=require('../src/services/whatsappSecondaryMarketingFollowUpService');
+   const media=require('../src/services/whatsappSecondaryAiMediaQueue');
+   const {automaticMediaReviewAllowedSql}=require('../src/db/contactsRepo');
+   const receipts=require('../src/services/whatsappSecondaryReceiptService');
+   const base=['ariel','100000000000002','200000000000002',new Date(),new Date(),'ads_only',new Date()];
+   const scopedService=await db.query(scopeSecondaryDueSql(POTENTIAL_DUE_SQL,9),[...base,null,[1,2]]);
+   assert.equal(scopedService.rows[0].has_overdue,false);
+   for(const extended of [false,true])for(const general of [false,true]){
+     const values=general?[...base,new Date()]:[...base];
+     const sql=marketing.combinedPotentialDueSql({extended,general,scopeParameter:values.length+1});
+     const scopedMarketing=await db.query(sql,[...values,[1,2]]);
+     assert.equal(scopedMarketing.rows[0].has_overdue,false);
+   }
+   const mediaResult=await db.query(media.stillValidSql({},automaticMediaReviewAllowedSql({})),
+     [1,'ariel','100000000000002','200000000000002',new Date(),'ads_only',new Date()]);
+   assert.deepEqual(mediaResult.rows,[],'missing job fails closed with no contact snapshot');
+   await db.query('BEGIN');
+   const receiptResult=await db.query(receipts.MATCH_SECONDARY_RECIPIENTS_SQL,
+     ['wamid.absent',['60125550000','US.abcdef1234567890'],'ariel','100000000000002','200000000000002']);
+   assert.deepEqual(receiptResult.rows,[]);
+   await db.query('ROLLBACK');
    // Compile sender-bound verification and upsert without creating a message.
    await db.query(
      "PREPARE secondary_treatment_record(integer,integer,text,text,text) AS "+RECORD_SQL

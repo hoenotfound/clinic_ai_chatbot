@@ -1,5 +1,6 @@
 "use strict";
 const { optionalWorkersPauseDelay } = require("./optionalWorkersPause");
+const { deliveryOnlyEnabled } = require("./whatsappSecondaryDeliveryOnly");
 
 // SQL scheduling hints are read-only and NEVER authorize a send. The existing
 // sender-owned candidate query, one-shot claim and pre-send checks remain the
@@ -182,11 +183,38 @@ function secondaryEventRequiresWake(type, payload, env = process.env) {
   return true;
 }
 
+// Scope only discovery hints, never send authorization. Bind IDs at the
+// earliest contact seed so unrelated history/consent joins are avoided.
+function scopeSecondaryDueSql(sql, parameter, seedAlias = "recent") {
+  if (!Number.isSafeInteger(parameter) || parameter < 1 || !["recent", "e"].includes(seedAlias))
+    throw Error("Invalid secondary due scope");
+  const marker = seedAlias === "recent"
+    ? "AND recent.role='user'"
+    : "WHERE e.consent_scope='general_clinic_followups_and_related_offers'";
+  const seed = sql.indexOf("SELECT DISTINCT " + seedAlias + ".contact_id");
+  const at = sql.indexOf(marker, seed);
+  if (seed < 0 || at < seed) throw Error("Secondary due seed mismatch");
+  return sql.slice(0, at) + marker + ` AND ${seedAlias}.contact_id=ANY($${parameter}::int[])`
+    + sql.slice(at + marker.length);
+}
+
+function secondaryEventContactId(type, payload, env = process.env) {
+  if (!["conversation_changed", "pipeline_changed"].includes(type)) return null;
+  // Legacy billing receipts can alter a sender-wide alarm. Their wake must
+  // re-evaluate every contact; only delivery-only receipts are contact-local.
+  if (type === "conversation_changed" && payload?.reason === "delivery_status" &&
+      !deliveryOnlyEnabled(env)) return null;
+  const value = payload?.contactId;
+  if (!((typeof value === "number") || (typeof value === "string" && /^[1-9][0-9]*$/.test(value)))) return null;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 && id <= 2147483647 ? id : null;
+}
+
 function createSecondaryDueScheduler({
   label, run, readNextDue, events, env,
   database, createTimer = createAdaptiveWorkerTimer,
   now = Date.now, logger = console, preflightDueHint = false,
-  quietHoursPreflight = false,
+  quietHoursPreflight = false, scopeEventHints = false,
   pauseUntil = () => null,
 } = {}) {
   if (typeof run !== "function" || typeof readNextDue !== "function" ||
@@ -195,6 +223,9 @@ function createSecondaryDueScheduler({
   }
   let timer = null;
   let subscriptions = [];
+  let globalRecheckAt = null;
+  let pendingGlobal = false;
+  const pendingContacts = new Set();
   function wake(delayMs=0) { return timer?.wake(delayMs) || false; }
   const coalescedWake = createCoalescedImmediateWake(() => wake(0));
   const coalescedReceiptWake = createCoalescedImmediateWake(
@@ -211,6 +242,11 @@ function createSecondaryDueScheduler({
       recordWorkerWake(lane, type, payload, "ignored", env);
       if (type === "conversation_changed") recordPresentationWakeSkip(lane, payload);
       return;
+    }
+    if (scopeEventHints) {
+      const id = secondaryEventContactId(type, payload, env);
+      if (id === null || pendingContacts.size >= 100) pendingGlobal = true;
+      else pendingContacts.add(id);
     }
     const statusOnly = type === "conversation_changed" &&
       payload?.reason === "delivery_status";
@@ -234,6 +270,13 @@ function createSecondaryDueScheduler({
       logger,
       now,
       run: async () => {
+        const contactIds = scopeEventHints && preflightDueHint && !pendingGlobal &&
+          globalRecheckAt !== null && now() < globalRecheckAt && pendingContacts.size
+          ? [...pendingContacts] : null;
+        // Events arriving during an awaited read belong to the next run.
+        pendingContacts.clear();
+        pendingGlobal = false;
+        if (!contactIds) globalRecheckAt = null;
         const pausedUntil = pauseUntil(env, now());
         if (pausedUntil) return { pausedUntil };
         // All actual send selectors prohibit sends during clinic quiet hours.
@@ -255,8 +298,9 @@ function createSecondaryDueScheduler({
         if (preflightDueHint) {
           let earlyHint = null;
           recordDecision("hint_query");
+          recordDecision(contactIds ? "scoped_hint_query" : "global_hint_query");
           try {
-            earlyHint = await readNextDue({ env, database, now: new Date(now()) });
+            earlyHint = await readNextDue({ env, database, now: new Date(now()), ...(contactIds ? {contactIds} : {}) });
           } catch {
             // The optimization must never postpone a potentially due send.
             // An unreliable hint falls back to the existing full selector;
@@ -266,11 +310,12 @@ function createSecondaryDueScheduler({
           }
           if (noPotentialDueNow(earlyHint, now())) {
             recordDecision("scan_skipped");
-            return { outcome: { attempted: 0, accepted: 0 }, hint: earlyHint };
+            return { outcome: { attempted: 0, accepted: 0 }, hint: earlyHint, scoped: Boolean(contactIds) };
           }
           if (!validSecondaryDueHint(earlyHint)) recordDecision("hint_uncertain");
           else if (earlyHint.has_overdue) recordDecision("due_found");
         }
+        globalRecheckAt = null; // Full scan/error recovery must re-establish all deadlines.
         recordDecision("scan_performed");
         const outcome = await run({ env, database });
         if (outcome?.disabled) return { disabled: true };
@@ -302,7 +347,14 @@ function createSecondaryDueScheduler({
         // the safe full-scan fallback, recheck in five minutes rather than
         // allowing the ordinary one-hour idle backstop to postpone work.
         if (preflightDueHint && !validSecondaryDueHint(result?.hint)) return ERROR_RETRY_MS;
-        return nextSecondaryDueDelay(result?.hint, now());
+        const next = nextSecondaryDueDelay(result?.hint, now());
+        if (!scopeEventHints) return next;
+        if (result?.scoped) {
+          globalRecheckAt = Math.min(globalRecheckAt, now() + next);
+        } else {
+          globalRecheckAt = now() + Math.min(IDLE_RECHECK_MS, next);
+        }
+        return Math.max(0, globalRecheckAt - now());
       },
     });
     subscriptions = [
@@ -318,6 +370,9 @@ function createSecondaryDueScheduler({
       events.subscribe("secondary_followup_rules_changed", payload =>
         observeEvent("secondary_followup_rules_changed", payload, true)),
     ];
+    globalRecheckAt = null;
+    pendingGlobal = false;
+    pendingContacts.clear();
     timer.start(0); // Restart recovery also inspects already-due slots.
     return true;
   }
@@ -326,7 +381,10 @@ function createSecondaryDueScheduler({
     timer?.stop();
     timer = null;
   }
-  return { start, stop, wake, state: () => timer?.state() || { stopped: true } };
+  return { start, stop, wake: (delayMs = 0) => {
+    pendingGlobal = true;
+    return wake(delayMs);
+  }, state: () => timer?.state() || { stopped: true } };
 }
 
 module.exports = {
@@ -336,5 +394,5 @@ module.exports = {
   hasSecondaryClinicQuietHoursGuard, quietHoursNextOpenHint,
   validSecondaryDueHint, noPotentialDueNow, nextSecondaryDueDelay,
   measureSecondaryWorkerRun, createSecondaryDueScheduler,
-  secondaryEventRequiresWake,
+  secondaryEventRequiresWake, scopeSecondaryDueSql, secondaryEventContactId,
 };

@@ -26,7 +26,7 @@ const {secondaryAdsOnlyFullAiMode}=require("./whatsappSenderActivationGate");
 const {detectConversationLanguage}=require("../utils/chatLanguage");
 const realtimeEvents=require("../utils/realtimeEvents");
 const {reviewedUnknownGateCandidateSql}=require("../utils/whatsappSecondaryReviewedUnknownSend");
-const {deriveSecondaryPotentialDueSql,createSecondaryDueScheduler,
+const {deriveSecondaryPotentialDueSql,createSecondaryDueScheduler,scopeSecondaryDueSql,
  hasSecondaryClinicQuietHoursGuard}=
  require("../utils/secondaryDueTimeScheduler");
 
@@ -933,7 +933,7 @@ async function runOnce({
  }
  return{disabled:false,attempted,accepted};
 }
-async function nextPotentialDueAt({database=pool,env=process.env,now=new Date()}={}){
+async function nextPotentialDueAt({database=pool,env=process.env,now=new Date(),contactIds=null}={}){
  const cutoff=secondaryAutomationActivation(env);
  if(!enabled(env)||!cutoff)return null;
  const params=[
@@ -949,16 +949,22 @@ async function nextPotentialDueAt({database=pool,env=process.env,now=new Date()}
  // read/pool checkout replaces up to three serial reads on every wake.
  // Every enabled lane remains mandatory; a SQL error or incomplete row
  // falls back to the full candidate scan in the shared scheduler.
- const sql=combinedPotentialDueSql({extended:isExtended,general:isGeneral});
  const values=isGeneral?[...params,generalSql.activation(env)]:params;
+ const sql=combinedPotentialDueSql({extended:isExtended,general:isGeneral,
+   scopeParameter:contactIds?values.length+1:null});
+ if(contactIds)values.push(contactIds);
  const result=await runFollowUpRead(database,pool,sql,values,{env});
  const row=result.rows?.[0]||null;
  return combinePotentialDueHints([row]);
 }
-function combinedPotentialDueSql({extended=false,general=false}={}){
+function combinedPotentialDueSql({extended=false,general=false,scopeParameter=null}={}){
  const lanes=[POTENTIAL_DUE_SQL];
  if(extended)lanes.push(EXTENDED_POTENTIAL_DUE_SQL);
  if(general)lanes.push(generalSql.POTENTIAL_DUE_SQL);
+ if(scopeParameter)for(let i=0;i<lanes.length;i++){
+   lanes[i]=scopeSecondaryDueSql(lanes[i],scopeParameter,
+     general && i===lanes.length-1?"e":"recent");
+ }
  if(lanes.length===1)return lanes[0];
  return `SELECT MIN(next_due_at) AS next_due_at,
  COALESCE(BOOL_OR(has_overdue),FALSE) AS has_overdue
@@ -997,7 +1003,7 @@ function start({env=process.env,run=runOnce,readNextDue=nextPotentialDueAt,
    pauseUntil:temporarySavingsUntil,
    run,readNextDue,database,env,events,createTimer,now,
    // Avoid the expensive multi-slot candidate search when no slot is due.
-   preflightDueHint:true,
+   preflightDueHint:true,scopeEventHints:true,
    quietHoursPreflight:[
      CANDIDATES_SQL,RECHECK_SQL,EXTENDED_CANDIDATES_SQL,EXTENDED_RECHECK_SQL,
      generalSql.CANDIDATES_SQL,generalSql.RECHECK_SQL,
