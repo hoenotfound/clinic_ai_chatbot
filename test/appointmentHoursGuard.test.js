@@ -1076,7 +1076,7 @@ test("verified staff appointment reminder acceptance acknowledges the customer r
   for(const reply of ["See you tomorrow at 1pm 😊","Thanks for confirming, see you tomorrow!","Thank you, dear! 😊"]){
     assert.equal(guardAiAppointmentReply({...common,reply}).reply,reply);
   }
-  for(const reply of ["See you tomorrow at 3pm 😊","See you Wednesday!","I'll check availability with the clinic.","Your appointment is confirmed for 3pm."]){
+  for(const reply of ["See you tomorrow at 3pm 😊","See you Wednesday!","I'll check availability with the clinic.","Our team will need to confirm your appointment first.","Let me confirm with the clinic.","Your appointment is confirmed for 3pm."]){
     assert.equal(guardAiAppointmentReply({...common,reply}).reply,"Thanks for confirming 😊");
   }
   for(const [customerText,language] of [["好的","zh"],["Ya","ms"],["Sure dear","en"],["OK","en"]]){
@@ -1103,4 +1103,53 @@ test("verified staff appointment reminder acceptance acknowledges the customer r
   const unverified=guardAiAppointmentReply({hours,receivedAt,now:receivedAt,language:"en",customerText:"Yes confirm",reply:"Your appointment is confirmed."});
   assert.equal(unverified.issue.status,"unverified_confirmation");
   assert.equal(unverified.blocked,true);
+});
+
+
+test("live server appointment branch acknowledges a staff reminder independently of CRM booking status and model flags",()=>{
+  const fs=require("node:fs"),vm=require("node:vm");
+  const {resolveStaffReminderAcceptance,guardAiAppointmentReply,guardAppointmentReply}=require("../src/utils/appointmentHoursGuard");
+  const {detectReplyConversationLanguage}=require("../src/utils/chatLanguage");
+  const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+  const start=source.indexOf("    let bookingDurationMinutes = 0;");
+  const end=source.indexOf("    if ((staffPriceConflict || rejectedModelPricing)",start);
+  assert.ok(start>0&&end>start);
+  const receivedAt="2026-12-07T14:51:32.364Z";
+  const history=[{role:"assistant",contextMessageId:27707,pricingVerifiedStaffText:true,
+    pricingCreatedAtMs:Date.parse("2026-12-07T13:40:34.637Z"),content:"[Verified STAFF message] Reminder tmr appointment at 1pm confirm?"},
+    {role:"user",contextMessageId:27745,content:"Yes confirm"}];
+  const staffReminderAcceptance=resolveStaffReminderAcceptance({history,inboundId:27745,customerText:"Yes confirm",receivedAt});
+  assert.ok(staffReminderAcceptance);
+  const RuntimeDate=class extends Date{constructor(...args){super(...(args.length?args:[receivedAt]));}};
+  for(const verifiedBookingForHours of [null,{status:"set",appointmentAt:"2026-12-08T05:00:00Z"},{status:"none",acceptedStaffOffer:"Reminder tmr appointment at 1pm confirm?"}]){
+    const changes=[];
+    const ctx={staffReminderAcceptance,verifiedBookingForHours,Date:RuntimeDate,
+      flagged:false,keywordReason:null,urgentSafety:false,marketingStopQuestion:null,
+      isActiveSafetyConcern:()=>false,hasClinicalMediaRisk:()=>false,isExplicitStaffRequest:()=>false,
+      clinicConfig:{businessType:"tcm_clinic",hours},guardAiAppointmentReply,guardAppointmentReply,
+      history,text:"Yes confirm",savedInbound:{id:27745,created_at:receivedAt},
+      mediaLanguage:"en",reply:"See you tomorrow at 1pm 😊",bookingReady:true,
+      priceQuery:true,packageQuery:true,serviceQuery:true,serviceQuerySource:"model",
+      details:{appointmentPreference:"Tomorrow 3pm",appointmentProposal:"Tomorrow 3pm"},
+      replyOverrideAudit:{change:(name,before,after)=>changes.push({name,before,after})}};
+    const result=vm.runInNewContext(source.slice(start,end)+"\n({reply,bookingReady,priceQuery,packageQuery,serviceQuery,details})",ctx);
+    assert.equal(result.reply,"See you tomorrow at 1pm 😊");
+    assert.equal(result.bookingReady,false);
+    assert.equal(result.priceQuery,false);
+    assert.equal(result.packageQuery,false);
+    assert.equal(result.serviceQuery,false);
+    assert.equal(result.details.appointmentPreference,null);
+    assert.equal(result.details.appointmentProposal,null);
+    assert.equal(changes.length,1);
+  }
+  // Execute the actual language assignment with saved preference intact.
+  const langStart=source.indexOf("    let mediaLanguage = explicitReplyLanguage || detectReplyConversationLanguage(");
+  const langEnd=source.indexOf("    const marketingStopQuestion",langStart);
+  assert.ok(langStart>0&&langEnd>langStart);
+  for(const [currentSavedPreference,expected] of [[null,"en"],["zh","zh"],["ms","ms"]]){
+    const actual=vm.runInNewContext(source.slice(langStart,langEnd)+"\nmediaLanguage",{
+      explicitReplyLanguage:null,detectReplyConversationLanguage,currentSavedPreference,staffReminderAcceptance,
+      readableRecoveryHistory:history});
+    assert.equal(actual,expected);
+  }
 });
