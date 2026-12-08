@@ -505,13 +505,14 @@ test("final send boundary reopens sales only for an independently approved curre
   const question="How much?";
   const acceptedSalesDecision={structured:true,outcome:"normal",priceQuery:true,details:{
     salesFollowUpIntent:"reopened",salesFollowUpEvidence:question}};
-  for(const [approved,allowSend,review,expected] of [
+  for(const [approved,allowSend,review,expected,implicit=false,priorNonCustomer=false] of [
     [true,true,false,1],[false,true,false,0],[true,false,false,0],[true,true,true,0],
+    [true,true,false,1,true,true],[true,true,false,0,true,false],[false,true,false,0,true,true],[true,true,true,0,true,true],
   ]){
     const calls=[];
     const reply="The current price is RM388.";
     const context={...finalSendOpeningState,pricingAuthorityRequired:false,unresolvedAssessmentPrice:false,
-      naturalReplyAuthority:true,modelPricingIntent:null,acceptedSalesDecision,
+      naturalReplyAuthority:true,modelPricingIntent:null,acceptedSalesDecision:implicit?{...acceptedSalesDecision,details:{},priorNonCustomer}:acceptedSalesDecision,
       selectVerifiedRoutineReply: require("../src/utils/neutroAiReplyAuthority").selectVerifiedRoutineReply, resolveAiReplyAuthorityMode: require("../src/utils/neutroAiReplyAuthority").resolveAiReplyAuthorityMode, routineReviewTextOnlyState:require("../src/utils/neutroAiReplyAuthority").routineReviewTextOnlyState,
       routineReviewRecoveryEligible:require("../src/utils/neutroAiReplyAuthority").routineReviewRecoveryEligible,
       replyOverrideAudit:require("../src/utils/neutroAiReplyAuthority").createReplyOverrideAudit(()=>{}),
@@ -534,7 +535,7 @@ test("final send boundary reopens sales only for an independently approved curre
     };
     await vm.runInNewContext("(async()=>{\n"+finalLocationSection+"\n})()",context);
     assert.equal(calls.length,expected);
-    if(expected)assert.equal(calls[0].intent,"reopened");
+    if(expected){assert.equal(calls[0].intent,"reopened");assert.equal(calls[0].onlyNonCustomer,implicit);}
   }
 });
 

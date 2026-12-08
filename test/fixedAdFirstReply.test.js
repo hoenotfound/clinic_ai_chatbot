@@ -603,6 +603,7 @@ test("actual server decision branch skips Gemini for valid first ad message and 
     const metaAdCreativeService = options.metaAdCreativeService;
     const mediaType = options.mediaType || null;
     const bookingContext = options.bookingContext || null;
+    const priorNonCustomer = options.priorNonCustomer === true;
     const acceptedStaffOffer = options.acceptedStaffOffer || null;
     const channel = "whatsapp";
     const contact = { id: 7 };

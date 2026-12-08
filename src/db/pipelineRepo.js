@@ -152,9 +152,12 @@ async function getLeadById(id) {
   return result.rows[0] || null;
 }
 
-async function getActiveLeadForContact(contactId, queryable = pool) {
+async function getActiveLeadForContact(contactId, queryable = pool, {includeSalesState=false}={}) {
+  const salesState=includeSalesState
+    ? `, (${require("../utils/pendingAcceptedAppointmentFollowUp").latestRecordedSalesStateSql("l.id","l.contact_id")}) AS sales_followup_state`
+    : "";
   const result = await queryable.query(
-    `SELECT l.*, s.name AS stage_name, s.stage_type, s.system_key
+    `SELECT l.*, s.name AS stage_name, s.stage_type, s.system_key${salesState}
      FROM leads l
      JOIN pipeline_stages s ON s.id = l.stage_id
      WHERE l.contact_id = $1 AND l.is_closed = false

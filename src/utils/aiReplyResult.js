@@ -355,7 +355,7 @@ function parseStructuredReply(raw) {
     details.requestedReplyLanguage=parsed.requestedReplyLanguage;
     details.languageRequestEvidence=parsed.languageRequestEvidence.trim();
   }
-  if (["declined","deferred","reopened"].includes(parsed.salesFollowUpIntent) &&
+  if (["declined","deferred","reopened","non_customer"].includes(parsed.salesFollowUpIntent) &&
       typeof parsed.salesFollowUpEvidence==="string" && parsed.salesFollowUpEvidence.trim().length<=500) {
     details.salesFollowUpIntent=parsed.salesFollowUpIntent;
     details.salesFollowUpEvidence=parsed.salesFollowUpEvidence.trim();

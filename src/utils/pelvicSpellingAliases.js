@@ -11,7 +11,7 @@ function withPelvicSpellingAliases(services = [], aliases = []) {
   const configured = new Set(existing
     .filter(a => a?.officialService === "骨盆调理")
     .map(a => String(a.alias || "").normalize("NFKC").trim()));
-  const extra = ["盆骨", "盆骨调整", "盆骨矫正", "盆骨调理"]
+  const extra = ["盆骨", "盆骨调整", "盆骨矫正", "盆骨调理", "盘骨", "盤骨", "盘骨调理", "盤骨調理"]
     .filter(alias => !configured.has(alias))
     .map(alias => ({ alias, officialService: "骨盆调理" }));
   return extra.length ? [...existing, ...extra] : existing;

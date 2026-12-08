@@ -19,7 +19,7 @@ test("Neutro sales eligibility honors persisted decline or deferral in shared SQ
   Object.assign(config,{businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"});
   const sql=pendingAcceptedAppointmentAllowedSql("c");
   assert.match(sql,/customer_sales_followup_state/);
-  assert.match(sql,/NOT IN \('declined','deferred'\)/);
+  assert.match(sql,/NOT IN \('declined','deferred','non_customer'\)/);
   assert.match(sql,/whatsapp_customer_mutation/);
  }finally{Object.assign(config,original);}
 });
