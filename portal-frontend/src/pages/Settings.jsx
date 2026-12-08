@@ -2405,7 +2405,61 @@ function PromotionsTab({ config, onSaved, onError }) {
       </div>
 
       <div className="mt-8 border-t border-[var(--color-border)] pt-7">
+        <InboxAdOpeningsSection config={config} onSaved={onSaved} onError={onError} />
+      </div>
+      <div className="mt-8 border-t border-[var(--color-border)] pt-7">
         <ResultMediaSection config={config} onSaved={onSaved} onError={onError} />
+      </div>
+    </div>
+  );
+}
+
+function InboxAdOpeningsSection({ config, onSaved, onError }) {
+  const [items, setItems] = useState(() => (config.inboxAdOpenings || []).map(item => ({ ...item })));
+  const [saving, setSaving] = useState(false);
+
+  async function handleSave() {
+    const cleaned = items.map(item => ({ label: item.label.trim(), opening: item.opening.trim() }));
+    if (cleaned.length > 50 || cleaned.some(item => !item.label || !item.opening || item.label.length > 100 || item.opening.length > 500)) {
+      onError("Enter a campaign label (up to 100 characters) and exact opening message (up to 500 characters) for each of at most 50 entries.");
+      return;
+    }
+    const keys = cleaned.map(item => item.opening.normalize("NFKC").trim().replace(/[ \t]+/g, " "));
+    if (new Set(keys).size !== keys.length) {
+      onError("Each campaign opening message must be unique.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const updated = await api.updateConfig({ inboxAdOpenings: cleaned });
+      setItems((updated.inboxAdOpenings || []).map(item => ({ ...item })));
+      onSaved(updated);
+    } catch (err) {
+      onError(err.message || "Couldn't save suspected ad opening messages.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div>
+      <SectionHeading title="Suspected Meta Ad banner" description="Show an unverified Inbox banner when Meta omits the ad referral and the first customer message matches a known campaign opening." />
+      <p className="mb-4 text-xs text-[var(--color-text-muted)]">
+        Paste the complete prefilled WhatsApp message from the ad. Avoid generic enquiries such as Hi or price questions. This only changes the Inbox display, not ad reporting, AI replies, follow-ups, consent or billing. Remove all entries and save to disable the fallback.
+      </p>
+      <RepeatableListEditor
+        items={items}
+        fields={[
+          { key: "label", label: "Campaign label", placeholder: "e.g. 3D + 9D combo" },
+          { key: "opening", label: "Exact prefilled WhatsApp message", type: "textarea", rows: 3 },
+        ]}
+        onChange={setItems}
+        emptyItem={{ label: "", opening: "" }}
+        addLabel="Add campaign opening"
+        onError={onError}
+      />
+      <div className="mt-4">
+        <SaveButton saving={saving} onClick={handleSave} label="Save campaign openings" />
       </div>
     </div>
   );
