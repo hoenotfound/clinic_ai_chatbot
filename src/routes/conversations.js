@@ -100,6 +100,7 @@ const whatsappTemplateBillingAdvisory = require("../services/whatsappTemplateBil
 const promotionalBlast = require("../services/promotionalBlastService");
 
 const clinicConfig = require("../config/clinicConfig");
+const { isSupportedBusiness: supportsSuspectedInboxAd, resolveSuspectedInboxAd } = require("../utils/suspectedInboxAd");
 const aiReplyCancellation = require("../services/aiReplyCancellationService");
 const { AI_HANDOFF_OWNER } = require("../services/aiHandoffService");
 const { claimAiHandoffOwnership } = require("../services/staffOwnershipService");
@@ -1186,7 +1187,9 @@ router.get("/:contactId/attribution", async (req, res) => {
     const contactId = parsePositiveInt(req.params.contactId);
     if (!contactId) return res.status(400).json({ error: "Invalid contact id." });
 
-    const context = await leadAttributionRepo.getForContactCurrentLead(contactId);
+    const context = await leadAttributionRepo.getForContactCurrentLead(contactId, {
+      includeInboxOpening: supportsSuspectedInboxAd(clinicConfig),
+    });
     if (!context) return res.json({ lead: null, attribution: null });
 
     res.json({
@@ -1222,6 +1225,7 @@ router.get("/:contactId/attribution", async (req, res) => {
         enriched_at: context.enriched_at || null,
         attributed_at: context.attributed_at || null,
       } : null,
+      suspectedAd: resolveSuspectedInboxAd(context, clinicConfig),
       latestAd: context.latest_meta_ad_id ? {
         source: "meta_ads",
         meta_ad_id: context.latest_meta_ad_id,
