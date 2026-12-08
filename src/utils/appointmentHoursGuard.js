@@ -861,8 +861,26 @@ function unsupportedSlotLimitClaim(reply,customerText="",staffHistory=[],now=new
     return !/^(?:(?:我|我们|我們)(?:会|會|先|帮你|幫你|帮您|幫您|可以|替您|替你)*(?:(?:向|跟|请|請)(?:门店|門店|诊所|診所|团队|團隊|同事|中医师|中醫師))?(?:确认|確認|核实|核實|查询|查詢|看看|查一下)(?:一下)?(?:是否|是不是|能否|有没有|有沒有|最早|最迟|最遲|最晚|剩下|还有|還有|(?=\s*(?:\d|[一二三四五六七八九十两兩]|上午|下午|早上|晚上)))|(?:i|we)(?:['’]ll| will| can) (?:first )?(?:check|confirm|ask|verify)\b|(?:saya|kami) (?:akan|boleh) (?:semak|sahkan|tanya)\b)/iu.test(t);
   });
 }
-// Acknowledging a verified staff reminder is not a new booking. Anchor the
-// relative date to the staff message, not the model or current calendar day.
+// A reminder of an existing appointment is not an offer of a new slot.
+// The caller supplies authenticated staff text and its original timestamp.
+function staffReminderSlot(text,staffAt,now){
+  const source=String(text||"").replace(/^\[Verified STAFF message\]\s*/u,"").normalize("NFKC").trim();
+  if(!/[?？]$/u.test(source)||
+     /(?:\b(?:cancel\w*|reschedul\w*|not|unavailable|available|availability|tentative|pending|maybe|if|alternative|or|offer\w*|propos\w*|book you|new slot|can arrange|can book|change|instead)\b|取消|改期|改时间|改時間|待确认|待確認|可能|或者|还是|還是|空档|空檔|空位|有位|可以安排|可以预约|可以預約|batal|tukar|mungkin|atau|kekosongan|slot kosong)/iu.test(source))return null;
+  const en=/\breminder\b/iu.test(source)&&/\bappointment\b/iu.test(source)&&/\bconfirm(?:\s+(?:your\s+)?attendance)?\s*[?？]$/iu.test(source);
+  const zh=/(?:提醒|温馨提示|溫馨提示)/u.test(source)&&/(?:预约|預約)/u.test(source)&&/(?:确认|確認)(?:一下|出席|到诊|到診)?\s*[?？]$/u.test(source);
+  const ms=/\bperingatan\b/iu.test(source)&&/\b(?:temujanji|janji temu)\b/iu.test(source)&&/\b(?:sahkan|pengesahan|confirm)(?:\s+kehadiran)?\s*[?？]$/iu.test(source);
+  if(!en&&!zh&&!ms)return null;
+  const normalized=source.replace(/\b(?:tmr|tmrw|tomoro)\b/giu,"tomorrow");
+  const anchor=localParts(staffAt);
+  if(!anchor)return null;
+  const date=parseCalendar(normalized,anchor.date);
+  const clock=parseClockPreference(normalized.replace(/\b20\d{2}[/-]\d{1,2}[/-]\d{1,2}\b|\b\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?\b/gu," "));
+  if(!date?.date||date.invalid||date.ambiguous||clock.invalid||clock.rejected||clock.range||clock.times.length!==1)return null;
+  const minute=clock.times[0],slot=Date.parse(date.date+"T00:00:00+08:00")+minute*60000;
+  if(!Number.isFinite(slot)||slot<=new Date(now).getTime())return null;
+  return {date:date.date,minute,slot,language:en?"en":zh?"zh":"ms"};
+}
 function resolveStaffReminderAcceptance({history,inboundId,customerText,receivedAt,now=receivedAt}={}){
   const rows=Array.isArray(history)?history:[];
   const current=rows.at(-1),staff=rows.at(-2);
@@ -873,32 +891,27 @@ function resolveStaffReminderAcceptance({history,inboundId,customerText,received
   if(!Number.isFinite(at)||!Number.isFinite(checkedAt)||staff.pricingCreatedAtMs>at||
      at-staff.pricingCreatedAtMs>24*3600000)return null;
   const value=String(customerText||"").normalize("NFKC").trim().replace(/[.!！。～~😊🙏👍\s]+$/gu,"").trim();
-  const source=String(staff.content||"").replace(/^\[Verified STAFF message\]\s*/u,"").normalize("NFKC").trim();
-  if(!/[?？]$/u.test(source)||
-     /(?:\b(?:cancel\w*|reschedul\w*|not|unavailable|tentative|pending|maybe|if|alternative|or)\b|取消|改期|改时间|改時間|待确认|待確認|可能|或者|还是|還是|batal|tukar|mungkin|atau)/iu.test(source))return null;
-  // Require a reminder, not a new offer.
-  const en=/\breminder\b/iu.test(source)&&/\bappointment\b/iu.test(source)&&/\bconfirm\b/iu.test(source);
-  const zh=/(?:提醒|温馨提示|溫馨提示)/u.test(source)&&/(?:预约|預約)/u.test(source)&&/(?:确认|確認)/u.test(source);
-  const ms=/\bperingatan\b/iu.test(source)&&/\b(?:temujanji|janji temu)\b/iu.test(source)&&/\b(?:sahkan|pengesahan|confirm)\b/iu.test(source);
-  const language=en&&/^(?:yes(?:\s*,?\s*confirm(?:ed)?)?|confirmed?|ok(?:ay)?(?:\s*,?\s*confirm(?:ed)?)?|sure)$/iu.test(value)?"en":
-    zh&&/^(?:确认|確認|确定|確定|好的?|可以|没问题|沒問題|是的)$/u.test(value)?"zh":
-    ms&&/^(?:ya|baik|boleh|sah|disahkan|ya\s+sahkan|confirm)$/iu.test(value)?"ms":null;
-  if(!language)return null;
-  const normalized=source.replace(/\b(?:tmr|tmrw|tomoro)\b/giu,"tomorrow");
-  const date=parseCalendar(normalized,localParts(staff.pricingCreatedAtMs)?.date);
-  const clock=parseClockPreference(normalized);
-  if(!date?.date||date.invalid||date.ambiguous||clock.invalid||clock.range||clock.times.length!==1)return null;
-  const slot=Date.parse(date.date+"T00:00:00+08:00")+clock.times[0]*60000;
-  if(!Number.isFinite(slot)||slot<=Math.max(at,checkedAt))return null;
-  return {language};
+  // Acceptance language is independent of the reminder's language.
+  const language=/^(?:yes(?:\s*,?\s*confirm(?:ed)?)?|confirmed?|sure|alright)(?:\s+dear)?$/iu.test(value)?"en":
+    /^(?:确认|確認|确定|確定|好的?|可以(?:的)?|没问题|沒問題|是的|好呀)$/u.test(value)?"zh":
+    /^(?:ya|baik|boleh|sah|disahkan|ya\s+sahkan|setuju)$/iu.test(value)?"ms":null;
+  if(!language&&!/^(?:ok(?:ay)?|can|fine|嗯)$/iu.test(value))return null;
+  const reminder=staffReminderSlot(staff.content,staff.pricingCreatedAtMs,Math.max(at,checkedAt));
+  return reminder?{...reminder,language:language||reminder.language}:null;
 }
-function acknowledgeStaffReminder(original,language){
-  // Retain a safe natural acknowledgement, never new booking claims.
-  const plain=String(original||"").normalize("NFKC").replace(/[😊☺️🙂💚❤️🙏👍]/gu,"").trim();
-  const safe=language==="en"?/^(?:(?:thanks|thank you)(?: for confirming)?|got it|noted|okay|ok|great|perfect)(?:[,.!\s]+(?:thanks|thank you)(?: for confirming)?)?(?:[,.!\s]+see you then)?[.! \s]*$/iu:
-    language==="ms"?/^(?:terima kasih(?: atas pengesahan)?|baik|noted)(?:[,.!\s]+(?:terima kasih|jumpa nanti))?[.! \s]*$/iu:
-    /^(?:好的?|收到|谢谢|謝謝|感谢|感謝)(?:[，,！!。~～\s]*(?:谢谢|謝謝|感谢|感謝)(?:您的|你的)?(?:确认|確認)?)?[，,！!。~～\s]*$/u;
-  if(safe.test(plain))return original;
+function acknowledgeStaffReminder(original,language,evidence,receivedAt){
+  const value=String(original||"").normalize("NFKC").trim();
+  const anchor=localParts(receivedAt)?.date;
+  const date=parseCalendar(value,anchor);
+  const clock=parseClockPreference(value.replace(/\b20\d{2}[/-]\d{1,2}[/-]\d{1,2}\b|\b\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?\b/gu," "));
+  // Preserve conversational wording. Only reject conflicting objective facts,
+  // a fresh booking claim, or an attempt to reopen availability.
+  const conflicting=date&&(date.invalid||date.ambiguous||date.date!==evidence.date)||
+    clock.invalid||clock.rejected||clock.range||clock.times.some(t=>t!==evidence.minute)||
+    clock.hasClock&&!clock.times.length;
+  const attendanceOnly=value.replace(/\bsee you (?:on|at|then)\b/giu,"see you");
+  const reopens=/(?:\b(?:availability|available|free slot|open slot|check with (?:the |our )?(?:clinic|team)|check (?:your |the )?(?:appointment|slot|time)|(?:book|reserve|schedule) (?:you|your|a|the)|reschedul\w*)\b|空档|空檔|空位|重新预约|重新預約|改期|核实|核實|向(?:门店|門店|诊所|診所)确认|kekosongan|semak|tukar)/iu.test(value);
+  if(value&&!conflicting&&!reopens&&!claimsConfirmedAppointment(attendanceOnly)&&!asksSchedulingQuestion(value))return original;
   return language==="en"?"Thanks for confirming 😊":language==="ms"?"Terima kasih atas pengesahan 😊":"好的，谢谢您的确认 😊";
 }
 
@@ -906,7 +919,7 @@ function guardAiAppointmentReply(options={}){
   const original=String(options.reply||"");
   const {appointmentScheduling,requireValidPreference=false,language="zh",preserveNaturalReply=false}=options;
   if(options.staffReminderAcceptance){
-    return {reply:acknowledgeStaffReminder(original,language),blocked:true,issue:{status:"staff_reminder_acknowledged"}};
+    return {reply:acknowledgeStaffReminder(original,language,options.staffReminderAcceptance,options.receivedAt||options.now),blocked:true,issue:{status:"staff_reminder_acknowledged"}};
   }
   // Natural-language output is not an appointment payload. In particular,
   // opening/closing hours and service duration are not proposed start times.
@@ -1069,7 +1082,7 @@ function currentClinicDate(value=new Date()){
     String(Math.floor(p.minute/60)).padStart(2,"0")+":"+
     String(p.minute%60).padStart(2,"0")+" ("+ZONE+")":"Malaysia time unavailable";
 }
-module.exports={resolveStaffReminderAcceptance,unsupportedSlotLimitClaim,isVerifiedSchedulingPrompt,ZONE,localParts,detectDate,intervals,timesInText,
+module.exports={staffReminderSlot,resolveStaffReminderAcceptance,unsupportedSlotLimitClaim,isVerifiedSchedulingPrompt,ZONE,localParts,detectDate,intervals,timesInText,
   durationMinutesForPackage,evaluateAppointmentHours,issueReply,
   guardAppointmentReply,guardAiAppointmentReply,currentClinicDate,describeWeeklyHours,durationFromText,verifiedAppointmentPreference,canRecoverBookingReady,parseClockPreference,claimsConfirmedAppointment,appointmentCustomerContext,
   rejectsPreference,isBareTimePreference,compactAppointmentClock,daypartInText,
