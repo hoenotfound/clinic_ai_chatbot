@@ -26,6 +26,8 @@ test("shared live-handler language stages retain treatment and suppress late wro
      {role:"user",contextMessageId:3,content:text}];
    const writes=[],reviews=[],audit=[];
    const ctx={...language,...guard,...require("../src/utils/neutroAiReplyAuthority"),fallbackHandoffReply,console,
+     appointmentRecognitionEnabled:require("../src/utils/aiLedAppointmentEvidence").appointmentRecognitionEnabled,
+     resolveStaffReminderAcceptance:require("../src/utils/appointmentHoursGuard").resolveStaffReminderAcceptance,
      text,history,readableRecoveryHistory:history,replyHistory:history,
      contact:{id:7,whatsapp_sender_key:sender},savedInbound:{id:3},
      contactsRepo:{saveReplyLanguagePreference:async(...args)=>writes.push(args),setAiReviewAttention:async(...args)=>reviews.push(args)},
