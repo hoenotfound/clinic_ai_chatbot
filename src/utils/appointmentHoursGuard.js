@@ -910,7 +910,7 @@ function acknowledgeStaffReminder(original,language,evidence,receivedAt){
     clock.invalid||clock.rejected||clock.range||clock.times.some(t=>t!==evidence.minute)||
     clock.hasClock&&!clock.times.length;
   const attendanceOnly=value.replace(/\bsee you (?:on|at|then)\b/giu,"see you");
-  const reopens=/(?:\b(?:availability|available|free slot|open slot|check with (?:the |our )?(?:clinic|team)|check (?:your |the )?(?:appointment|slot|time)|(?:book|reserve|schedule) (?:you|your|a|the)|reschedul\w*)\b|空档|空檔|空位|重新预约|重新預約|改期|核实|核實|向(?:门店|門店|诊所|診所)确认|kekosongan|semak|tukar)/iu.test(value);
+  const reopens=/(?:\b(?:availability|available|free slot|open slot|(?:check|confirm|verify) with (?:the |our )?(?:clinic|team)|(?:check|confirm|verify) (?:your |the )?(?:appointment|slot|time)|(?:clinic|team) (?:will |would )?(?:need to |must )?(?:check|confirm|verify)|(?:book|reserve|schedule) (?:you|your|a|the)|reschedul\w*)\b|空档|空檔|空位|重新预约|重新預約|改期|核实|核實|向(?:门店|門店|诊所|診所)确认|kekosongan|semak|tukar)/iu.test(value);
   if(value&&!conflicting&&!reopens&&!claimsConfirmedAppointment(attendanceOnly)&&!asksSchedulingQuestion(value))return original;
   return language==="en"?"Thanks for confirming 😊":language==="ms"?"Terima kasih atas pengesahan 😊":"好的，谢谢您的确认 😊";
 }
