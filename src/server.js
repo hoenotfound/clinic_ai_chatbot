@@ -27,7 +27,7 @@ const {
   processClaimedBatch, preserveBlockedRecoveredSecondaryReply,
 } = require("./services/inboundProcessingService");
 const { markBookingReadyForContact } = require("./services/bookingReadyOutcomeService");
-const { guardAppointmentReply, guardAiAppointmentReply, durationMinutesForPackage, canRecoverBookingReady, isVerifiedSchedulingPrompt, unsupportedSlotLimitClaim } = require("./utils/appointmentHoursGuard");
+const { guardAppointmentReply, guardAiAppointmentReply, resolveStaffReminderAcceptance, durationMinutesForPackage, canRecoverBookingReady, isVerifiedSchedulingPrompt, unsupportedSlotLimitClaim } = require("./utils/appointmentHoursGuard");
 const { recordStaffAppointmentAcceptance } = require("./services/staffAppointmentAcceptanceService");
 const {resolveModelAppointmentEvidence,appointmentRecognitionEnabled}=require("./utils/aiLedAppointmentEvidence");
 const {recordModelConfirmationHold}=require("./services/staffBookingConfirmationService");
@@ -1488,7 +1488,10 @@ async function processIncomingMessage(
         console.warn("[Reply language] preference persistence unavailable contact=" + contact.id, error?.code || "unknown");
       }
     }
-    let mediaLanguage = explicitReplyLanguage || detectReplyConversationLanguage(
+    const staffReminderAcceptance = appointmentRecognitionEnabled(clinicConfig) && resolveStaffReminderAcceptance({
+      history,inboundId:savedInbound.id,customerText:text,receivedAt:savedInbound.created_at,now:new Date(),
+    });
+    let mediaLanguage = explicitReplyLanguage || staffReminderAcceptance?.language || detectReplyConversationLanguage(
       readableRecoveryHistory
         .slice()
         .reverse()
@@ -1602,7 +1605,7 @@ async function processIncomingMessage(
           promotions: clinicConfig.promotions,
         });
         if(!isFirstMessage && metaAdContext){
-          mediaLanguage=explicitReplyLanguage||detectReplyConversationLanguage(
+          mediaLanguage=explicitReplyLanguage||staffReminderAcceptance?.language||detectReplyConversationLanguage(
             readableRecoveryHistory.slice().reverse().filter(row=>row?.role==="user").map(row=>row.content),
             "en",currentSavedPreference,{history:readableRecoveryHistory,metaAdContext});
         }
@@ -4003,6 +4006,7 @@ async function processIncomingMessage(
       const checked = checkAppointment({
         hours: clinicConfig.hours, reply, customerText: text,
         appointmentScheduling: details?.appointmentScheduling,
+        staffReminderAcceptance: !priceQuery && !packageQuery && !serviceQuery ? staffReminderAcceptance : null,
         preserveNaturalReply:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
         previousVerifiedSchedulingPrompt: !priceQuery && !packageQuery && !serviceQuery ? previousVerifiedSchedulingPrompt : null,
         appointmentProposal: details?.appointmentProposal,
@@ -4031,7 +4035,7 @@ async function processIncomingMessage(
       }
       if (checked.blocked) {
         bookingReady = false;
-        if (details && ["closed","past","outside_hours","invalid_date","invalid_time","not_appointment","unverified_confirmation"].includes(checked.issue?.status)) {
+        if (details && ["closed","past","outside_hours","invalid_date","invalid_time","not_appointment","unverified_confirmation","staff_reminder_acknowledged"].includes(checked.issue?.status)) {
           details = {...details, appointmentPreference:null};
         }
         console.info("[Appointment hours] blocked invalid booking or confirmation contact=" +
