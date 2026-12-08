@@ -294,9 +294,14 @@ function readySql(env=process.env){return `
  LIMIT $4
 `;}
 const READY_SQL=readySql();
-function stillValidSql(env=process.env){return `
- SELECT EXISTS(
-   SELECT 1 FROM whatsapp_sender_ai_media_jobs job
+function stillValidSql(env=process.env,reviewSql=null){return `
+ ${reviewSql ? `SELECT TRUE AS allowed, c.*,
+   sa.sender_key AS whatsapp_sender_key,
+   sa.display_name AS whatsapp_sender_display_name,
+   sa.meta_phone_number_id AS whatsapp_sender_phone_number_id,
+   sa.meta_account_id AS whatsapp_sender_account_id,
+   ${reviewSql} AS automatic_media_review_allowed
+   FROM` : "SELECT EXISTS(\n   SELECT 1 FROM"} whatsapp_sender_ai_media_jobs job
    JOIN contacts c ON c.id=job.contact_id AND c.whatsapp_sender_id=job.sender_id
    JOIN whatsapp_sender_accounts sa ON sa.id=job.sender_id AND sa.state='active'
    JOIN whatsapp_sender_conversations sc ON sc.sender_id=sa.id
@@ -325,7 +330,7 @@ function stillValidSql(env=process.env){return `
          AND human.role='assistant' AND human.sent_by_username IS NOT NULL
          AND human.created_at>=inbound.created_at
      )
- ) AS allowed
+ ${reviewSql ? "" : ") AS allowed"}
 `;}
 const STILL_VALID_SQL=stillValidSql();
 
@@ -596,7 +601,11 @@ async function runOnce({
      };
      const policyCancelled=()=>cancelledBeforeProvider("secondary_ai_media_cancelled_before_provider");
      const preSendCheck=async()=>{
-       const check=await database.query(stillValidSql(env),[
+       // Use one fresh snapshot for job eligibility, routing and review.
+       // Repeat it at every existing send boundary, including after uploads.
+       const snapshot=typeof contacts.automaticMediaReviewAllowedSql==="function";
+       const check=await database.query(stillValidSql(env,
+         snapshot?contacts.automaticMediaReviewAllowedSql(env):null),[
          job.id,env.WHATSAPP_SECONDARY_SENDER_KEY,
          env.WHATSAPP_SECONDARY_PHONE_NUMBER_ID,env.WHATSAPP_SECONDARY_WABA_ID,
          secondaryAutomationActivation(env),
@@ -606,12 +615,12 @@ async function runOnce({
        // Fetch current routing and clinical-review safety together. Repeat at
        // every existing send boundary; never cache across uploads or receipts.
        const combined=typeof contacts.getContactForAutomaticMedia==="function";
-       const current=combined
+       const current=snapshot?check.rows[0]:combined
          ? await contacts.getContactForAutomaticMedia(job.contact_id,{database,env})
          : await contacts.getContactById(job.contact_id);
        if(current?.whatsapp_sender_key!==env.WHATSAPP_SECONDARY_SENDER_KEY ||
           current.mode!=="ai" ||
-          !(combined ? current.automatic_media_review_allowed===true
+          !((snapshot || combined) ? current.automatic_media_review_allowed===true
             : await contacts.canSendAutomaticReviewMedia(current.id,{database,env})))return false;
        const preview=await policy.previewSecondaryFreeformPolicy(current,{
          database,env,now:new Date(),purpose:"service",
@@ -996,5 +1005,5 @@ function start({env=process.env,run=runOnce,database=pool,...clock}={}){
  return true;
 }
 function stop(){if(worker){worker.stop();worker=null;}}
-module.exports={enabled,enqueue,READY_SQL,STILL_VALID_SQL,PENDING_SQL,
+module.exports={enabled,enqueue,READY_SQL,STILL_VALID_SQL,stillValidSql,PENDING_SQL,
  RECOVERY_DEADLINE_SQL,RECENT_DIRECT_RESULT_SQL,nextMediaRecoveryDelay,readMediaRecoveryDelay,HARMLESS_CONTINUATION_SQL,PROMOTION_MEDIA_SUPERSESSION_SQL,NEWER_MEDIA_PLAN_SQL,isHarmlessContinuationQuestion,quarantineStaleClaims,cancelObsoletePending,wakeAfterVerifiedReconciliation,runOnce,hasPendingWork,start,wake,stop};

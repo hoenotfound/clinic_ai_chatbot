@@ -709,3 +709,34 @@ test("secondary failure code extraction rejects unsafe and oversized values",()=
  assert.equal(receipt.safeMetaDeliveryError({deliveryStatus:"read",failureCode:131052}),
    "Verified Meta delivery failure; staff review required.");
 });
+
+test("paired receipt addresses use one locked ownership read and retain per-status refresh",async()=>{
+ const userId='US.abcdef1234567890';
+ for(const owners of [0,1,2]){
+  let matches=0,updates=0,commits=0,rollbacks=0;
+  const client={release(){},async query(sql,params=[]){
+   if(sql==='COMMIT')commits++;
+   if(sql==='ROLLBACK')rollbacks++;
+   if(sql.includes('SELECT id FROM whatsapp_sender_accounts'))return{rows:[{id:7}],rowCount:1};
+   if(sql===receipt.MATCH_SECONDARY_RECIPIENTS_SQL){
+    matches++;
+    assert.deepEqual(params[1],['60125550000',userId]);
+    assert.match(sql,/FOR UPDATE OF a/);
+    assert.match(sql,/mc.message_id=m.id AND mc.conversation_id=sc.id/);
+    return{rows:Array.from({length:owners},(_,i)=>({reservation_id:'r'+i,sender_id:7,
+     message_id:41+i,contact_id:9+i,delivery_only:true,matched_recipient:userId}))};
+   }
+   if(sql===receipt.MATCH_SECONDARY_ATTEMPT_SQL)assert.fail('no serial address lookup');
+   if(sql.includes('UPDATE messages SET')){
+    updates++;return{rowCount:1,rows:[{id:41,contact_id:9,role:'assistant',
+     delivery_status:params[3],whatsapp_message_id:params[2]}]};
+   }
+   return{rows:[],rowCount:1};
+  }};
+  const packet=signed(body(['delivered','read'].map(value=>status({status:value,recipient_user_id:userId}))));
+  const result=await receipt.recordSignedSecondaryStatusBatch(packet,{database:{connect:async()=>client},env});
+  assert.equal(matches,owners===2?1:2,'each status sees fresh transaction state');
+  if(owners===2){assert.equal(result.accepted,false);assert.equal(rollbacks,1);assert.equal(updates,0);}
+  else{assert.equal(result.accepted,true);assert.equal(commits,1);assert.equal(updates,owners===1?2:0);}
+ }
+});

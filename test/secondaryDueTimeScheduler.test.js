@@ -780,3 +780,134 @@ test("midnight inbound processing does not wait for secondary follow-up quiet ho
  assert.equal(scheduler.state().dueAt,time("2026-12-03T23:00:00Z"));
  scheduler.stop();
 });
+
+function scopedFixture({hint,run,initial="2026-12-08T02:00:00Z"}={}){
+ const clock=fakeClock(initial),events=fakeEvents(),reads=[],runs=[];
+ const scheduler=createSecondaryDueScheduler({
+  label:"Secondary WhatsApp service followup scheduler",env:{WHATSAPP_SECONDARY_SENDER_KEY:"neutro_secondary",WHATSAPP_SECONDARY_DELIVERY_ONLY:"true"},database:{},events,
+  createTimer:clock.createTimer,now:clock.now,preflightDueHint:true,scopeEventHints:true,
+  readNextDue:async args=>{reads.push(args.contactIds??null);return hint?hint(args):{
+   next_due_at:new Date(clock.now()+30*60*1000),has_overdue:false};},
+  run:async args=>{runs.push(args);return run?run(args):{attempted:0,accepted:0};},
+ });
+ return {clock,events,reads,runs,scheduler};
+}
+
+test("contact-only checks preserve another customer's earlier global deadline",async()=>{
+ let globalReads=0;
+ const f=scopedFixture({hint:async({contactIds})=>contactIds?
+  {next_due_at:null,has_overdue:false}:
+  {next_due_at:new Date(time("2026-12-08T02:10:00Z")),has_overdue:++globalReads>1}});
+ f.scheduler.start();await f.clock.advance(0);
+ await f.clock.advance(60*1000);
+ f.events.publish("conversation_changed",{contactId:21,reason:"delivery_status"});
+ await Promise.resolve();await f.clock.advance(DELIVERY_RECEIPT_WAKE_DELAY_MS);
+ assert.deepEqual(f.reads,[null,[21]]);
+ assert.equal(f.scheduler.state().dueAt,time("2026-12-08T02:10:00Z"));
+ await f.clock.advance(9*60*1000);
+ assert.ok(f.runs.length>0,"another customer's due work still receives the full send scan");
+ assert.ok(f.runs.every(args=>!args.contactIds),"send authorization remains global and fresh");
+ f.scheduler.stop();
+});
+
+test("event bursts combine contact IDs and unknown events require a global hint",async()=>{
+ const f=scopedFixture();f.scheduler.start();await f.clock.advance(0);
+ for(const contactId of [21,22,21])f.events.publish("conversation_changed",{contactId,reason:"message"});
+ await Promise.resolve();await f.clock.advance(0);
+ assert.deepEqual(f.reads.at(-1),[21,22]);
+ for(const payload of [{contactId:0},{contactId:true},{contactId:"1x"},{leadId:99}]){
+  f.events.publish("pipeline_changed",payload);
+  await Promise.resolve();await f.clock.advance(0);
+  assert.equal(f.reads.at(-1),null);
+ }
+ f.events.publish("conversation_changed",{contactId:21,reason:"message"});
+ f.events.publish("config_changed",{contactId:22});
+ await Promise.resolve();await f.clock.advance(0);
+ assert.equal(f.reads.at(-1),null,"global config changes override pending scoped work");
+ f.scheduler.stop();
+});
+
+test("a scoped future due time can advance but never postpone global discovery",async()=>{
+ const due=time("2026-12-08T02:04:00Z");
+ const f=scopedFixture({hint:async({contactIds})=>({
+  next_due_at:new Date(contactIds?due:time("2026-12-08T02:30:00Z")),has_overdue:false})});
+ f.scheduler.start();await f.clock.advance(0);
+ f.events.publish("pipeline_changed",{contactId:"21",reason:"stage_changed"});
+ await Promise.resolve();await f.clock.advance(0);
+ assert.deepEqual(f.reads,[null,[21]]);
+ assert.equal(f.scheduler.state().dueAt,due);
+ await f.clock.advance(4*60*1000);
+ assert.equal(f.reads.at(-1),null,"reaching a due time always rechecks all contacts");
+ f.scheduler.stop();
+});
+
+test("events arriving during a scoped read are not lost",async()=>{
+ let release;
+ const waiting=new Promise(resolve=>{release=resolve;});
+ const f=scopedFixture({hint:async({contactIds})=>{
+  if(contactIds?.includes(21))await waiting;
+  return{next_due_at:null,has_overdue:false};
+ }});
+ f.scheduler.start();await f.clock.advance(0);
+ f.events.publish("conversation_changed",{contactId:21,reason:"message"});
+ await Promise.resolve();const running=f.clock.advance(0);await Promise.resolve();
+ f.events.publish("conversation_changed",{contactId:22,reason:"contact_state"});
+ await Promise.resolve();release();await running;await f.clock.advance(0);
+ assert.deepEqual(f.reads,[null,[21],[22]]);
+ f.scheduler.stop();
+});
+
+test("a failed or malformed scoped hint uses the full sender scan",async()=>{
+ for(const broken of [null,{has_overdue:false},new Error("read unavailable")]){
+  const f=scopedFixture({hint:async({contactIds})=>{
+   if(!contactIds)return{next_due_at:null,has_overdue:false};
+   if(broken instanceof Error)throw broken;return broken;
+  }});
+  f.scheduler.start();await f.clock.advance(0);
+  f.events.publish("conversation_changed",{contactId:21,reason:"contact_state"});
+  await Promise.resolve();await f.clock.advance(0);
+  assert.equal(f.runs.length,1);
+  assert.equal(f.reads.at(-1),null,"full post-scan hint restores all deadlines");
+  f.scheduler.stop();
+ }
+});
+
+test("continuous contact events cannot displace hourly global recovery",async()=>{
+ const f=scopedFixture({hint:async()=>({next_due_at:null,has_overdue:false})});
+ f.scheduler.start();await f.clock.advance(0);
+ const recoveryAt=f.scheduler.state().dueAt;
+ for(let i=0;i<5;i++){
+  await f.clock.advance(10*60*1000);
+  f.events.publish("conversation_changed",{contactId:i+1,reason:"message"});
+  await Promise.resolve();await f.clock.advance(0);
+  assert.equal(f.scheduler.state().dueAt,recoveryAt);
+ }
+ await f.clock.advance(10*60*1000);
+ assert.equal(f.reads.at(-1),null);
+ f.scheduler.stop();
+});
+
+test("service and every enabled marketing lane bind event contacts in their earliest seed",async()=>{
+ const {scopeSecondaryDueSql}=require("../src/utils/secondaryDueTimeScheduler");
+ const serviceSql=scopeSecondaryDueSql(service.POTENTIAL_DUE_SQL,9);
+ assert.match(serviceSql,/AND recent.role='user' AND recent.contact_id=ANY\(\$9::int\[\]\)/);
+ assert.match(serviceSql,/whatsapp_opt_out_at IS NULL/);
+ for(const extended of [false,true])for(const general of [false,true]){
+  const parameter=general?9:8;
+  const sql=marketing.combinedPotentialDueSql({extended,general,scopeParameter:parameter});
+  assert.equal((sql.match(/contact_id=ANY\(/g)||[]).length,1+Number(extended)+Number(general));
+  assert.match(sql,new RegExp('\\$'+parameter+'::int\\[\\]'));
+  assert.match(sql,/marketing_consent='opted_in'/);
+ }
+ assert.throws(()=>scopeSecondaryDueSql("SELECT 1",8),/mismatch/);
+});
+
+
+test("legacy billing receipts retain sender-wide discovery even with a contact ID",()=>{
+ const {secondaryEventContactId}=require('../src/utils/secondaryDueTimeScheduler');
+ const event={contactId:21,reason:'delivery_status'};
+ assert.equal(secondaryEventContactId('conversation_changed',event,{}),null);
+ assert.equal(secondaryEventContactId('conversation_changed',event,{
+  WHATSAPP_SECONDARY_SENDER_KEY:'neutro_secondary',WHATSAPP_SECONDARY_DELIVERY_ONLY:'true',
+ }),21);
+});

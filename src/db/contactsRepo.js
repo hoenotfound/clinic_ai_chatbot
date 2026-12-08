@@ -1924,6 +1924,7 @@ module.exports = {
   getContactById,
   canSendAutomaticReviewMedia,
   getContactForAutomaticMedia,
+  automaticMediaReviewAllowedSql,
   hasPendingClinicalAiReview,
   getTcmReviewEvidence,
   updateContactName,

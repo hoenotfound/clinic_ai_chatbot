@@ -42,7 +42,7 @@ const {clinicalFollowUpAnchorAllowedSql}=require("../utils/aiReviewPolicy");
 const { pendingAcceptedAppointmentAllowedSql }=require("../utils/pendingAcceptedAppointmentFollowUp");
 const realtimeEvents=require("../utils/realtimeEvents");
 const { runFollowUpRead } = require("../utils/namedFollowUpRead");
-const {deriveSecondaryPotentialDueSql,createSecondaryDueScheduler,
+const {deriveSecondaryPotentialDueSql,createSecondaryDueScheduler,scopeSecondaryDueSql,
   hasSecondaryClinicQuietHoursGuard}=
   require("../utils/secondaryDueTimeScheduler");
 
@@ -1401,17 +1401,20 @@ async function runOnce({
   return {disabled:false,attempted,accepted};
 }
 
-async function nextPotentialDueAt({database=pool,env=process.env,now=new Date()}={}){
+async function nextPotentialDueAt({database=pool,env=process.env,now=new Date(),contactIds=null}={}){
  const cutoff=secondaryAutomationActivation(env);
  if(!enabled(env)||!cutoff)return null;
- const result=await monitoredFollowUpRead(database,POTENTIAL_DUE_SQL,[
+ const params=[
    env.WHATSAPP_SECONDARY_SENDER_KEY,
    env.WHATSAPP_SECONDARY_PHONE_NUMBER_ID,
    env.WHATSAPP_SECONDARY_WABA_ID,now,cutoff,
    env.WHATSAPP_SECONDARY_AUTOMATION_AUDIENCE,
    originalAdsOnlyCutoff(env),
    serviceFollowupParityActivation(env),
- ],"due-time hint",env);
+ ];
+ const sql=contactIds?scopeSecondaryDueSql(POTENTIAL_DUE_SQL,params.length+1):POTENTIAL_DUE_SQL;
+ const result=await monitoredFollowUpRead(database,sql,
+   contactIds?[...params,contactIds]:params,"due-time hint",env);
  return result.rows?.[0]||null;
 }
 
@@ -1423,7 +1426,7 @@ function start({env=process.env,run=runOnce,readNextDue=nextPotentialDueAt,
    label:"Secondary WhatsApp service followup scheduler",
    run,readNextDue,database,env,events,createTimer,now,
    // Keep full send guards; skip only when the fresh hint proves no due slot.
-   preflightDueHint:true,
+   preflightDueHint:true,scopeEventHints:true,
    // The service RECHECK_SQL binds $4 to sender key, not wall-clock time.
    // Candidate discovery alone gates new sends and hard-blocks 00:00-06:59.
    // Do not treat the differently bound recheck SQL as a time predicate.

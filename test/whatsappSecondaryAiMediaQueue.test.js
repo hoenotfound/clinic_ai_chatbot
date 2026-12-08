@@ -1029,3 +1029,51 @@ test('combined media safety read is refreshed at send boundaries and blocks a ne
  assert.equal(result.accepted,0);
  assert.ok(checks>=2,'fresh safety check after preparing the outbound message');
 });
+
+test("media uses one fresh job/contact/review read at each send boundary",async()=>{
+ const h=mocks();const legacy=h.database.query;
+ let snapshots=0,initialReads=0,policyReads=0;
+ const contact=await h.contacts.getContactById();
+ h.contacts.automaticMediaReviewAllowedSql=require('../src/db/contactsRepo').automaticMediaReviewAllowedSql;
+ h.contacts.getContactById=async()=>{initialReads++;return contact;};
+ h.contacts.getContactForAutomaticMedia=async()=>assert.fail('snapshot already contains the fresh contact');
+ h.contacts.canSendAutomaticReviewMedia=async()=>assert.fail('snapshot already checks review state');
+ h.database.query=async(sql,args)=>{
+  if(sql.includes('SELECT TRUE AS allowed, c.*')){
+   snapshots++;
+   assert.match(sql,/r.status = 'pending'/);
+   assert.match(sql,/sa.sender_key=\$2/);
+   assert.match(sql,/job.state='claimed'/);
+   return{rows:[{...contact,allowed:true,automatic_media_review_allowed:true}]};
+  }
+  return legacy(sql,args);
+ };
+ h.policy.previewSecondaryFreeformPolicy=async()=>{policyReads++;return{policyAllowed:true};};
+ const result=await worker.runOnce({...h,env:approved});
+ assert.equal(result.accepted,1);
+ assert.equal(initialReads,1,'only the initial routing read remains separate');
+ assert.ok(snapshots>=3,'all original pre-send boundaries retain a fresh read');
+ assert.equal(policyReads,snapshots,'policy is never cached across boundaries');
+});
+
+test("combined media snapshot blocks takeover or clinical review raised during upload",async()=>{
+ for(const changed of [{mode:'human'},{automatic_media_review_allowed:false},null]){
+  const h=mocks({jobImageUrl:'/api/config/result-media/image/78'});
+  const contact=await h.contacts.getContactById(),legacy=h.database.query;
+  let uploaded=false,sends=0;
+  h.contacts.automaticMediaReviewAllowedSql=require('../src/db/contactsRepo').automaticMediaReviewAllowedSql;
+  h.database.query=async(sql,args)=>sql.includes('SELECT TRUE AS allowed, c.*')?{
+   rows:uploaded&&changed===null?[]:[{...contact,allowed:true,
+    automatic_media_review_allowed:true,...(uploaded?changed:{})}],
+  }:legacy(sql,args);
+  h.loadClinicImage=async()=>({buffer:Buffer.from('image'),mimeType:'image/png',filename:'image.png'});
+  h.send=async payload=>payload.dispatchTransport({
+   uploadMedia:async()=>{uploaded=true;return{success:true,mediaId:'1234'};},
+   sendMediaById:async()=>{sends++;return{success:true,wamid:'wamid.invalid'};},
+  });
+  const result=await worker.runOnce({...h,env:approved});
+  assert.equal(uploaded,true);
+  assert.equal(sends,0);
+  assert.equal(result.accepted,0);
+ }
+});
