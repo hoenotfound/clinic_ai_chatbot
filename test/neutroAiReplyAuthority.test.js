@@ -481,7 +481,7 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
     authorizedPricingInput:null,numberedPricingSelection:null,shadowPriceException:null,scopedPackagePrice:null,
     twoTreatmentQuote:null,staffPriceConflict:false,exceptionalPricingCandidate:null,pricingDecision:null,
     pelvicPackageComparison:null,regularPriceReply:null,modelPricingStage:null,reviewContinuationTextOnly:false,modelLocationOnly:false,
-    rejectedModelPricing,verifiedBookingForHours:null,recoveryPromptProof:null,recoveryOther:false,acceptedSalesDecision:null,
+    rejectedModelPricing,verifiedBookingForHours:null,staffReminderAcceptance:null,recoveryPromptProof:null,recoveryOther:false,acceptedSalesDecision:null,
     aiCancellationKey:null,canSendAutomatedReply:()=>owned,responseAttempted:false,rm68ClinicalConcern:false,
     resolveNeutroSubsequentPricing:require("../src/services/neutroSubsequentPricingService").createNeutroSubsequentPricingService({
       wasMediaRecentlySent:async()=>false,hasRecentAcceptedPackageSuggestion:async()=>false}),
