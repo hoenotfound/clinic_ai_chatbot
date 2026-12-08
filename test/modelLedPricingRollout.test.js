@@ -1158,6 +1158,24 @@ test("Dec 6: repeat price after a verified staff clarification and a whole-body 
  for(const current of ["How many sessions again?","How much time again?","Price too high","My budget is RM388"]){assert.equal(isStandalonePriceQuestion(current),false,current);}
 });
 
+test("explicit named price question recovers missing AI metadata without relaxing contextual proof",()=>{
+ const current="骨盆调理多少钱？";
+ const a=args(current,"骨盆调理");
+ a.modelIntent={...a.modelIntent,priceQuery:false,treatment:null};
+ const decision=resolveModelLedPricingDecision(a);
+ assert.equal(decision?.treatment,"骨盆调理");
+ assert.deepEqual(decision?.prices.map(p=>p.price),["RM388","RM268"]);
+ assert.equal(resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:decision}).reason,"approved");
+ for(const text of ["骨盆调理多久？","不要报价","How much is the deposit?","Hi"]){
+  const b=args(text,"骨盆调理",{modelIntent:a.modelIntent});
+  assert.equal(resolveModelLedPricingDecision(b),null,text);
+ }
+ const ambiguous=args("Price?","骨盆调理",{modelIntent:a.modelIntent});
+ ambiguous.conversationHistory=[turn("user","Hi",2000),turn("assistant","骨盆调理 or 3D 小颜术",1000),turn("user","Price?",0)];
+ assert.equal(resolveModelLedPricingDecision(ambiguous),null);
+ const repeat={...a,modelIntent:{...a.modelIntent,pricingStage:"subsequent_session"}};
+ assert.equal(resolveModelLedPricingDecision(repeat),null);
+});
 
 test("named treatment price after routine introductory assessment, including common spelling",()=>{
  const {unresolvedIntroAssessmentPriceReference,verifiedRoutineAssessmentPriceService}=require("../src/utils/complimentaryAssessmentExperience");

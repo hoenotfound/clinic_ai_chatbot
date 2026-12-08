@@ -19,7 +19,7 @@ function realServerFunction(startMarker, endMarker, functionName, context) {
   );
 }
 
-async function excludedIncoming({scopedIngress = true} = {}) {
+async function excludedIncoming({scopedIngress = true, customerText = "Hi, I came from a 3D facial ad", mode = "ai"} = {}) {
   const calls = {audience:0, testException:0, model:0, outbound:0,
     lead:0, attention:0, errors:[]};
   const incoming = realServerFunction(
@@ -56,10 +56,10 @@ async function excludedIncoming({scopedIngress = true} = {}) {
   const result = await incoming({
     incoming:{id:"wamid.known-primary-new-secondary-ad",from:"601125187705",
       channel:"whatsapp",mediaType:null,unsupportedType:null,
-      text:"Hi, I came from a 3D facial ad"},
+      text:customerText},
     contact:{id:8885,whatsapp_number:"601125187705",channel:"whatsapp",
-      mode:"ai",whatsapp_sender_id:2,whatsapp_sender_key:"neutro_secondary"},
-    savedInbound:{id:16381,contact_id:8885,role:"user",content:"3D facial"},
+      mode,whatsapp_sender_id:2,whatsapp_sender_key:"neutro_secondary"},
+    savedInbound:{id:16381,contact_id:8885,role:"user",content:customerText},
     processingJobId:1164,
     wasFirstMessage:true,
   });
@@ -169,5 +169,15 @@ test("actual secondary tracked AI send keeps fresh inbound routing at midnight",
   assert.equal(result.sendResult.success,true);
   assert.equal(calls.reservations,1);assert.equal(calls.dispatched,1);
   assert.equal(calls.finalized,1);
+ }
+});
+
+test("excluded non-ad appointment and pricing enquiries remain staff-managed",async()=>{
+ for(const customerText of ["Hi, can I come for massage around 4pm?","骨盆调理多少钱？"]){
+  const calls=await excludedIncoming({customerText,mode:"human"});
+  assert.equal(calls.model,0);
+  assert.equal(calls.outbound,0);
+  assert.equal(calls.lead,0);
+  assert.deepEqual(calls.errors,[]);
  }
 });

@@ -673,9 +673,9 @@ async function generatePersonalizedFollowUp({
     avoidMessage = result.message;
   }
 
-  const err = new Error("AI follow-up repeated a recent message after one regeneration attempt.");
-  err.code = "FOLLOW_UP_AI_REPETITIVE";
-  throw err;
+  // Repetition is a valid decision to skip, not a provider failure. Throwing
+  // here previously sent the caller down the generic fixed-copy fallback.
+  return { action: "skip", message: "", reason: "repeated_unanswered_message", topic: "" };
 }
 
 module.exports = {

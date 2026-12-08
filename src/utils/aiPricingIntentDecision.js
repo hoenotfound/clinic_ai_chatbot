@@ -1163,13 +1163,18 @@ function resolveModelLedPricingDecision({
   }
   if(routineService&&intent?.structured===true&&intent.outcome==="normal"&&intent.priceQuery===true&&intent.treatment==null&&intent.promotionOption==null)intent={...intent,treatment:routineService};
   if (intent?.structured === true && intent.outcome === "normal" &&
-      intent.priceQuery === true && intent.treatment == null &&
+      intent.treatment == null && intent.pricingStage !== "subsequent_session" &&
       intent.promotionOption == null && hasCurrentPriceAmountRequest(original)) {
     const anchor = verifiedServiceAnchor({customerText:original,conversationHistory,
       services,serviceAliases});
     const established=!anchor&&isGenericEnglishAmountQuestion(original)
       ? resolveEstablishedTreatmentPrice({customerText:original,session:conversationHistory,services,serviceAliases,now}) : null;
-    if (anchor || established) intent = {...intent,treatment:anchor?.treatment||established.name};
+    // Recover missing metadata only from an explicit current customer-named
+    // price enquiry. Contextual recovery without model intent still uses
+    // directDeliveredPriceReference and its existing verified media proof.
+    if ((intent.priceQuery === true && (anchor || established)) ||
+        (intent.packageQuery !== true && anchor?.source === "current_customer"))
+      intent = {...intent,priceQuery:true,treatment:anchor?.treatment||established.name};
   }
   if (!intent || intent.structured !== true || intent.outcome !== "normal" ||
       intent.pricingStage === "subsequent_session" ||
