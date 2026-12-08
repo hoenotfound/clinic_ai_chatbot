@@ -254,4 +254,4 @@ function resolveNeutroPostpartumBudgetQuote({
   };
 }
 
-module.exports = { resolveNeutroPostpartumBudgetQuote };
+module.exports = { resolveNeutroPostpartumBudgetQuote, verifiedOptions };

@@ -72,6 +72,13 @@ test("migrated Postgres: older contact stays staff-only until a fresh verified s
   assert.equal(await isSecondaryAiReplyEligible(older,{database:db,env,inboundMessageId:direct}),false,
    "new direct text from an old contact remains staff-managed");
   assert.deepEqual([...await eligibleSecondaryAiReplyContactIds([older],{database:db,env})],[]);
+  // Exercise actual migrated-test-database eligibility with routine non-ad
+  // questions, rather than relying on the simulated server audience result.
+  for(const content of ["Hi, can I come for massage around 4pm?","骨盆调理多少钱？"]){
+   const manual=await inbound(older,conv,content);
+   assert.equal(await isSecondaryAiReplyEligible(older,{database:db,env,inboundMessageId:manual}),false);
+   assert.deepEqual([...await eligibleSecondaryAiReplyContactIds([older],{database:db,env})],[]);
+  }
   const newDirect=await inbound(newer,newerConv,"Hello");
   assert.equal(await isSecondaryAiReplyEligible(newer,{database:db,env,inboundMessageId:newDirect}),true,
    "a genuinely new secondary contact may use the existing all-contact AI audience");
