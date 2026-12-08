@@ -1491,12 +1491,12 @@ async function processIncomingMessage(
     const staffReminderAcceptance = appointmentRecognitionEnabled(clinicConfig) && resolveStaffReminderAcceptance({
       history,inboundId:savedInbound.id,customerText:text,receivedAt:savedInbound.created_at,now:new Date(),
     });
-    let mediaLanguage = explicitReplyLanguage || staffReminderAcceptance?.language || detectReplyConversationLanguage(
+    let mediaLanguage = explicitReplyLanguage || detectReplyConversationLanguage(
       readableRecoveryHistory
         .slice()
         .reverse()
         .filter((message) => message?.role === "user")
-        .map((message) => message.content), "en", currentSavedPreference,{history:readableRecoveryHistory}
+        .map((message) => message.content), "en", currentSavedPreference || staffReminderAcceptance?.language,{history:readableRecoveryHistory}
     );
     const marketingStopQuestion = whatsappPolicy.extractQuestionAfterMarketingOptOut(text);
     const commercialHistory = secondaryAiConversation ? scopeRecoveryCommercialHistory(history) : history;
@@ -1605,9 +1605,9 @@ async function processIncomingMessage(
           promotions: clinicConfig.promotions,
         });
         if(!isFirstMessage && metaAdContext){
-          mediaLanguage=explicitReplyLanguage||staffReminderAcceptance?.language||detectReplyConversationLanguage(
+          mediaLanguage=explicitReplyLanguage||detectReplyConversationLanguage(
             readableRecoveryHistory.slice().reverse().filter(row=>row?.role==="user").map(row=>row.content),
-            "en",currentSavedPreference,{history:readableRecoveryHistory,metaAdContext});
+            "en",currentSavedPreference || staffReminderAcceptance?.language,{history:readableRecoveryHistory,metaAdContext});
         }
         metaAdCreativeService = resolveMetaAdCreativeService(
           metaAdContext,
@@ -1891,7 +1891,7 @@ async function processIncomingMessage(
         // Use the existing model call to understand natural appointment
         // agreement. Only verified staff source messages can authorize a
         // hold; the model itself cannot mark a booking as confirmed.
-        if(appointmentRecognitionEnabled(clinicConfig)&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
+        if(appointmentRecognitionEnabled(clinicConfig)&&!staffReminderAcceptance&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
           !isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)){
           const appointmentEvidence=resolveModelAppointmentEvidence({
             config:clinicConfig,history,parsed:languageCheckedReply,customerText:text,
@@ -3959,7 +3959,19 @@ async function processIncomingMessage(
     // Correct an invalid day before the Meta send AND before booking_ready.
     // Never contradict a provider/staff-verified appointment or override
     // the staff's accepted offer unless the customer asks to reschedule.
-    if (!flagged && !keywordReason && !urgentSafety &&
+    if (staffReminderAcceptance && !flagged && !keywordReason && !urgentSafety &&
+        !isActiveSafetyConcern(text) && !hasClinicalMediaRisk(text) &&
+        !isExplicitStaffRequest(text) && !marketingStopQuestion) {
+      // An authenticated reminder is acknowledgement-only even when CRM
+      // already has a booking. Model intent flags cannot turn it into a sale.
+      const checked=guardAiAppointmentReply({reply,language:mediaLanguage,
+        staffReminderAcceptance,receivedAt:savedInbound.created_at,now:new Date()});
+      replyOverrideAudit.change("guardAiAppointmentReply",reply,checked.reply);
+      reply=checked.reply;
+      bookingReady=false;
+      priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
+      if(details)details={...details,appointmentPreference:null,appointmentProposal:null};
+    } else if (!flagged && !keywordReason && !urgentSafety &&
         !isActiveSafetyConcern(text) && !hasClinicalMediaRisk(text) &&
         !isExplicitStaffRequest(text) && !marketingStopQuestion &&
         clinicConfig.hours?.weekly &&
@@ -4006,7 +4018,6 @@ async function processIncomingMessage(
       const checked = checkAppointment({
         hours: clinicConfig.hours, reply, customerText: text,
         appointmentScheduling: details?.appointmentScheduling,
-        staffReminderAcceptance: !priceQuery && !packageQuery && !serviceQuery ? staffReminderAcceptance : null,
         preserveNaturalReply:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
         previousVerifiedSchedulingPrompt: !priceQuery && !packageQuery && !serviceQuery ? previousVerifiedSchedulingPrompt : null,
         appointmentProposal: details?.appointmentProposal,
@@ -4035,7 +4046,7 @@ async function processIncomingMessage(
       }
       if (checked.blocked) {
         bookingReady = false;
-        if (details && ["closed","past","outside_hours","invalid_date","invalid_time","not_appointment","unverified_confirmation","staff_reminder_acknowledged"].includes(checked.issue?.status)) {
+        if (details && ["closed","past","outside_hours","invalid_date","invalid_time","not_appointment","unverified_confirmation"].includes(checked.issue?.status)) {
           details = {...details, appointmentPreference:null};
         }
         console.info("[Appointment hours] blocked invalid booking or confirmation contact=" +
