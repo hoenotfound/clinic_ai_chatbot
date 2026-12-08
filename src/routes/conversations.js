@@ -100,7 +100,7 @@ const whatsappTemplateBillingAdvisory = require("../services/whatsappTemplateBil
 const promotionalBlast = require("../services/promotionalBlastService");
 
 const clinicConfig = require("../config/clinicConfig");
-const { isSupportedBusiness: supportsSuspectedInboxAd, resolveSuspectedInboxAd } = require("../utils/suspectedInboxAd");
+const { supportsSuspectedInboxAd, resolveSuspectedInboxAd } = require("../utils/suspectedInboxAd");
 const aiReplyCancellation = require("../services/aiReplyCancellationService");
 const { AI_HANDOFF_OWNER } = require("../services/aiHandoffService");
 const { claimAiHandoffOwnership } = require("../services/staffOwnershipService");
