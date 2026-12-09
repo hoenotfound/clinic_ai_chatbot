@@ -637,7 +637,7 @@ async function persistSalesFollowUpIntent({contactId,inboundId,customerText,inte
     await require("../db/conversationLock").lockConversation(client,contactId);
     const callback=intent==="deferred" && /^20\d{2}-\d{2}-\d{2}$/u.test(String(requestedCallbackDate||""));
     const baseSql=onlyNonCustomer?SALES_STATE_INSERT_SQL.replace("  RETURNING id",
-      `    AND (${require("./pendingAcceptedAppointmentFollowUp").latestRecordedSalesStateSql("lead.id","inbound.contact_id")})='non_customer'\n  RETURNING id`):SALES_STATE_INSERT_SQL;
+      ()=>`    AND (${require("./pendingAcceptedAppointmentFollowUp").latestRecordedSalesStateSql("lead.id","inbound.contact_id")})='non_customer'\n  RETURNING id`):SALES_STATE_INSERT_SQL;
     const sql=callback?baseSql.replace(
       "'state',$4::text)","'state',$4::text,'requestedCallbackDate',$5::text)"
     ).replace("Customer sales follow-up preference recorded.","Customer requested a personal callback. See requested date in activity metadata."):baseSql;
