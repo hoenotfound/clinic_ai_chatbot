@@ -1731,7 +1731,7 @@ async function sendCandidate(candidate) {
   if (stepIndex === 3) {
     // The assessment-first price correction can replace the entire message.
     // Apply continuity to the final text, without modifying RM68 campaign copy.
-    if (!rm68FollowUp) followUpMessage = adaptNeutroAppointmentInvitation({
+    if (!rm68FollowUp && !(followUpMessageMode==="ai_personalized"&&!safeFollowUp.suppressMedia&&resolveAiReplyAuthorityMode(clinicConfig)!=="legacy")) followUpMessage = adaptNeutroAppointmentInvitation({
       message: followUpMessage,
       customerTexts: [...(candidate.recent_inbound_messages || [])].reverse(),
       customerTimes:[...(candidate.recent_inbound_times||[])].reverse(),
