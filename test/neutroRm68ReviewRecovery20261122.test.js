@@ -529,7 +529,7 @@ test("final send boundary reopens sales only for an independently approved curre
       confirmedSingleBranchLocationAnswer,verifyLocationDraft,isBusinessLocationQuestion:()=>false,
       recoveryPromptProof:null,recoveryOther:false,canSendAutomatedReply:()=>allowSend,
       isIncompleteAnswer:require("../src/utils/aiSilentReviewPolicy").isIncompleteAnswer,
-      ...require("../src/utils/appointmentHoursGuard"),appointmentTurnContext:null,history:[],
+      ...require("../src/utils/appointmentHoursGuard"),appointmentTurnContext:null,details:null,history:[],
       salesFollowUpIntent,safeServiceFromCustomer,containsApprovedPriceAmount,appendRequestedBusinessFacts,
       persistSalesFollowUpIntent:async decision=>{calls.push(decision);return true;},
     };
