@@ -166,7 +166,7 @@ test("both sender paths perform date-continuity rewrite after AI/fallback select
   const primary = fs.readFileSync(path.join(__dirname, "../src/services/followUpService.js"), "utf8");
   const secondary = fs.readFileSync(path.join(__dirname, "../src/services/whatsappSecondaryFollowUpService.js"), "utf8");
   assert.match(primary, /if \(stepIndex === 3\)[\s\S]*?adaptNeutroAppointmentInvitation\(/u);
-  assert.match(secondary, /if\(slot===20&&!campaignReminder\)[\s\S]*?adaptNeutroAppointmentInvitation\(/u);
+  assert.match(secondary, /if\(slot===20&&!campaignReminder&&[\s\S]*?adaptNeutroAppointmentInvitation\(/u);
   assert.match(primary, /enforceAssessmentFirstFollowUpCopy/u);
   assert.match(secondary, /if\(!await preSendCheck\(\)\)/u);
   assert.match(primary, /recent_inbound_messages \|\| \[\]\)\]\.reverse\(\)/u);
@@ -237,18 +237,19 @@ test("compact clock uses only an independently delivered scheduling question in 
 test("secondary sender applies shared timing only to non-campaign copy before final sender check",async()=>{
  const vm=require("node:vm");
  const source=fs.readFileSync(path.join(__dirname,"../src/services/whatsappSecondaryFollowUpService.js"),"utf8");
- const start=source.indexOf("      if(slot===20&&!campaignReminder){");
+ const start=source.indexOf("      if(slot===20&&!campaignReminder&&");
  const end=source.indexOf("      // Keep service-window reminders",start);
  assert.ok(start>=0&&end>start);
- const run=async(customer_texts,campaignReminder=null,appointmentConversation=[],first_reply_text=null)=>{
+ const run=async(customer_texts,campaignReminder=null,appointmentConversation=[],first_reply_text=null,aiMode="neutral_20h_fallback")=>{
   let failure=null;
   const message=await vm.runInNewContext(
    "(async function(){let outboundText=message;for(let i=0;i<1;i++){"+source.slice(start,end)+";return outboundText;}return null;})()",
    {message:replyZh,slot:20,campaignReminder,candidate:{customer_texts,first_reply_text},replyLanguage:"zh",clinicConfig:neutro,
-    aiMode:"ai_personalized",appointmentConversation,adaptNeutroAppointmentInvitation,resolveAiReplyAuthorityMode:()=>"enabled",
+    aiMode,appointmentConversation,adaptNeutroAppointmentInvitation,resolveAiReplyAuthorityMode:()=>"enabled",
     followUpCopyViolation,fail:async(code)=>{failure=code;}});
   return {message,failure};
  };
+ assert.equal((await run(["下午3点","星期六"],null,[],null,"ai_personalized")).message,replyZh);
  const complete=await run(["下午3点","星期六"]);
  assert.match(complete.message,/确认是否有预约名额/u);
  assert.equal((await run(["星期三不方便","星期三"])).message,replyZh);
