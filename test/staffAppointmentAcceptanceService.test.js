@@ -285,3 +285,65 @@ test("Neutro reminders do not enter pending booking flow, while genuine new staf
   assert.equal(offer.alerts.length,1);
   assert.ok(offer.queries.some(q=>/INSERT INTO lead_activities/.test(q.sql)));
 });
+
+
+test("Dec 8 compact staff offer and customer acceptance records the existing sales hold",async()=>{
+  const offerText="Hi dear\n这个星期天\n1130am 可以吗？☺️";
+  const config={businessType:"tcm_clinic",businessName:"Neutro Sense",
+    hours:{weekly:{sunday:{open:"10:00",close:"18:00"}}}};
+  const staffAt="2026-12-08T02:07:49.591Z";
+  const at=new Date("2026-12-08T02:22:32.894Z");
+  const {verifiedStaffSlot}=require("../src/utils/verifiedStaffAppointmentSlot");
+  assert.equal(hasSpecificStaffTimeOffer(offerText),true);
+  assert.equal(verifiedStaffSlot(offerText,new Date(staffAt),at,config.hours),"2026-12-13T03:30:00.000Z");
+  const h=harness({offerText,config,staffAt,now:()=>at});
+  assert.equal((await h.service(372,1476,"可以"))?.leadId,116);
+  const activity=h.queries.find(q=>/INSERT INTO lead_activities/.test(q.sql));
+  const metadata=JSON.parse(activity.params[1]);
+  assert.equal(metadata.outcome,"staff_time_accepted");
+  assert.equal(metadata.agreedTimeText,offerText);
+  assert.equal(h.queries.some(q=>/UPDATE leads SET/.test(q.sql)),false);
+});
+
+test("explicit compact staff clocks preserve slot comparisons and reject ambiguous or invalid offers",()=>{
+  const {verifiedStaffSlot,normalizeExplicitStaffClock}=require("../src/utils/verifiedStaffAppointmentSlot");
+  const at=new Date("2026-12-08T02:22:32.894Z");
+  const hours={weekly:{sunday:{open:"10:00",close:"18:00"}}};
+  assert.equal(verifiedStaffSlot("Sunday 130pm ok?",at,at,hours),"2026-12-13T05:30:00.000Z");
+  assert.equal(sameSpecificOfferedSlot("Sunday 1130am ok?","Sunday 11:30am works?"),true);
+  assert.equal(sameSpecificOfferedSlot("Sunday 1130am ok?","Sunday 11:00am works?"),false);
+  assert.equal(conflictsWithConfirmedSlot("Sunday 1130am ok?","2026-12-13T03:30:00.000Z"),false);
+  assert.equal(conflictsWithConfirmedSlot("Sunday 1130am ok?","2026-12-13T03:00:00.000Z"),true);
+  for(const value of ["Sunday 1130 ok?","Sunday 1160am ok?","Sunday 1330pm ok?","Sunday 1130am or 130pm ok?","Sunday 830am ok?"]){
+    assert.equal(verifiedStaffSlot(value,at,at,hours),null,value);
+  }
+  assert.equal(normalizeExplicitStaffClock("RM1130, ref 123456789, 2026"),"RM1130, ref 123456789, 2026");
+  assert.equal(hasSpecificStaffTimeOffer("Sunday promotion RM1130"),false);
+});
+
+
+test("compact staff reminder is attendance confirmation, not a new booking-ready event",async()=>{
+  const {staffReminderSlot,resolveStaffReminderAcceptance}=require("../src/utils/appointmentHoursGuard");
+  const staffAt="2026-12-08T02:07:49.591Z";
+  const at=new Date("2026-12-08T02:22:32.894Z");
+  const config={businessType:"tcm_clinic",businessName:"Neutro Sense",
+    hours:{weekly:{wednesday:{open:"10:00",close:"20:00"}}}};
+  for(const offerText of ["Reminder tomorrow appointment at 1130am confirm?",
+    "提醒明天预约 1130am 确认？","Peringatan temujanji esok 1130am sahkan?"]){
+    const slot=staffReminderSlot(offerText,staffAt,at);
+    assert.equal(slot?.slot,Date.parse("2026-12-09T03:30:00.000Z"),offerText);
+    const history=[
+      {role:"assistant",content:offerText,contextMessageId:1475,pricingVerifiedStaffText:true,pricingCreatedAtMs:Date.parse(staffAt)},
+      {role:"user",content:"Yes confirm",contextMessageId:1476}
+    ];
+    assert.equal(resolveStaffReminderAcceptance({history,inboundId:1476,customerText:"Yes confirm",receivedAt:at})?.minute,690);
+    const h=harness({offerText,config,staffAt,now:()=>at});
+    assert.equal(await h.service(372,1476,"Yes confirm"),null);
+    assert.equal(h.queries.some(q=>/INSERT INTO lead_activities/.test(q.sql)),false);
+    assert.equal(h.alerts.length,0);
+  }
+  const offerText="Reminder: available appointment tomorrow 1130am confirm?";
+  assert.equal(staffReminderSlot(offerText,staffAt,at),null);
+  const h=harness({offerText,config,staffAt,now:()=>at});
+  assert.equal((await h.service(372,1476,"Yes confirm"))?.leadId,116);
+});

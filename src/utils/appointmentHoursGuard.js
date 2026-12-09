@@ -243,6 +243,12 @@ function intervals(hours,dayIndex){
   return times.every(([open,close])=>open!==null&&close!==null&&close>open)?times:null;
 }
 
+// Staff commonly type 1130am or 130pm. Normalize only a complete
+// compact clock with an explicit meridiem, never bare numbers or prices.
+function normalizeExplicitStaffClock(text){
+ return String(text||"").normalize("NFKC").replace(/(?<![\d:.：])\b(\d{1,2})(\d{2})(\s*[ap]\.?m\.?)(?!\w)/giu,"$1:$2$3");
+}
+
 // Clock extraction is deliberately separate from conversational intent.
 // Each clock retains its source span; a range is not a pair of alternatives.
 function parseClockPreference(text){
@@ -871,7 +877,7 @@ function staffReminderSlot(text,staffAt,now){
   const zh=/(?:提醒|温馨提示|溫馨提示)/u.test(source)&&/(?:预约|預約)/u.test(source)&&/(?:确认|確認)(?:一下|出席|到诊|到診)?\s*[?？]$/u.test(source);
   const ms=/\bperingatan\b/iu.test(source)&&/\b(?:temujanji|janji temu)\b/iu.test(source)&&/\b(?:sahkan|pengesahan|confirm)(?:\s+kehadiran)?\s*[?？]$/iu.test(source);
   if(!en&&!zh&&!ms)return null;
-  const normalized=source.replace(/\b(?:tmr|tmrw|tomoro)\b/giu,"tomorrow");
+  const normalized=normalizeExplicitStaffClock(source.replace(/\b(?:tmr|tmrw|tomoro)\b/giu,"tomorrow"));
   if(staffAt==null||!Number.isFinite(new Date(now).getTime()))return null;
   const anchor=localParts(staffAt);
   if(!anchor)return null;
@@ -904,7 +910,7 @@ function acknowledgeStaffReminder(original,language,evidence,receivedAt){
   const value=String(original||"").normalize("NFKC").trim();
   const anchor=localParts(receivedAt)?.date;
   const date=parseCalendar(value,anchor);
-  const clock=parseClockPreference(value.replace(/\b20\d{2}[/-]\d{1,2}[/-]\d{1,2}\b|\b\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?\b/gu," "));
+  const clock=parseClockPreference(normalizeExplicitStaffClock(value.replace(/\b20\d{2}[/-]\d{1,2}[/-]\d{1,2}\b|\b\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?\b/gu," ")));
   // Preserve conversational wording. Only reject conflicting objective facts,
   // a fresh booking claim, or an attempt to reopen availability.
   const bareClock=!clock.hasClock&&/\b(?:at|pukul|jam)\s+\d{1,2}\b/iu.test(value);
@@ -1087,7 +1093,7 @@ function currentClinicDate(value=new Date()){
     String(Math.floor(p.minute/60)).padStart(2,"0")+":"+
     String(p.minute%60).padStart(2,"0")+" ("+ZONE+")":"Malaysia time unavailable";
 }
-module.exports={staffReminderSlot,resolveStaffReminderAcceptance,unsupportedSlotLimitClaim,isVerifiedSchedulingPrompt,ZONE,localParts,detectDate,intervals,timesInText,
+module.exports={normalizeExplicitStaffClock,staffReminderSlot,resolveStaffReminderAcceptance,unsupportedSlotLimitClaim,isVerifiedSchedulingPrompt,ZONE,localParts,detectDate,intervals,timesInText,
   durationMinutesForPackage,evaluateAppointmentHours,issueReply,
   guardAppointmentReply,guardAiAppointmentReply,currentClinicDate,describeWeeklyHours,durationFromText,verifiedAppointmentPreference,canRecoverBookingReady,parseClockPreference,claimsConfirmedAppointment,appointmentCustomerContext,
   rejectsPreference,isBareTimePreference,compactAppointmentClock,daypartInText,
