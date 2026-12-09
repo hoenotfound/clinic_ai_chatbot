@@ -1,10 +1,5 @@
 "use strict";
-const {detectDate,localParts,parseClockPreference,intervals}=require("./appointmentHoursGuard");
-// Staff commonly type 1130am or 130pm. Normalize only a complete
-// compact clock with an explicit meridiem, never bare numbers or prices.
-function normalizeExplicitStaffClock(text){
- return String(text||"").normalize("NFKC").replace(/(?<![\d:.：])\b(\d{1,2})(\d{2})(\s*[ap]\.?m\.?)(?!\w)/giu,"$1:$2$3");
-}
+const {detectDate,localParts,parseClockPreference,intervals,normalizeExplicitStaffClock}=require("./appointmentHoursGuard");
 function verifiedStaffSlot(text,sourceAt,now=sourceAt,hours,{allowUnconfigured=false}={}){
  const anchor=localParts(sourceAt);
  if(!anchor)return null;
