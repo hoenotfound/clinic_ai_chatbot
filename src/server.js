@@ -27,7 +27,7 @@ const {
   processClaimedBatch, preserveBlockedRecoveredSecondaryReply,
 } = require("./services/inboundProcessingService");
 const { markBookingReadyForContact } = require("./services/bookingReadyOutcomeService");
-const { guardAppointmentReply, guardAiAppointmentReply, resolveStaffReminderAcceptance, durationMinutesForPackage, canRecoverBookingReady, isVerifiedSchedulingPrompt, unsupportedSlotLimitClaim } = require("./utils/appointmentHoursGuard");
+const { guardAppointmentReply, guardAiAppointmentReply, resolveStaffReminderAcceptance, durationMinutesForPackage, canRecoverBookingReady, isVerifiedSchedulingPrompt, unsupportedSlotLimitClaim, buildAppointmentTurnContext, appointmentTurnFacts, naturalAppointmentReplyConflict, validateNaturalAppointmentAction } = require("./utils/appointmentHoursGuard");
 const { recordStaffAppointmentAcceptance } = require("./services/staffAppointmentAcceptanceService");
 const {resolveModelAppointmentEvidence,appointmentRecognitionEnabled}=require("./utils/aiLedAppointmentEvidence");
 const {recordModelConfirmationHold}=require("./services/staffBookingConfirmationService");
@@ -1560,6 +1560,7 @@ async function processIncomingMessage(
     let reviewContinuationTextOnly = false;
     let bookingReady = false;
     let verifiedBookingForHours = null;
+    let appointmentTurnContext = null;
     let serviceQuery = false;
     let serviceQuerySource = null;
     let metaAdContext = null;
@@ -1807,8 +1808,16 @@ async function processIncomingMessage(
       } else {
         const modelReplyHistory = verifiedFirstReadableAd
           ? replyHistory.slice(-1) : replyHistory;
+        if(naturalReplyAuthority){
+          const confirmed=Boolean(bookingContext?.appointmentAt&&bookingContext.status==="set"&&
+            !acceptedStaffOffer&&!/(?:改期|改时间|改時間|重新预约|重新預約|reschedul|move my appointment|change my appointment)/iu.test(text));
+          appointmentTurnContext=buildAppointmentTurnContext({history,inboundId:savedInbound.id,customerText:text,
+            hours:clinicConfig.hours,receivedAt:savedInbound.created_at||new Date(),now:new Date(),
+            staffReminderAcceptance,verifiedExistingBooking:confirmed});
+        }
         const replyOptions = {
           bookingContext,
+          appointmentTurnFacts:appointmentTurnFacts(appointmentTurnContext),
           ...(priorClinicalContext.length ? {priorClinicalContext} : {}),
           contactId: contact.id,
           pricingIntentMode: aiPricingMode,
@@ -1842,6 +1851,26 @@ async function processIncomingMessage(
               replyOverrideAudit.note("incompleteModelAnswerRegenerated");
             }
           }catch(error){console.warn("[AI reply] incomplete-answer retry failed",error?.code||"unknown");}
+        }
+        // Correct objective scheduling conflicts once, before accepting any
+        // model intent or executing downstream pricing/booking decisions.
+        if(naturalReplyAuthority&&appointmentTurnContext&&
+          ["normal","booking_ready"].includes(parsedReply.outcome)&&
+          !keywordReason&&!urgentSafety&&!marketingStopQuestion&&!hasClinicalMediaRisk(text)&&
+          !isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)){
+          const conflict=naturalAppointmentReplyConflict(parsedReply.text,appointmentTurnContext,parsedReply.details||{});
+          if(conflict&&(!canSendAutomatedReply||canSendAutomatedReply())){
+            try{
+              const retry=parseAiReplyResult(await ai.getReply(modelReplyHistory,{
+                ...replyOptions,appointmentReplyCorrection:true,generateFirstIntro:false
+              }));
+              if(retry.structured===true&&retry.text&&
+                !naturalAppointmentReplyConflict(retry.text,appointmentTurnContext,retry.details||{})){
+                parsedReply=retry;
+                replyOverrideAudit.note("appointment_model_regenerated_"+conflict);
+              }
+            }catch(error){console.warn("[Appointment reply] regeneration failed",error?.code||"unknown");}
+          }
         }
         const modelLanguage = verifiedModelLanguageRequest(text,replyOptions.languageRequestCandidate,parsedReply.details);
         if (modelLanguage) {
@@ -3949,7 +3978,6 @@ async function processIncomingMessage(
     let appointmentCustomerHistory = [];
     let appointmentStaffHistory = [];
     let previousVerifiedSchedulingPrompt = null;
-    let unverifiedAppointmentConfirmation = false;
     const verifiedExistingBooking = Boolean(
       verifiedBookingForHours?.acceptedStaffOffer ||
       (verifiedBookingForHours?.appointmentAt &&
@@ -3967,10 +3995,11 @@ async function processIncomingMessage(
         !isExplicitStaffRequest(text) && !marketingStopQuestion) {
       // An authenticated reminder is acknowledgement-only even when CRM
       // already has a booking. Model intent flags cannot turn it into a sale.
-      const checked=guardAiAppointmentReply({reply,language:mediaLanguage,
-        staffReminderAcceptance,receivedAt:savedInbound.created_at,now:new Date()});
-      // Neutro AI owns the acknowledgement; staff evidence only controls actions.
+      // Neutro AI receives the authenticated reminder before generation.
+      // Legacy callers alone use a scripted acknowledgement.
       if (!naturalReplyAuthority) {
+        const checked=guardAiAppointmentReply({reply,language:mediaLanguage,
+          staffReminderAcceptance,receivedAt:savedInbound.created_at,now:new Date()});
         replyOverrideAudit.change("guardAiAppointmentReply",reply,checked.reply);
         reply=checked.reply;
       }
@@ -4020,7 +4049,7 @@ async function processIncomingMessage(
         treatment: details?.treatment || "",
       });
       const appointmentMode = ["aesthetic_clinic", "tcm_clinic"].includes(clinicConfig.businessType);
-      const checkAppointment = appointmentMode ? guardAiAppointmentReply : guardAppointmentReply;
+      const checkAppointment = naturalReplyAuthority ? validateNaturalAppointmentAction : appointmentMode ? guardAiAppointmentReply : guardAppointmentReply;
       const checked = checkAppointment({
         hours: clinicConfig.hours, reply, customerText: text,
         appointmentScheduling: details?.appointmentScheduling,
@@ -4037,10 +4066,7 @@ async function processIncomingMessage(
       });
       // Validation controls booking actions, not Neutro's customer-facing
       // wording. A rejected CRM action is not a reason to ask for a date again.
-      if (naturalReplyAuthority) {
-        unverifiedAppointmentConfirmation = checked.issue?.status === "unverified_confirmation";
-        if (checked.reply !== reply) replyOverrideAudit.note("appointment_action_only_" + checked.issue?.status);
-      } else {
+      if (!naturalReplyAuthority) {
         replyOverrideAudit.change("guardAiAppointmentReply",reply,checked.reply);
         reply = checked.reply;
       }
@@ -4399,21 +4425,16 @@ async function processIncomingMessage(
         }
       }
     }
-    // A false appointment confirmation or unsupported availability claim is
-    // not sendable. Route to staff without substituting a scripted AI reply.
+    // Validate the final text after any other processing. A failed model
+    // correction is held for staff, not replaced with a scripted response.
     if(naturalReplyAuthority&&!flagged&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
-      (unverifiedAppointmentConfirmation ||
+      (naturalAppointmentReplyConflict(reply,appointmentTurnContext,details||{})||
       unsupportedSlotLimitClaim(reply,text,(Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),new Date(savedInbound.created_at||Date.now())))){
-      let recorded;
-      try{
-        recorded=await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),"information",{unansweredOnly:true});
-      }catch(error){
-        console.warn("[Appointment review] unable to record availability review",error?.code||"unknown");
-      }
-      // Never send a fabricated booking or replace it with hardcoded text.
-      // A persisted review goes to staff; on write failure keep the message
-      // unsent and record the failure rather than claiming a handoff occurred.
-      replyOverrideAudit.note(recorded?.ai_review_id?"appointment_claim_held_for_staff":"appointment_claim_held_review_unavailable");
+      const recorded=await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),"information",{unansweredOnly:true});
+      // A database failure propagates to the normal inbound recovery path.
+      // A null review ID may also mean staff took over or already answered.
+      replyOverrideAudit.note(recorded?.ai_review_id?"appointment_claim_held_for_staff":"appointment_claim_review_not_created");
+      replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"review_required"});
       return {wasFirstMessage,keywordReason};
     }
     // Do not ask for a booking after a newer explicit price question.
