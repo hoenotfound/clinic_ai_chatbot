@@ -120,8 +120,7 @@ function pendingAcceptedAppointmentAllowedSql(contactAlias = "c") {
 function latestRecordedSalesStateSql(leadId,contactId){
   return `SELECT a.metadata->>'state'
     FROM lead_activities a JOIN messages source
-      ON source.id=CASE WHEN a.metadata->>'inboundMessageId' ~ '^[1-9][0-9]{0,17}
-
+      ON source.id=CASE WHEN a.metadata->>'inboundMessageId' ~ '^[1-9][0-9]{0,17}$'
         THEN (a.metadata->>'inboundMessageId')::bigint END
       AND source.contact_id=${contactId}
     WHERE a.lead_id=${leadId}
