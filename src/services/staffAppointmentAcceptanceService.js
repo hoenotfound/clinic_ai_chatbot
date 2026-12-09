@@ -5,7 +5,7 @@ const telegramAlertRepo = require("../db/telegramImmediateAlertRepo");
 const webPushNotifications = require("./webPushNotificationService");
 const { markBookingReadyForContact } = require("./bookingReadyOutcomeService");
 const clinicConfig=require("../config/clinicConfig");
-const {verifiedStaffSlot}=require("../utils/verifiedStaffAppointmentSlot");
+const {verifiedStaffSlot,normalizeExplicitStaffClock}=require("../utils/verifiedStaffAppointmentSlot");
 const {localParts,staffReminderSlot}=require("../utils/appointmentHoursGuard");
 
 const AGREED_TIME_REASON =
@@ -27,7 +27,7 @@ function isDirectBookingIntent(value) {
 }
 
 function hasSpecificStaffTimeOffer(value) {
-  const text = String(value || "");
+  const text = normalizeExplicitStaffClock(value);
   const date = /(?:\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b|星期[一二三四五六日天]|周[一二三四五六日天]|週[一二三四五六日天]|\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|isnin|selasa|rabu|khamis|jumaat|sabtu|ahad|tomorrow|today|esok)\b|明天|今天|后天|後天)/iu;
   const time = /(?:\b(?:[01]?\d|2[0-3])[:：.][0-5]\d\s*(?:a\.?m\.?|p\.?m\.?)?\b|\b(?:1[0-2]|0?[1-9])\s*(?:a\.?m\.?|p\.?m\.?)\b|(?:[一二三四五六七八九十]|\d{1,2})\s*[点點](?:半|[0-5]?\d\s*分)?)/iu;
   const isSchedulingOffer = /(?:方便吗|方便嗎|可以吗|可以嗎|合适吗|合適嗎|这个时间|這個時間|预约|預約|安排|时间你|時間你|works?\??|\bok(?:ay)?\s*[?？]|availab|time\s*slot|appointment|booking|temujanji|boleh\s*(?:tak|ke)|sesuai\s*(?:tak|ke))/iu;
@@ -52,7 +52,7 @@ function conflictsWithConfirmedSlot(offerText, appointmentAt) {
       minute: "2-digit", hour12: false,
     }).formatToParts(saved).map((part) => [part.type, part.value])
   );
-  const offer = String(offerText || "").toLowerCase();
+  const offer = normalizeExplicitStaffClock(offerText).toLowerCase();
   const calendar = offer.match(/\b(\d{1,2})[/-](\d{1,2})(?:[/-]\d{2,4})?\b/);
   if (calendar && (Number(calendar[1]) !== Number(local.day) ||
       Number(calendar[2]) !== Number(local.month))) return true;
@@ -105,6 +105,7 @@ function conflictsWithConfirmedSlot(offerText, appointmentAt) {
 function sameSpecificOfferedSlot(staffText, relayText) {
   if (!hasSpecificStaffTimeOffer(staffText) || !hasSpecificStaffTimeOffer(relayText)) return false;
   function slot(text) {
+    text = normalizeExplicitStaffClock(text);
     const date = String(text).match(/\b(\d{1,2})[/-](\d{1,2})(?:[/-](20\d{2}))?\b/u);
     const weekday = String(text).match(/星期[一二三四五六日天1-7]|(?:周|週)[一二三四五六日天1-7]|\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|isnin|selasa|rabu|khamis|jumaat|sabtu|ahad)\b/iu);
     const numbered = String(text).match(/\b(\d{1,2})[:：.](\d{2})\s*(a\.?m\.?|p\.?m\.?)?/iu);
