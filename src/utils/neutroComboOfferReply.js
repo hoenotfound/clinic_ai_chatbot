@@ -6,7 +6,7 @@
 const { hasExplicitPriceRequest } = require("./customerEnquiryEvidence");
 const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 const { getActivePromotions, getPricePromotionBundle } = require("./activePromotion");
-const { verifiedPricesForService, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply } = require("./verifiedPriceReply");
+const { verifiedPricesForService, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer } = require("./verifiedPriceReply");
 const {hasMyrAmount}=require("./myrAmountClaims");
 const {comboDraftMatches}=require("./verifiedSpecialReply");
 const { isVerifiedStaffTurn } = require("./priceFollowUpContext");
@@ -61,7 +61,9 @@ function verifiedComboOffer(promotions, now, current, session) {
   const offer = matches[0];
   const text = String(offer.followUpMessage || "");
   const complimentaryMeridianHour = /(?:免费送|免費送|赠送|贈送).{0,15}(?:1\s*小时|1\s*小時|一小时|一小時).{0,20}(?:经络|經絡)/u.test(text);
-  return { treatment: COMBO_SERVICE, price: prices[0].price, complimentaryMeridianHour, afterVoucher:false };
+  const durationMinutes=verifiedComboDurationMinutes(offer);
+  return { treatment: COMBO_SERVICE, price: prices[0].price, complimentaryMeridianHour, afterVoucher:false,
+    ...(durationMinutes?{durationMinutes}:{}) };
 }
 
 // '3D 和 9D 分别多少钱' remains two individual prices. Suggest the combo
@@ -108,8 +110,10 @@ function resolveNeutroComboOfferReply({
   if (hasSharedFacialOfferMarker(promotions, now)) {
     const shared = verifiedSharedFacialOffer(promotions, now);
     if (!shared || !jointlyNamed || SEPARATE_INTENT.test(current)) return null;
+    const durationRequired=Boolean(shared.durationMinutes&&asksComboDuration(current)&&!separateDurationQuestion(current));
     return {...offer, mode:"direct", mediaAllowed:true, sharedOfferKey:shared.key,
-      reply:sharedFacialOfferReply(shared,language)};
+      ...(durationRequired?{durationRequired:true,durationMinutes:shared.durationMinutes}:{}),
+      reply:sharedFacialOfferReply(shared,language,current)};
   }
 
   // A customer saying "3D 和 9D 多少钱" asked for both, but did NOT
@@ -201,6 +205,15 @@ function resolveContextualNeutroComboQuestion({
  if(!compared||!current9d)return null;
  const offer=verifiedComboOffer(promotions,now,current,history);
  if(!offer)return null;
+ // Shared campaigns must still pass the full current shared-offer check.
+ const sharedMarker=hasSharedFacialOfferMarker(promotions,now);
+ const shared=sharedMarker?verifiedSharedFacialOffer(promotions,now):null;
+ if(sharedMarker&&!shared)return null;
+ if(!separateDurationQuestion(current)&&offer.durationMinutes){
+   const quote=shared?sharedFacialOfferReply(shared,language,current):
+     [sharedFacialOfferReply(offer,language),comboDurationAnswer(offer.durationMinutes,language)].join("\n\n");
+   return {...offer,mode:"contextual",durationRequired:true,reply:quote};
+ }
  const isMS=/^ms/iu.test(language),isEN=/^en/iu.test(language);
  const reply=isMS
   ? "Pakej 3D + 9D yang disahkan sekarang ialah "+offer.price+
