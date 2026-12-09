@@ -112,6 +112,46 @@ test("Postgres accepts only the latest recent verified staff offer, preserves co
     }
     assert.equal(strictAlerts.length,1);
 
+    // Replay the compact staff offer that caused sales reminders in production,
+    // using the real acceptance transaction and shared SQL send guard.
+    await client.query("CREATE TABLE outbound_message_evidence(message_id INT,origin TEXT)");
+    await client.query("INSERT INTO contacts(id,mode,whatsapp_sender_id) VALUES(390,'ai',9)");
+    await client.query("INSERT INTO leads(id,contact_id,appointment_status,stage_id) VALUES(140,390,'none',2)");
+    await client.query("INSERT INTO whatsapp_sender_conversations VALUES(190,390,9,'bound')");
+    const staffText="Hi dear\n这个星期天\n1130am 可以吗？☺️";
+    await client.query("INSERT INTO messages(id,contact_id,role,content,sent_by_username,whatsapp_message_id,delivery_status,created_at) VALUES(1800,390,'assistant',$1,'WhatsApp Business App','wamid.compactstaff',NULL,'2026-12-08T02:07:49.591Z'),(1801,390,'user','可以',NULL,'wamid.compactacceptance',NULL,'2026-12-08T02:22:32.894Z')",[staffText]);
+    await client.query("INSERT INTO whatsapp_sender_message_context VALUES(1800,190),(1801,190)");
+    const config=require("../src/config/clinicConfig");
+    const {pendingAcceptedAppointmentAllowedSql}=require("../src/utils/pendingAcceptedAppointmentFollowUp");
+    const original={businessType:config.businessType,businessName:config.businessName,aiPricingIntentMode:config.aiPricingIntentMode};
+    const compactAlerts=[];
+    const compactService=createStaffAppointmentAcceptanceService({
+      database:{connect:async()=>({query:client.query.bind(client),release(){}})},
+      lockContactAlertQueue:async()=>{},
+      sendBookingReadyAlert:async input=>{compactAlerts.push(input);return {status:"queued"};},
+      wakeAlertQueue(){},sendWebPush(){},publish(){},
+      config:{businessType:"tcm_clinic",businessName:"Neutro Sense TCM Centre",hours:{weekly:{sunday:{open:"10:00",close:"18:00"}}}},
+      now:()=>new Date("2026-12-08T02:22:32.894Z"),
+    });
+    try{
+      Object.assign(config,{businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"});
+      const guard="SELECT "+pendingAcceptedAppointmentAllowedSql("c")+" AS eligible FROM contacts c WHERE c.id=390";
+      assert.equal((await client.query(guard)).rows[0].eligible,true);
+      assert.equal((await compactService(390,1801,"可以"))?.leadId,140);
+      const activities=(await client.query("SELECT metadata FROM lead_activities WHERE lead_id=140")).rows;
+      assert.equal(activities.length,1);
+      assert.equal(activities[0].metadata.outcome,"staff_time_accepted");
+      assert.equal(activities[0].metadata.staffMessageId,1800);
+      assert.equal((await client.query(guard)).rows[0].eligible,false);
+      assert.equal(await compactService(390,1801,"可以"),null);
+      assert.equal(compactAlerts.length,1);
+      const current=(await client.query("SELECT appointment_status,appointment_at FROM leads WHERE id=140")).rows[0];
+      assert.equal(current.appointment_status,"none");
+      assert.equal(current.appointment_at,null);
+      await client.query("INSERT INTO lead_activities(lead_id,activity_type,description,actor,metadata) VALUES(140,'updated','Reviewed','Staff',$1::jsonb)",[JSON.stringify({outcome:"booking_hold_resolved"})]);
+      assert.equal((await client.query(guard)).rows[0].eligible,true);
+    }finally{Object.assign(config,original);}
+
   } finally {
     try {
       if (created) {
