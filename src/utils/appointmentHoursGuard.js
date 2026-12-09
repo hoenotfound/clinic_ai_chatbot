@@ -1006,12 +1006,19 @@ function naturalAppointmentReplyConflict(reply,context,{appointmentProposal,appo
   if(["valid_day","valid_preference"].includes(issue.status)){
     const dates=parseCalendar(value,localParts(options.receivedAt)?.date);
     // A bare acknowledgement or question about a missing time is allowed.
-    if(dates?.date&&dates.date!==issue.date&&!appointmentProposal)return "date_conflict";
+    if(!appointmentProposal){
+      // A weekday alone refers to the known appointment, not necessarily
+      // the next occurrence of that weekday relative to today's date.
+      if(dates?.date&&dates.date!==issue.date&&
+        (explicitCalendarText(value)||weekday(dates.date)!==weekday(issue.date)))return "date_conflict";
+      if(dates?.ambiguous&&dates.dates?.includes(issue.date)&&explicitCalendarText(value)&&
+        !/(?:\bor\b|\band\b|或者|还是|還是|或|\batau\b)/iu.test(value))return "weekday_conflict";
+    }
     const asksDate=/(?:\b(?:which|what)\s+(?:day|date)\b|哪(?:一)?天|哪(?:个|個)?日期|tarikh mana|hari apa)/iu;
     if(asksDate.test(value)&&/[?？]/u.test(value)&&!appointmentProposal)return "repeated_date_question";
     if(issue.status==="valid_preference"&&asksSchedulingQuestion(value)&&/[?？]/u.test(value)&&!appointmentProposal&&
       !issue.daypart)return "repeated_time_question";
-    if(issue.status==="valid_preference"&&issue.times?.length===1&&!appointmentProposal&&appointmentScheduling!==false){
+    if(issue.status==="valid_preference"&&issue.times?.length===1&&!appointmentProposal){
       const clock=parseClockPreference(value);
       if(clock.times.length===1&&clock.times[0]!==issue.times[0]&&
         /(?:check|semak|确认|確認|预约|預約|slot|appointment)/iu.test(value))return "time_conflict";
@@ -1023,9 +1030,11 @@ function naturalAppointmentReplyConflict(reply,context,{appointmentProposal,appo
 }
 function validateNaturalAppointmentAction(options={}){
   const issue=evaluateAppointmentHours(options);
-  const active=options.appointmentScheduling===true||options.requireValidPreference===true||Boolean(options.appointmentProposal);
   const proposal=Boolean(options.appointmentProposal);
-  return {issue,blocked:Boolean(proposal&&options.requireValidPreference||active&&options.requireValidPreference&&issue.status!=="valid_preference"),
+  const invalidProposal=proposal&&!["valid_day","valid_preference"].includes(evaluateAppointmentHours({
+    hours:options.hours,customerText:options.appointmentProposal,receivedAt:options.now,now:options.now,durationMinutes:options.durationMinutes
+  }).status);
+  return {issue,blocked:Boolean(invalidProposal||options.requireValidPreference&&(proposal||issue.status!=="valid_preference")),
     recoveredPreference:!proposal&&issue.status==="valid_preference"&&Boolean(options.previousVerifiedSchedulingPrompt)};
 }
 
