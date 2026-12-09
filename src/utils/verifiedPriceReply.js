@@ -278,16 +278,52 @@ function verifiedSharedFacialOffer(promotions, now = Date.now()) {
     verifiedPricesForService(name, promotions, "", [], {allowTextOnlyOffers:true,now}));
   if (verified.some(v => v?.length !== 1 || v[0].afterVoucher ||
       v[0].sessionsIncluded > 1 || v[0].price !== "RM" + base.pricing?.offer)) return null;
+  const durationMinutes=verifiedComboDurationMinutes(base);
   return {key, treatment:base.linkedService, price:verified[2][0].price,
-    imageUrl:base.imageUrl, services:SHARED_FACIAL_SERVICES.slice()};
+    imageUrl:base.imageUrl, services:SHARED_FACIAL_SERVICES.slice(),
+    ...(durationMinutes ? {durationMinutes} : {})};
 }
-function sharedFacialOfferReply(offer, language = "zh") {
+// Call only with an independently verified active combo promotion. The
+// explicit total in its canonical caption is authoritative, not the sum of
+// the two standalone service durations or a stale service description.
+function verifiedComboDurationMinutes(promotion) {
+  const lines=String(promotion?.caption||"").normalize("NFKC").split(/\r?\n/u);
+  const claims=lines.filter(line=>/两项护理总时长|兩項護理總時長/u.test(line));
+  if(claims.length!==1)return null;
+  const m=claims[0].trim().match(/^(?:⏰\s*)?(?:两项护理总时长|兩項護理總時長)\s*(?:约|約)?\s*(\d{1,2})\s*(?:小时|小時)(?:\s*(\d{1,2})\s*(?:分钟|分鐘))?\s*[。.]?$/u);
+  if(!m)return null;
+  const h=Number(m[1]),min=Number(m[2]||0);
+  return h<=12&&min<60&&h*60+min>0?h*60+min:null;
+}
+function asksComboDuration(customerText) {
+  const q=String(customerText||"");
+  return /(?:多久|多长时间|多長時間|几小时|幾小時|多少小时|多少小時|疗程时间|療程時間|护理时间|護理時間|\b(?:how long|duration|how many hours|berapa lama|berapa jam|tempoh rawatan)\b)/iu.test(q)&&
+    !/(?:恢复|恢復|多久见效|多久見效|downtime|recover|results?|pemulihan)/iu.test(q);
+}
+function separateDurationQuestion(customerText) {
+  return /(?:分别|分別|各自|单独|單獨|分开|分開|\b(?:separately|individually|each|standalone|asing[- ]asing)\b)/iu.test(String(customerText||""));
+}
+function comboDurationAnswer(minutes,language="zh") {
+  if(!Number.isInteger(minutes)||minutes<=0||minutes>779)return "";
+  const h=Math.floor(minutes/60),m=minutes%60;
+  const locale=String(language).toLowerCase();
+  const en=[h?h+" hour"+(h===1?"":"s"):"",m?m+" minutes":""].filter(Boolean).join(" ");
+  const ms=[h?h+" jam":"",m?m+" minit":""].filter(Boolean).join(" ");
+  const zh=(h?h+"小时":"")+(m?m+"分钟":"");
+  return locale.startsWith("en")?"Both treatments take about "+en+" in total."
+    :locale.startsWith("ms")?"Jumlah tempoh kedua-dua rawatan kira-kira "+ms+"."
+    :"两项护理总时长约"+zh+"哦。";
+}
+function sharedFacialOfferReply(offer, language = "zh", customerText = "") {
   const locale = String(language).toLowerCase();
-  return locale.startsWith("en")
+  const quote = locale.startsWith("en")
     ? `The current 3D + 9D combination offer is ${offer.price} for both treatments together 😊`
     : locale.startsWith("ms")
       ? `Harga promosi gabungan 3D + 9D ialah ${offer.price} untuk kedua-dua rawatan bersama 😊`
       : `目前 3D + 9D 组合优惠价是 ${offer.price}，包含两项护理哦 😊`;
+  const duration=asksComboDuration(customerText)&&!separateDurationQuestion(customerText)
+    ?comboDurationAnswer(offer.durationMinutes,language):"";
+  return [quote,duration].filter(Boolean).join("\n\n");
 }
 
 function clinicalPricingAcknowledgement(customerText, language = "zh") {
@@ -879,6 +915,16 @@ function ensureVerifiedPriceReply({
         : "目前脸部护理优惠需要由门店帮你确认哦。";
       return {reply: [confirm, clinicalPricingAcknowledgement(customerText,language)].filter(Boolean).join("\n\n"), restored:true};
     }
+    const totalDuration=asksComboDuration(customerText)&&!separateDurationQuestion(customerText)
+      ?comboDurationAnswer(shared.durationMinutes,language):"";
+    if(totalDuration&&!hasClinicalMediaRisk(customerText)){
+      const fallback=sharedFacialOfferReply(shared,language,customerText);
+      const decision={...shared,mode:"direct",durationRequired:true,reply:fallback};
+      const chosen=preserveNaturalReply
+        ?require("./verifiedSpecialReply").selectVerifiedSpecialReply({draft:original,decision,language,kind:"combo"})
+        :fallback;
+      return {reply:chosen,restored:chosen!==original,verifiedQuote:true};
+    }
     const guidance = recoveryPeriodGuidance(customerText,language) ||
       (SESSION_OR_DURATION_QUESTION.test(String(customerText||"")) ||
        hasSeparateNonPriceEnquiry(customerText)
@@ -1153,4 +1199,4 @@ function guardUnfulfilledPriceQuote(reply,language="zh",{validateMediaPromise=fa
   return {...quote,mediaChanged:media.changed,afterMediaReply};
 }
 
-module.exports = { hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
+module.exports = { verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
