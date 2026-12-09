@@ -84,6 +84,7 @@ function harness({ failDelivery = false, now = null } = {}) {
   };
   const context = {
     ...require("../src/utils/neutroAiReplyAuthority"),
+    ...require("../src/utils/appointmentHoursGuard"),
     console: { error: (...args) => state.errors.push(args.join(" ")), log: () => {}, warn: () => {}, info: () => {} },
     process, setTimeout, clearTimeout, Buffer, Date: RuntimeDate,
     resolveContactPricingMode: args => require("../src/utils/pricingTestContact").resolveContactPricingMode({...args,env:{}}),
