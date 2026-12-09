@@ -1154,3 +1154,49 @@ test("live server appointment branch acknowledges a staff reminder independently
     assert.equal(actual,expected);
   }
 });
+
+
+test("Szen's polite January date and time questions retain the same future appointment preference", () => {
+  const {guardAiAppointmentReply,isVerifiedSchedulingPrompt,isBareCalendarPreference,isBareTimePreference,canRecoverBookingReady} = require("../src/utils/appointmentHoursGuard");
+  const at="2026-12-09T14:10:00Z", now="2026-12-09T14:11:00Z";
+  const customerDate="Is 16th January ok?";
+  const customerTime="Is 11am ok?";
+  const previous="16th January (Friday) sounds good! What time or part of the day (morning, afternoon, or evening) would you prefer? I can check the availability with our team for you 😊";
+  assert.equal(isBareCalendarPreference(customerDate,"2026-12-09"),true);
+  assert.equal(isBareTimePreference(customerTime),true);
+  assert.equal(isVerifiedSchedulingPrompt(previous),true);
+  const first=guardAiAppointmentReply({hours,customerText:customerDate,reply:previous,
+    appointmentScheduling:true,receivedAt:at,now,language:"en"});
+  assert.equal(first.reply,previous.replace("(Friday)","(Saturday)"));
+  const args={hours,customerText:customerTime,recentCustomerMessages:[{content:customerDate,createdAt:at}],
+    previousVerifiedSchedulingPrompt:previous,receivedAt:now,now,language:"en"};
+  const issue=evaluateAppointmentHours(args);
+  assert.equal(issue.status,"valid_preference");
+  assert.equal(issue.date,"2027-01-16");
+  assert.equal(issue.weekday,6);
+  assert.deepEqual(issue.times,[660]);
+  assert.equal(canRecoverBookingReady({customerText:customerTime,previousAssistantText:previous,issue}),true);
+  for(const appointmentScheduling of [true,false]){
+    const checked=guardAiAppointmentReply({...args,appointmentScheduling,preserveNaturalReply:true,
+      reply:"Which date would suit you? I can check with the clinic 😊"});
+    assert.equal(checked.issue.status,"valid_preference");
+    assert.match(checked.reply,/2027-01-16 11:00/);
+    assert.doesNotMatch(checked.reply,/which date/i);
+  }
+});
+
+test("polite question normalization does not turn unrelated or promotional questions into scheduling answers", () => {
+  const {isBareCalendarPreference,isBareTimePreference,guardAiAppointmentReply,isVerifiedSchedulingPrompt}=require("../src/utils/appointmentHoursGuard");
+  assert.equal(isBareCalendarPreference("Is the 16th January promo ok?","2026-12-09"),false);
+  assert.equal(isBareTimePreference("Is RM1100 ok?"),false);
+  assert.equal(isBareTimePreference("Is 11am or 2pm ok?"),false);
+  assert.equal(isVerifiedSchedulingPrompt("What price would suit you? I can check availability with our team."),false);
+  const now="2026-12-09T14:11:00Z";
+  const natural="16th January (Saturday) sounds good! What time works for you?";
+  const checked=guardAiAppointmentReply({hours,customerText:"Is 16th January ok?",reply:natural,
+    appointmentScheduling:true,receivedAt:now,now,language:"en"});
+  assert.equal(checked.reply,natural);
+  const conflict=guardAiAppointmentReply({hours,customerText:"Is 16th January (Friday) ok?",reply:"Which date do you mean?",
+    appointmentScheduling:true,receivedAt:now,now,language:"en"});
+  assert.equal(conflict.issue.status,"ambiguous");
+});

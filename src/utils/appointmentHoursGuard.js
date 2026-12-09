@@ -60,6 +60,10 @@ function preferenceText(text){
     .replace(/(?:呢|呀|啊|哦|喔|噢|哈)(?=[。.!?！？\s]*$)/u,"")
     .replace(/^(?:sorry|抱歉|不好意思|对不起|對不起)[，,：:\s]+/iu,"")
     .replace(/^(?:yes|please|ok(?:ay)?|baik|boleh)[,\s]+/iu,"")
+    // A polite availability question can be a complete date or clock answer.
+    // Bare-calendar/time validators below still require the entire remainder
+    // to be scheduling evidence, not a price, duration or unrelated question.
+    .replace(/^is\s+(.+?)\s+(?:ok(?:ay)?|alright|fine)\s*[?？.!。]*$/iu,"$1")
     .replace(/(?:[,\s]+(?:please|pls|thanks|thank you|ya|ok(?:ay)?(?:\s+ma)?|terima kasih|boleh)|[，,\s]*(?:谢谢|謝謝|可以吗|可以嗎|可以的))[。.!?！？\s]*$/iu,"").trim();
 }
 // Compact HHMM is only normalized for a bare scheduling answer or a
@@ -836,7 +840,8 @@ function isVerifiedSchedulingPrompt(text){
     !claimsConfirmedAppointment(value);
   return (asksSchedulingQuestion(value)||offeredClock||offeredDaypart) &&
     !/(?:收费|收費|价格|價格|价钱|價錢|费用|費用|\b(?:price|cost|budget|fee|harga)\b)/iu.test(value) &&
-    /(?:预约|預約|空档|空檔|过来|過來|方便|当天|當天|星期|哪天|哪一天|appointment|slot|book|visit|convenient|sesuai|temujanji)/iu.test(value);
+    (/(?:预约|預約|空档|空檔|过来|過來|方便|当天|當天|星期|哪天|哪一天|appointment|slot|book|visit|convenient|sesuai|temujanji)/iu.test(value) ||
+      /\bcheck (?:the )?availability with (?:our |the )?(?:team|clinic)\b/iu.test(value));
 }
 // Actual slot availability is not derived from opening hours. Check it
 // once on the final reply; a dated, recent, exact staff statement is proof.
@@ -926,8 +931,26 @@ function acknowledgeStaffReminder(original,language,evidence,receivedAt){
   return language==="en"?"Thanks for confirming 😊":language==="ms"?"Terima kasih atas pengesahan 😊":"好的，谢谢您的确认 😊";
 }
 
+// Correct only a parenthesized English weekday directly attached to the
+// same explicit customer date. Never reinterpret a standalone weekday or
+// silently resolve a conflict in a customer's own message.
+function correctDateWeekdayLabel(reply,date,anchorDate){
+  if(!date||!anchorDate)return reply;
+  const namedDate=new RegExp("("+DAY_FIRST+"|"+MONTH_FIRST+")\\s*\\(("+
+    DAYS.join("|")+")\\)","giu");
+  return reply.replace(namedDate,(match)=>{
+    const label=/\((\w+)\)$/u.exec(match);
+    const dateText=match.slice(0,label.index).trim();
+    const parsed=parseCalendar(dateText,anchorDate);
+    if(parsed?.date!==date)return match;
+    const expected=DAYS[weekday(date)];
+    if(label[1].toLowerCase()===expected)return match;
+    return match.slice(0,label.index)+"("+expected[0].toUpperCase()+expected.slice(1)+")";
+  });
+}
+
 function guardAiAppointmentReply(options={}){
-  const original=String(options.reply||"");
+  let original=String(options.reply||"");
   const {appointmentScheduling,requireValidPreference=false,language="zh",preserveNaturalReply=false}=options;
   if(options.staffReminderAcceptance){
     return {reply:acknowledgeStaffReminder(original,language,options.staffReminderAcceptance,options.receivedAt||options.now),blocked:true,issue:{status:"staff_reminder_acknowledged"}};
@@ -946,6 +969,9 @@ function guardAiAppointmentReply(options={}){
   const compactShape=compactAppointmentClock(options.customerText,{allowInvalid:true});
   const resolvedRange=resolvedNoonRange(options);
   const anchor=localParts(options.receivedAt||options.now||new Date());
+  const customerDate=anchor&&isBareCalendarPreference(options.customerText,anchor.date)&&parseCalendar(options.customerText,anchor.date);
+  if(customerDate?.date&&explicitCalendarText(options.customerText))
+    original=correctDateWeekdayLabel(original,customerDate.date,anchor.date);
   const choiceDates=anchor&&parseCalendar(previousPrompt,anchor.date);
   const choosingClarifiedDate=Boolean(choiceDates?.ambiguous&&choiceDates.dates?.length===2 &&
     DAYPART.test(previousPrompt||"") && isBareCalendarPreference(options.customerText,anchor.date) &&
@@ -960,6 +986,8 @@ function guardAiAppointmentReply(options={}){
     return {reply:original,blocked:requireValidPreference,issue:{status:"not_appointment"}};
   const {hours,now=new Date(),durationMinutes=0}=options;
   const issue=recoveredScheduling?recoveredIssue:appointmentScheduling===false?{status:"not_appointment"}:evaluateAppointmentHours(options);
+  if(["valid_day","valid_preference"].includes(issue.status))
+    original=correctDateWeekdayLabel(original,issue.date,anchor?.date);
   const lang=String(language||"zh").toLowerCase().slice(0,2);
   const askTime=()=>lang==="en"?"What time on that day would suit you? I can check with the clinic 😊":
     lang==="ms"?"Pukul berapa pada hari itu yang sesuai? Kami boleh semak dengan pusat 😊":
