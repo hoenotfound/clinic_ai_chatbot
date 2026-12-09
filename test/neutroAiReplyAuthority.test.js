@@ -903,3 +903,30 @@ test("relaxed information wording is not authority for medical, pricing, booking
  assert.notEqual((await run(natural,{bookingReady:true})).reply,natural);
  assert.notEqual((await run(natural,{reviewType:"clinical"})).reply,natural);
 });
+
+
+test("Neutro appointment validation does not replace a natural reply or bypass booking eligibility",()=>{
+ const fs=require("node:fs"),vm=require("node:vm");
+ const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=source.indexOf("      // Validation controls booking actions, not Neutro");
+ const end=source.indexOf("      if (!checked.blocked",start);
+ assert.ok(start>0&&end>start);
+ for(const [naturalReplyAuthority,expected] of [[true,"Sure, I'll check 16 January at 11am with our team 😊"],[false,"Which date would suit you?"]]){
+  const ctx={naturalReplyAuthority,reply:"Sure, I'll check 16 January at 11am with our team 😊",
+   checked:{reply:"Which date would suit you?",blocked:true,issue:{status:"unknown"}},
+   unverifiedAppointmentConfirmation:false,replyOverrideAudit:createReplyOverrideAudit(()=>{})};
+  vm.runInNewContext(source.slice(start,end),ctx);
+  assert.equal(ctx.reply,expected);
+  assert.equal(ctx.checked.blocked,true);
+ }
+ const ctx={naturalReplyAuthority:true,reply:"Your appointment is confirmed.",
+  checked:{reply:"Our team needs to check availability.",blocked:true,issue:{status:"unverified_confirmation"}},
+  unverifiedAppointmentConfirmation:false,replyOverrideAudit:createReplyOverrideAudit(()=>{})};
+ vm.runInNewContext(source.slice(start,end),ctx);
+ assert.equal(ctx.unverifiedAppointmentConfirmation,true);
+ assert.equal(ctx.checked.blocked,true);
+ const hold=source.slice(source.indexOf("    // A false appointment confirmation"),source.indexOf("    // Do not ask for a booking after a newer explicit price question."));
+ assert.match(hold,/setAiReviewAttention/);
+ assert.match(hold,/return \{wasFirstMessage,keywordReason\}/);
+ assert.doesNotMatch(hold,/reply\s*=\s*selected\.reply/);
+});
