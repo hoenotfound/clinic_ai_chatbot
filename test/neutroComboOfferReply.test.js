@@ -508,3 +508,75 @@ test("seasonal and relative affordability requests do not become arbitrary curre
   assert.equal(resolveClarifiedCurrentOfferService({customerText:"9D",conversationHistory:history,services,serviceAliases,now}),null,q);
  }
 });
+
+
+// Production promotion duration is an explicit TOTAL in the active caption.
+const withTotal=sharedCampaign.map(p=>({...p,
+ caption:p.caption+"\n⏰ 两项护理总时长约2小时30分钟"}));
+const durationServices=services.map(s=>({...s,duration:s.name==="3D 小颜术"?"约1小时30分钟":
+ s.name==="9D 逆龄抗衰"?"约2小时":"约2小时30分钟（当前3D + 9D Buy 1 Free 1组合护理总时长）"}));
+const {sharedFacialOfferReply,verifiedComboDurationMinutes}=require("../src/utils/verifiedPriceReply");
+const {selectVerifiedSpecialReply}=require("../src/utils/verifiedSpecialReply");
+const {resolveContextualNeutroComboQuestion}=require("../src/utils/neutroComboOfferReply");
+
+test("verified shared offer derives duration only from the active explicit total",()=>{
+ assert.equal(verifiedSharedFacialOffer(withTotal,now)?.durationMinutes,150);
+ assert.equal(verifiedSharedFacialOffer(sharedCampaign,now)?.durationMinutes,undefined);
+ assert.equal(verifiedSharedFacialOffer(withTotal.map(p=>({...p,validUntil:"2001-01-01"})),now),null);
+ assert.equal(verifiedComboDurationMinutes({caption:"3D 约1小时30分钟\n9D 约2小时"}),null);
+ assert.equal(verifiedComboDurationMinutes({caption:"两项护理总时长约2小时30分钟\n两项护理总时长约3小时30分钟"}),null);
+ assert.equal(verifiedSharedFacialOffer(withTotal.map(p=>({...p,caption:p.caption.replace("2小时30分钟","2小时15分钟")})),now)?.durationMinutes,135);
+});
+
+test("compound bundle enquiries keep configured duration and valid natural wording in three languages",()=>{
+ for(const [language,q,answer,variant] of [
+  ["zh","3D+9D 组合多少钱？多久？",/2小时30分钟/u,"两项护理一起做大约2小时30分钟哦。"],
+  ["en","How much is the 3D+9D combo and how long does it take?",/2 hours 30 minutes/u,"Both treatments take around 2 hours 30 minutes in total."],
+  ["ms","Berapa harga gabungan 3D+9D dan berapa lama?",/2 jam 30 minit/u,"Kedua-dua rawatan mengambil masa kira-kira 2 jam 30 minit."]
+ ]){
+  const offer=verifiedSharedFacialOffer(withTotal,now);
+  const draft=sharedFacialOfferReply(offer,language)+"\n\n"+variant;
+  const decision={...offer,mode:"direct",durationRequired:true,reply:sharedFacialOfferReply(offer,language,q)};
+  assert.equal(selectVerifiedSpecialReply({draft,decision,language,kind:"combo"}),draft,language);
+  const input={customerText:q,treatment:"3D + 9D 组合",language,
+    priceRequested:true,preserveNaturalReply:true,services:durationServices,serviceAliases,
+    promotions:withTotal,now,
+    pricingDecision:{source:"model_led_customer_context",treatment:"3D + 9D 组合",
+      prices:[{name:"Main offer",price:"RM488",afterVoucher:false}]}};
+  assert.equal(ensureVerifiedPriceReply({...input,reply:draft}).reply,draft,language);
+  const bad=draft.replace(/2(?=\s*(?:小时|hours|jam))/u,"3");
+  assert.match(ensureVerifiedPriceReply({...input,reply:bad}).reply,answer);
+  assert.equal(selectVerifiedSpecialReply({draft:sharedFacialOfferReply(offer,language),
+    decision,language,kind:"combo"}),decision.reply);
+  const direct=check(q,[turn("user",q,5)],{promotions:withTotal,services:durationServices,language});
+  assert.equal(direct?.durationRequired,true,language);
+  assert.match(direct.reply,answer);
+  assert.ok(resolveNeutroComboMediaPricingDecision({comboOfferDecision:direct,promotions:withTotal,
+    customerText:q,session:[turn("user",q,5)],reply:direct.reply,now}));
+ }
+});
+
+test("contextual price plus duration uses total; no-duration offer still requests staff confirmation",()=>{
+ const q="这个一起做是多久，什么价格";
+ const history=[turn("assistant","9D 是仪器类护理，3D 是徒手护理",120),
+   {...turn("assistant","[Verified STAFF message] 这里有9D介绍哦",30),pricingStaffAuthored:true},
+   turn("user",q,5)];
+ const input={customerText:q,history,services:durationServices,serviceAliases,language:"zh",now};
+ const result=resolveContextualNeutroComboQuestion({...input,promotions:withTotal});
+ assert.match(result?.reply||"",/2小时30分钟/u);
+ assert.doesNotMatch(result.reply,/门店确认/u);
+ assert.equal(resolveNeutroComboMediaPricingDecision({comboOfferDecision:result,promotions:withTotal,
+   customerText:q,session:history,reply:result.reply,now}),null);
+ assert.match(resolveContextualNeutroComboQuestion({...input,promotions:sharedCampaign})?.reply||"",/总时长.*门店确认/u);
+ assert.equal(resolveContextualNeutroComboQuestion({...input,promotions:withTotal.map(p=>({...p,validUntil:"2001-01-01"}))}),null);
+});
+
+test("price-only, duration-only and recovery questions do not automatically add a bundle duration or price",()=>{
+ const offer=verifiedSharedFacialOffer(withTotal,now);
+ for(const q of ["3D+9D多少钱？","3D和9D分别多久？","How long is recovery?","Berapa lama pemulihan?"]){
+   assert.doesNotMatch(sharedFacialOfferReply(offer,"zh",q),/2小时30分钟/u,q);
+ }
+ for(const q of ["3D+9D组合多久？","9D单独做多久？","How long is the 3D+9D combo?"]){
+   assert.equal(check(q,[turn("user",q,5)],{promotions:withTotal,services:durationServices}),null,q);
+ }
+});
