@@ -911,7 +911,7 @@ function resolveStaffReminderAcceptance({history,inboundId,customerText,received
   const reminder=staffReminderSlot(staff.content,staff.pricingCreatedAtMs,Math.max(at,checkedAt));
   return reminder?{...reminder,language:language||reminder.language}:null;
 }
-function acknowledgeStaffReminder(original,language,evidence,receivedAt){
+function validStaffReminderReply(original,evidence,receivedAt){
   const value=String(original||"").normalize("NFKC").trim();
   const anchor=localParts(receivedAt)?.date;
   const date=parseCalendar(value,anchor);
@@ -927,7 +927,10 @@ function acknowledgeStaffReminder(original,language,evidence,receivedAt){
     range&&(evidence.minute<range[0]||evidence.minute>=range[1]);
   const attendanceOnly=value.replace(/\bsee you (?:on|at|then)\b/giu,"see you");
   const reopens=/(?:\b(?:availability|available|free slot|open slot|(?:check|confirm|verify) with (?:the |our )?(?:clinic|team)|(?:check|confirm|verify) (?:your |the )?(?:appointment|slot|time)|(?:clinic|team) (?:will |would )?(?:need to |must )?(?:check|confirm|verify)|(?:book|reserve|schedule) (?:you|your|a|the)|reschedul\w*)\b|空档|空檔|空位|重新预约|重新預約|改期|核实|核實|向(?:门店|門店|诊所|診所)确认|kekosongan|semak|tukar)/iu.test(value);
-  if(value&&!conflicting&&!reopens&&!claimsConfirmedAppointment(attendanceOnly)&&!asksSchedulingQuestion(value))return original;
+  return Boolean(value&&!conflicting&&!reopens&&!claimsConfirmedAppointment(attendanceOnly)&&!asksSchedulingQuestion(value));
+}
+function acknowledgeStaffReminder(original,language,evidence,receivedAt){
+  if(validStaffReminderReply(original,evidence,receivedAt))return original;
   return language==="en"?"Thanks for confirming 😊":language==="ms"?"Terima kasih atas pengesahan 😊":"好的，谢谢您的确认 😊";
 }
 
@@ -947,6 +950,83 @@ function correctDateWeekdayLabel(reply,date,anchorDate){
     if(label[1].toLowerCase()===expected)return match;
     return match.slice(0,label.index)+"("+expected[0].toUpperCase()+expected.slice(1)+")";
   });
+}
+
+
+// Natural reply mode separates trusted customer evidence from text generation.
+// No additional database reads; the authenticated, already loaded history is used.
+function buildAppointmentTurnContext({history=[],inboundId,customerText,hours,receivedAt,now=receivedAt,staffReminderAcceptance,verifiedExistingBooking=false}={}){
+  const rows=history.filter(item=>item?.contextMessageId!==Number(inboundId));
+  const trusted=(item,at)=>{
+    const when=item?.pricingCreatedAtMs;
+    const content=String(item?.content||"").replace(/^\[Verified STAFF message\] /u,"");
+    return item?.role==="assistant"&&(item.pricingDeliveredBotMessage===true||item.pricingVerifiedStaffText===true)&&
+      !item.verifiedOutboundImageUrl&&Number.isFinite(when)&&Number.isFinite(at)&&when<=at&&at-when<=SHORT_CONTEXT_MS&&isVerifiedSchedulingPrompt(content)?content:null;
+  };
+  const previousVerifiedSchedulingPrompt=trusted(rows.at(-1),new Date(receivedAt).getTime());
+  const recentCustomerMessages=rows.filter(x=>x?.role==="user").slice(-20).reverse().map(x=>({
+    content:String(x.content||""),createdAt:x.pricingCreatedAtMs,
+    verifiedSchedulingPrompt:Boolean(trusted(rows[rows.indexOf(x)-1],x.pricingCreatedAtMs))
+  })).filter(x=>x.content&&Number.isFinite(x.createdAt));
+  const recentStaffMessages=rows.filter(x=>x?.role==="assistant"&&x.pricingVerifiedStaffText===true).slice(-20).reverse().map(x=>({
+    content:String(x.content||"").replace(/^\[Verified STAFF message\] /u,""),createdAt:x.pricingCreatedAtMs
+  })).filter(x=>x.content&&Number.isFinite(x.createdAt));
+  const options={hours,customerText,receivedAt,now,previousVerifiedSchedulingPrompt,recentCustomerMessages,recentStaffMessages};
+  const anchor=localParts(receivedAt)?.date;
+  const date=parseCalendar(customerText,anchor);
+  const isScheduling=Boolean(!rejectsPreference(customerText)&&((date&&schedulingEvidence(customerText,anchor))||
+    (previousVerifiedSchedulingPrompt&&(isBareTimePreference(customerText)||compactAppointmentClock(customerText,{allowInvalid:true})||isBareAppointmentRange(customerText)||partialCalendarDay(customerText)!==null||schedulingEvidence(customerText,anchor)))));
+  const issue=isScheduling&&!staffReminderAcceptance&&!verifiedExistingBooking?evaluateAppointmentHours(options):null;
+  return {options,issue,staffReminderAcceptance,verifiedExistingBooking};
+}
+function appointmentTurnFacts(context){
+  if(!context)return null;
+  const {issue,staffReminderAcceptance}=context;
+  const clock=t=>String(Math.floor(t/60)).padStart(2,"0")+":"+String(t%60).padStart(2,"0");
+  if(staffReminderAcceptance)return {kind:"staff_reminder",date:staffReminderAcceptance.date,weekday:DAYS[weekday(staffReminderAcceptance.date)],time:clock(staffReminderAcceptance.minute)};
+  if(!issue)return null;
+  return {kind:"customer_preference",status:issue.status,date:issue.date||null,
+    weekday:issue.date?DAYS[weekday(issue.date)]:null,times:(issue.times||issue.requestedTimes||[]).map(clock),
+    range:issue.range?.map(clock)||null,daypart:issue.daypart||null,dates:issue.dates||null};
+}
+// Return a reason, never substitute a customer-facing sentence.
+function naturalAppointmentReplyConflict(reply,context,{appointmentProposal,appointmentScheduling}={}){
+  const value=String(reply||"");
+  if(!context)return null;
+  const {issue,staffReminderAcceptance,verifiedExistingBooking,options}=context;
+  if(staffReminderAcceptance)return validStaffReminderReply(value,staffReminderAcceptance,options.receivedAt)?null:"staff_reminder_conflict";
+  if(!verifiedExistingBooking&&claimsConfirmedAppointment(value))return "unverified_confirmation";
+  if(unsupportedSlotLimitClaim(value,options.customerText,options.recentStaffMessages,options.now))return "unsupported_availability";
+  if(appointmentProposal){
+    const proposed=evaluateAppointmentHours({hours:options.hours,customerText:appointmentProposal,receivedAt:options.now,now:options.now});
+    if(!["valid_day","valid_preference"].includes(proposed.status))return "invalid_proposal";
+  }
+  if(!issue)return null;
+  if(issue.date&&correctDateWeekdayLabel(value,issue.date,localParts(options.receivedAt)?.date)!==value)return "weekday_conflict";
+  if(["valid_day","valid_preference"].includes(issue.status)){
+    const dates=parseCalendar(value,localParts(options.receivedAt)?.date);
+    // A bare acknowledgement or question about a missing time is allowed.
+    if(dates?.date&&dates.date!==issue.date&&!appointmentProposal)return "date_conflict";
+    const asksDate=/(?:\b(?:which|what)\s+(?:day|date)\b|哪(?:一)?天|哪(?:个|個)?日期|tarikh mana|hari apa)/iu;
+    if(asksDate.test(value)&&/[?？]/u.test(value)&&!appointmentProposal)return "repeated_date_question";
+    if(issue.status==="valid_preference"&&asksSchedulingQuestion(value)&&/[?？]/u.test(value)&&!appointmentProposal&&
+      !issue.daypart)return "repeated_time_question";
+    if(issue.status==="valid_preference"&&issue.times?.length===1&&!appointmentProposal&&appointmentScheduling!==false){
+      const clock=parseClockPreference(value);
+      if(clock.times.length===1&&clock.times[0]!==issue.times[0]&&
+        /(?:check|semak|确认|確認|预约|預約|slot|appointment)/iu.test(value))return "time_conflict";
+    }
+  }
+  if(["closed","past","outside_hours"].includes(issue.status)&&
+    !/(?:closed|not open|outside|already passed|past|too late|too early|cannot|can't|not possible|休息|不营业|不營業|超出|已经过|已經過|来不及|來不及|不适合|不適合|tutup|luar|lepas|tidak boleh)/iu.test(value))return "invalid_preference_not_explained";
+  return null;
+}
+function validateNaturalAppointmentAction(options={}){
+  const issue=evaluateAppointmentHours(options);
+  const active=options.appointmentScheduling===true||options.requireValidPreference===true||Boolean(options.appointmentProposal);
+  const proposal=Boolean(options.appointmentProposal);
+  return {issue,blocked:Boolean(proposal&&options.requireValidPreference||active&&options.requireValidPreference&&issue.status!=="valid_preference"),
+    recoveredPreference:!proposal&&issue.status==="valid_preference"&&Boolean(options.previousVerifiedSchedulingPrompt)};
 }
 
 function guardAiAppointmentReply(options={}){
@@ -1121,7 +1201,7 @@ function currentClinicDate(value=new Date()){
     String(Math.floor(p.minute/60)).padStart(2,"0")+":"+
     String(p.minute%60).padStart(2,"0")+" ("+ZONE+")":"Malaysia time unavailable";
 }
-module.exports={normalizeExplicitStaffClock,staffReminderSlot,resolveStaffReminderAcceptance,unsupportedSlotLimitClaim,isVerifiedSchedulingPrompt,ZONE,localParts,detectDate,intervals,timesInText,
+module.exports={buildAppointmentTurnContext,appointmentTurnFacts,naturalAppointmentReplyConflict,validateNaturalAppointmentAction,normalizeExplicitStaffClock,staffReminderSlot,resolveStaffReminderAcceptance,unsupportedSlotLimitClaim,isVerifiedSchedulingPrompt,ZONE,localParts,detectDate,intervals,timesInText,
   durationMinutesForPackage,evaluateAppointmentHours,issueReply,
   guardAppointmentReply,guardAiAppointmentReply,currentClinicDate,describeWeeklyHours,durationFromText,verifiedAppointmentPreference,canRecoverBookingReady,parseClockPreference,claimsConfirmedAppointment,appointmentCustomerContext,
   rejectsPreference,isBareTimePreference,compactAppointmentClock,daypartInText,
