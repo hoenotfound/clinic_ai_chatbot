@@ -81,8 +81,39 @@ function comboPriceClauseMatches(value,decision){
   const remainder=text.replace(words," ").replace(zh," ").replace(/[\s,.!！。:：;；，、()（）-]+/gu,"");
   return remainder==="";
 }
+// Validate the independently approved total separately from the existing
+// price contract. Only a clearly scoped, complete duration clause may be
+// retained; unknown claims and missing or conflicting times fail closed.
+function comboDurationClauseMatches(value,minutes){
+  const text=stripDecoration(comparable(value)).replace(/[～~]/gu,"").trim();
+  const patterns=[
+    /^(?:(?:3\s*d\s*[+＋]\s*9\s*d\s*)?(?:组合|組合)(?:护理|護理|疗程|療程)?|两项(?:护理|疗程)?|兩項(?:護理|療程)?|两个(?:护理|疗程)?|兩個(?:護理|療程)?)(?:一起做|加起来|加起來|的)?\s*(?:总时长|總時長|总共|總共|一共|整体|整體|合计|合計|共|需要|需时|需時|只需|只需要)?\s*(?:大约|大約|约|約|大概)?\s*(\d{1,2})\s*(?:小时|小時)(?:\s*(\d{1,2})\s*(?:分钟|分鐘))?\s*(?:左右)?(?:哦|呀|呢|喔)?$/iu,
+    /^(?:(?:both|the two) treatments(?: together)?|the (?:3d\s*\+\s*9d )?(?:combo|combination)(?: treatment)?|the total (?:combined )?duration)\s*(?:take|takes|last|lasts|is|will take)\s*(?:about|approximately|around)?\s*(\d{1,2})\s*hours?(?:\s*(?:and\s*)?(\d{1,2})\s*minutes?)?\s*(?:in total|altogether|together)?$/iu,
+    /^(?:jumlah tempoh kedua-dua rawatan|kedua-dua rawatan(?: bersama)?|tempoh gabungan(?: rawatan)?|pakej gabungan)\s*(?:mengambil masa|ialah|adalah)?\s*(?:kira-kira|lebih kurang|sekitar)?\s*(\d{1,2})\s*jam(?:\s*(\d{1,2})\s*minit)?\s*(?:secara keseluruhan)?$/iu
+  ];
+  return patterns.some(re=>{
+    const m=text.match(re);
+    return m&&Number(m[2]||0)<60&&Number(m[1])*60+Number(m[2]||0)===minutes;
+  });
+}
+function comboDurationDraftMatches(draft,decision){
+  if(!Number.isInteger(decision.durationMinutes)||decision.durationMinutes<=0)return false;
+  const clauses=String(draft||"").split(/[\r\n。！？!?;；]+|[.](?=\s|$)/u)
+    .map(x=>x.trim()).filter(x=>x&&!harmlessLine(x));
+  if(clauses.length!==2)return false;
+  const durations=clauses.filter(x=>comboDurationClauseMatches(x,decision.durationMinutes));
+  if(durations.length!==1)return false;
+  const quote=clauses.find(x=>x!==durations[0]);
+  // The normal shared quote uses an explicit inclusion clause. Permit only
+  // this independently verified inclusion, not arbitrary extra conditions.
+  const price=quote.replace(/[，,]?\s*(?:包含两项护理|包含兩項護理)(?:哦|呀|呢)?/u,"");
+  return comboPriceClauseMatches(price,{...decision,mode:"direct"})||
+    verifiedEquivalentReply(quote,require("./verifiedPriceReply").sharedFacialOfferReply(decision,
+      /\b(?:harga|pakej|promosi)\b/iu.test(quote)?"ms":/\b(?:offer|price|combination)\b/iu.test(quote)?"en":"zh"));
+}
 function comboDraftMatches(draft,decision){
   if(decision?.afterVoucher)return false;
+  if(decision?.durationRequired)return comboDurationDraftMatches(draft,decision)||verifiedEquivalentReply(draft,decision.reply);
   if(Array.isArray(decision?.individualPrices)&&decision.individualPrices.length){
     if(verifiedEquivalentReply(draft,decision.reply))return true;
     const entries=decision.individualPrices;
