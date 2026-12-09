@@ -3949,6 +3949,7 @@ async function processIncomingMessage(
     let appointmentCustomerHistory = [];
     let appointmentStaffHistory = [];
     let previousVerifiedSchedulingPrompt = null;
+    let unverifiedAppointmentConfirmation = false;
     const verifiedExistingBooking = Boolean(
       verifiedBookingForHours?.acceptedStaffOffer ||
       (verifiedBookingForHours?.appointmentAt &&
@@ -3968,8 +3969,11 @@ async function processIncomingMessage(
       // already has a booking. Model intent flags cannot turn it into a sale.
       const checked=guardAiAppointmentReply({reply,language:mediaLanguage,
         staffReminderAcceptance,receivedAt:savedInbound.created_at,now:new Date()});
-      replyOverrideAudit.change("guardAiAppointmentReply",reply,checked.reply);
-      reply=checked.reply;
+      // Neutro AI owns the acknowledgement; staff evidence only controls actions.
+      if (!naturalReplyAuthority) {
+        replyOverrideAudit.change("guardAiAppointmentReply",reply,checked.reply);
+        reply=checked.reply;
+      }
       bookingReady=false;
       priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
       if(details)details={...details,appointmentPreference:null,appointmentProposal:null};
@@ -4031,10 +4035,15 @@ async function processIncomingMessage(
         durationMinutes: bookingDurationMinutes,
         requireValidPreference: bookingReady,
       });
-      // Always apply a corrected reply, even when the validated preference
-      // stays eligible for Booking Ready.
-      replyOverrideAudit.change("guardAiAppointmentReply",reply,checked.reply);
-      reply = checked.reply;
+      // Validation controls booking actions, not Neutro's customer-facing
+      // wording. A rejected CRM action is not a reason to ask for a date again.
+      if (naturalReplyAuthority) {
+        unverifiedAppointmentConfirmation = checked.issue?.status === "unverified_confirmation";
+        if (checked.reply !== reply) replyOverrideAudit.note("appointment_action_only_" + checked.issue?.status);
+      } else {
+        replyOverrideAudit.change("guardAiAppointmentReply",reply,checked.reply);
+        reply = checked.reply;
+      }
       if (!checked.blocked && (checked.repairedPreference||checked.recoveredPreference) && !bookingReady && !rm68BlocksBooking &&
           ["aesthetic_clinic", "tcm_clinic"].includes(clinicConfig.businessType) &&
           !contact.needs_attention && !priceQuery && !packageQuery && !serviceQuery &&
@@ -4390,30 +4399,22 @@ async function processIncomingMessage(
         }
       }
     }
-    // One final actual-availability check. Reuse the existing staff-review
-    // correction path instead of repeatedly rewriting conversational text.
+    // A false appointment confirmation or unsupported availability claim is
+    // not sendable. Route to staff without substituting a scripted AI reply.
     if(naturalReplyAuthority&&!flagged&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
-      unsupportedSlotLimitClaim(reply,text,(Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),new Date(savedInbound.created_at||Date.now()))){
+      (unverifiedAppointmentConfirmation ||
+      unsupportedSlotLimitClaim(reply,text,(Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),new Date(savedInbound.created_at||Date.now())))){
       let recorded;
       try{
         recorded=await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),"information",{unansweredOnly:true});
       }catch(error){
         console.warn("[Appointment review] unable to record availability review",error?.code||"unknown");
       }
-      // A missing row can mean staff ownership changed, or a database
-      // failure. Never imply that staff accepted a task that was not saved.
-      // The ordinary final outbound ownership and delivery checks still run.
-      if(recorded?.mode==="human"||(canSendAutomatedReply&&!canSendAutomatedReply()))return {wasFirstMessage,keywordReason};
-      const selected=recorded?.ai_review_id?await resolveReviewAcknowledgement({category:"information",language:mediaLanguage,
-        allowGenericFallback:false,preferNaturalWording:true,requireContext:true,
-        context:{persisted:true,customerText:text,history:commercialHistory,allowCorrection:Boolean(reviewCorrectionInput)},
-        regenerate:reviewCorrectionInput&&(!canSendAutomatedReply||canSendAutomatedReply())?async()=>parseAiReplyResult(await ai.getReply(reviewCorrectionInput.history,{
-          ...reviewCorrectionInput.options,reviewReplyCorrection:"information",reviewDraftCandidate:reply
-        })):null}):{reply:safeReviewFailureReply("information",mediaLanguage),source:"review_unavailable"};
-      reply=selected.reply;
-      bookingReady=false;priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
-      details=null;reviewContinuationTextOnly=true;
-      replyOverrideAudit.note("unverified_slot_review_"+selected.source);
+      // Never send a fabricated booking or replace it with hardcoded text.
+      // A persisted review goes to staff; on write failure keep the message
+      // unsent and record the failure rather than claiming a handoff occurred.
+      replyOverrideAudit.note(recorded?.ai_review_id?"appointment_claim_held_for_staff":"appointment_claim_held_review_unavailable");
+      return {wasFirstMessage,keywordReason};
     }
     // Do not ask for a booking after a newer explicit price question.
     // Restrict the lookup to a normal scope-selection reply with an optional
