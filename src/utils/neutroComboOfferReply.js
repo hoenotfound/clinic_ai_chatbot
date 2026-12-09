@@ -185,8 +185,8 @@ function resolveContextualNeutroComboQuestion({
 }={}){
  const current=String(customerText||"").trim();
  if(!current||current.length>150||!hasExplicitPriceRequest(current)||
-   !/(?:一起\s*做|一齐\s*做|一齊\s*做|同时\s*做|同時\s*做|两个\s*一起|兩個\s*一起|\b(?:together|combined|combo)\b)/iu.test(current)||
-   !/(?:多久|多长|多長|小时|小時|要多长时间|要多長時間|\b(?:how\s+long|duration|hours?)\b)/iu.test(current)||
+   !/(?:一起\s*做|一齐\s*做|一齊\s*做|同时\s*做|同時\s*做|两个\s*一起|兩個\s*一起|\b(?:together|combined|combo|gabungan|bersama|sekaligus)\b)/iu.test(current)||
+   !asksComboDuration(current)||separateDurationQuestion(current)||
    REJECT.test(current)||NO_COMBO.test(current)||hasClinicalMediaRisk(current)||
    !Array.isArray(history)||history.length<3)return null;
  const last=history.at(-1);
