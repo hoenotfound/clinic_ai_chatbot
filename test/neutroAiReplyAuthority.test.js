@@ -497,7 +497,7 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
     authorizedPricingInput:null,numberedPricingSelection:null,shadowPriceException:null,scopedPackagePrice:null,
     twoTreatmentQuote:null,staffPriceConflict:false,exceptionalPricingCandidate:null,pricingDecision:null,
     pelvicPackageComparison:null,regularPriceReply:null,modelPricingStage:null,reviewContinuationTextOnly:false,modelLocationOnly:false,
-    rejectedModelPricing,verifiedBookingForHours:null,staffReminderAcceptance:null,recoveryPromptProof:null,recoveryOther:false,acceptedSalesDecision:null,
+    rejectedModelPricing,verifiedBookingForHours:null,staffReminderAcceptance:null,appointmentTurnContext:null,recoveryPromptProof:null,recoveryOther:false,acceptedSalesDecision:null,
     aiCancellationKey:null,canSendAutomatedReply:()=>owned,responseAttempted:false,rm68ClinicalConcern:false,
     resolveNeutroSubsequentPricing:require("../src/services/neutroSubsequentPricingService").createNeutroSubsequentPricingService({
       wasMediaRecentlySent:async()=>false,hasRecentAcceptedPackageSuggestion:async()=>false}),
@@ -913,20 +913,55 @@ test("Neutro appointment validation does not replace a natural reply or bypass b
  assert.ok(start>0&&end>start);
  for(const [naturalReplyAuthority,expected] of [[true,"Sure, I'll check 16 January at 11am with our team 😊"],[false,"Which date would suit you?"]]){
   const ctx={naturalReplyAuthority,reply:"Sure, I'll check 16 January at 11am with our team 😊",
-   checked:{reply:"Which date would suit you?",blocked:true,issue:{status:"unknown"}},
-   unverifiedAppointmentConfirmation:false,replyOverrideAudit:createReplyOverrideAudit(()=>{})};
+   checked:{reply:"Which date would suit you?",blocked:true,issue:{status:"unknown"}},replyOverrideAudit:createReplyOverrideAudit(()=>{})};
   vm.runInNewContext(source.slice(start,end),ctx);
   assert.equal(ctx.reply,expected);
   assert.equal(ctx.checked.blocked,true);
  }
- const ctx={naturalReplyAuthority:true,reply:"Your appointment is confirmed.",
-  checked:{reply:"Our team needs to check availability.",blocked:true,issue:{status:"unverified_confirmation"}},
-  unverifiedAppointmentConfirmation:false,replyOverrideAudit:createReplyOverrideAudit(()=>{})};
- vm.runInNewContext(source.slice(start,end),ctx);
- assert.equal(ctx.unverifiedAppointmentConfirmation,true);
- assert.equal(ctx.checked.blocked,true);
- const hold=source.slice(source.indexOf("    // A false appointment confirmation"),source.indexOf("    // Do not ask for a booking after a newer explicit price question."));
- assert.match(hold,/setAiReviewAttention/);
+ assert.match(source,/naturalReplyAuthority \? validateNaturalAppointmentAction : appointmentMode/);
+ const hold=source.slice(source.indexOf("    // Validate the final text after any other processing."),source.indexOf("    // Do not ask for a booking after a newer explicit price question."));
+ assert.match(hold,/await contactsRepo\.setAiReviewAttention/);
  assert.match(hold,/return \{wasFirstMessage,keywordReason\}/);
  assert.doesNotMatch(hold,/reply\s*=\s*selected\.reply/);
+ assert.doesNotMatch(hold,/catch\s*\(/);
+});
+
+test("AI-owned appointment facts detect real conflicts without generating replacement wording",()=>{
+ const {buildAppointmentTurnContext,appointmentTurnFacts,naturalAppointmentReplyConflict,validateNaturalAppointmentAction}=require("../src/utils/appointmentHoursGuard");
+ const receivedAt="2026-12-09T14:11:00Z", at=Date.parse("2026-12-09T14:10:00Z");
+ const hours={weekly:Object.fromEntries(["monday","tuesday","wednesday","thursday","friday","saturday","sunday"].map(d=>[d,d==="monday"?null:{open:"10:00",close:d==="saturday"||d==="sunday"?"18:00":"20:00"}]))};
+ const base={hours,receivedAt,now:receivedAt};
+ const history=[{role:"user",content:"Is 16th January ok?",pricingCreatedAtMs:at,contextMessageId:1},
+  {role:"assistant",content:"16th January (Friday) sounds good! What time or part of the day (morning, afternoon, or evening) would you prefer? I can check the availability with our team for you 😊",pricingCreatedAtMs:at+1000,pricingDeliveredBotMessage:true,contextMessageId:2},
+  {role:"user",content:"Is 11am ok?",contextMessageId:3}];
+ const context=buildAppointmentTurnContext({...base,history,inboundId:3,customerText:"Is 11am ok?"});
+ assert.deepEqual(appointmentTurnFacts(context),{kind:"customer_preference",status:"valid_preference",date:"2027-01-16",weekday:"saturday",times:["11:00"],range:null,daypart:null,dates:null});
+ const good="Sure! I'll check Saturday, 16 January at 11am with our team 😊";
+ assert.equal(naturalAppointmentReplyConflict(good,context,{appointmentScheduling:true}),null);
+ assert.equal(naturalAppointmentReplyConflict("Which date would suit you? I can check with the clinic 😊",context),"repeated_date_question");
+ assert.equal(naturalAppointmentReplyConflict("16th January (Friday) at 11am sounds good!",context),"weekday_conflict");
+ assert.equal(naturalAppointmentReplyConflict("Your appointment is confirmed.",context),"unverified_confirmation");
+ assert.equal(naturalAppointmentReplyConflict("Sure, I'll check 16 January at 2pm with the team.",context,{appointmentScheduling:true}),"time_conflict");
+ const valid=validateNaturalAppointmentAction({...context.options,requireValidPreference:true});
+ assert.equal(valid.blocked,false);assert.equal(valid.recoveredPreference,true);assert.equal("reply" in valid,false);
+ const closed=buildAppointmentTurnContext({...base,customerText:"Monday 11am"});
+ assert.equal(naturalAppointmentReplyConflict("Monday 11am sounds good! I'll check with our team.",closed),"invalid_preference_not_explained");
+ assert.equal(naturalAppointmentReplyConflict("We're closed on Monday. Would Tuesday work for you?",closed),null);
+ assert.equal(validateNaturalAppointmentAction({...closed.options,requireValidPreference:true}).blocked,true);
+ const reminder=buildAppointmentTurnContext({...base,customerText:"Yes confirm",staffReminderAcceptance:{date:"2026-12-10",minute:780}});
+ assert.equal(appointmentTurnFacts(reminder).time,"13:00");
+ assert.equal(naturalAppointmentReplyConflict("Which date would suit you?",reminder),"staff_reminder_conflict");
+ assert.equal(naturalAppointmentReplyConflict("See you tomorrow at 1pm 😊",reminder),null);
+ const unrelated=buildAppointmentTurnContext({...base,history,inboundId:3,customerText:"How much is the treatment?"});
+ assert.equal(appointmentTurnFacts(unrelated),null);
+});
+
+test("appointment correction is bounded and happens before accepting model intent",()=>{
+ const source=require("node:fs").readFileSync(require.resolve("../src/server.js"),"utf8");
+ const before=source.indexOf("const rawAiReply = await ai.getReply");
+ const correction=source.indexOf("appointmentReplyCorrection:true",before);
+ const accepted=source.indexOf("const salesState = salesFollowUpIntent",before);
+ assert.ok(before>0&&before<correction&&correction<accepted);
+ assert.equal((source.match(/appointmentReplyCorrection:true/g)||[]).length,1);
+ assert.match(source.slice(before,accepted),/retry\.structured===true&&retry\.text&&/);
 });
