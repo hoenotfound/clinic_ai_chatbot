@@ -565,14 +565,16 @@ function createReplyOverrideAudit(log=console.info) {
     // downstream formatters mutate it. No rejected draft is restored here.
     modelText(value){if(typeof value==="string"&&value.trim())modelReplies.add(value.trim());},
     modelAuthored(value){return typeof value==="string"&&modelReplies.has(value.trim());},
-    wrapModel(getReply,parseReply){
+    wrapModel(getReply,_parseReply,{maxCalls=Infinity}={}){
       return async(...args)=>{
+        if(modelCalls>=maxCalls){
+          const error=new Error("Shared reply correction budget exhausted");
+          error.code="AI_REPLY_CORRECTION_LIMIT";
+          throw error;
+        }
         modelCalls++;
-        const raw=await getReply(...args);
-        const parsed=parseReply(raw);
-        if(parsed?.structured===true&&typeof parsed.text==="string"&&parsed.text.trim())
-          modelReplies.add(parsed.text.trim());
-        return raw;
+        // Only callers that accepted a draft may register its text.
+        return getReply(...args);
       };
     },
     modelCallCount(){return modelCalls;},
@@ -607,6 +609,7 @@ async function finalizeModelOwnedWording({config,audit,reply,language,exception=
   // drafts after a guard has rejected their claims or actions.
   if(candidate && audit?.modelAuthored?.(candidate)===true &&
     typeof validate==="function" && !require("./replyLanguageGuard").clearReplyLanguageMismatch(candidate,language) &&
+    !isActiveSafetyConcern(customerText)&&!hasClinicalMediaRisk(customerText)&&!isExplicitStaffRequest(customerText)&&
     (!canSend||canSend()===true) && validate(candidate)===true)
     return {reply:candidate,source:"model_equivalent"};
   if(!usesNaturalReplyAuthority(config)||!String(reply||"").trim()||String(reply).length>1800||
