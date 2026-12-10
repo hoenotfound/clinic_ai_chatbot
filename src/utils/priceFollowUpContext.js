@@ -97,7 +97,7 @@ function isVerifiedRoutineAssessmentStep(turn,candidates){
   // conversational step as the English version, not another paid service.
   // Do not classify a separately advertised free experience as this step.
   const routineChinese =
-    /(?:先.{0,24}(?:中医师|中醫師|治疗师|治療師)|(?:中医师|中醫師|治疗师|治療師).{0,16}先).{0,40}(?:体态|體態|身体|身體)评?估/iu.test(copy.replace(/評估/gu,"评估")) &&
+    /(?:先.{0,24}(?:中医师|中醫師|治疗师|治療師)|(?:中医师|中醫師|治疗师|治療師).{0,16}先).{0,40}(?:体态|體態|身体|身體)评估/iu.test(copy.replace(/評估/gu,"评估")) &&
     /(?:了解|评估|評估|看看).{0,32}(?:情况|情況|状态|狀態|需求|部位|适合|適合|调理|調理)/u.test(copy);
   return !isSeparateAssessmentOffer(copy)&&names.length===1&&names[0]==="1对1体态评估"&&
     (routineEnglish||routineChinese)&&
@@ -155,6 +155,7 @@ function assistantIntroducesCompetingPaidService(turn, chosenService, candidates
         findServicesInText(message,candidates).includes(chosenService)) {
       serviceMentions=serviceMentions.split(/([。！？!?\n])/u).map(clause=>{
         if (/(?:另外|另一个|另一项|另一種|另一种|分开|分開|分别|分別|独立|獨立|单独|單獨|也(?:有提供|可以做|可以选择|可以選擇)|还(?:有提供|可以做)|(?:选择|選擇|想做|想了解哪项|想了解哪項).{0,20}(?:疗程|療程|护理|護理)|\b(?:another|separate|alternatively|also\s+offer)\b|\b(?:RM|MYR)\s*\d)/iu.test(clause)) return clause;
+        if (/(?:想做|要做|建议做|建議做|推荐做|推薦做|选择|選擇|预约|預約|安排).{0,12}(?:产后|產後)(?:调理|調理)/u.test(clause))return clause;
         const applicationList=/(?:常见|常見|主要|通常).{0,24}(?:像是|包括|包含|用于|用於|咨询方向|諮詢方向).{0,90}(?:线条|線條|肌肉|紧绷|緊繃|放松|放鬆|体态|體態)/u.test(clause);
         const concernQuestion=/(?:你|您).{0,18}(?:在意|困扰|困擾|想改善|想加强|想加強).{0,100}(?:肚子|腹部|腰臀|线条|線條|肌肉|紧绷|緊繃)/u.test(clause);
         return applicationList||concernQuestion ? clause.replace(/(?:产后|產後)(?:调理|調理)/gu," ") : clause;
