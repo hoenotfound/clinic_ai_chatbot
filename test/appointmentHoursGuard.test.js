@@ -1124,7 +1124,7 @@ test("live server appointment branch acknowledges a staff reminder independently
   const RuntimeDate=class extends Date{constructor(...args){super(...(args.length?args:[receivedAt]));}};
   for(const verifiedBookingForHours of [null,{status:"set",appointmentAt:"2026-12-08T05:00:00Z"},{status:"none",acceptedStaffOffer:"Reminder tmr appointment at 1pm confirm?"}]){
     const changes=[];
-    const ctx={staffReminderAcceptance,verifiedBookingForHours,Date:RuntimeDate,
+    const ctx={staffReminderAcceptance,verifiedBookingForHours,Date:RuntimeDate,naturalReplyAuthority:false,
       flagged:false,keywordReason:null,urgentSafety:false,marketingStopQuestion:null,
       isActiveSafetyConcern:()=>false,hasClinicalMediaRisk:()=>false,isExplicitStaffRequest:()=>false,
       clinicConfig:{businessType:"tcm_clinic",hours},guardAiAppointmentReply,guardAppointmentReply,

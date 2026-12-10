@@ -628,6 +628,8 @@ test("actual server decision branch skips Gemini for valid first ad message and 
     return { aiReply, details, serviceQuery, serviceQuerySource, fixedAdFirstReply };
   })`, {
     ...require("../src/utils/neutroAiReplyAuthority"),
+    ...require("../src/utils/appointmentHoursGuard"),
+    appointmentTurnContext:null,
     replyOverrideAudit: require("../src/utils/neutroAiReplyAuthority").createReplyOverrideAudit(()=>{}),
     urgentSafety: false,
     resolveContactPricingMode: require("../src/utils/pricingTestContact").resolveContactPricingMode,

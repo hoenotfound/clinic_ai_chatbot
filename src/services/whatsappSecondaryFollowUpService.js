@@ -1256,7 +1256,7 @@ async function runOnce({
           aiMode=personalized.mode;
         }
       }
-      if(slot===20&&!campaignReminder){
+      if(slot===20&&!campaignReminder&&!(aiMode!==null&&aiMode!=="neutral_20h_fallback"&&resolveAiReplyAuthorityMode(clinicConfig)!=="legacy")){
         const original=outboundText;
         outboundText=adaptNeutroAppointmentInvitation({
           // Appointment continuity uses the full recent timing history, not the pricing topic.

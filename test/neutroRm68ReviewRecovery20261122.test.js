@@ -529,7 +529,7 @@ test("final send boundary reopens sales only for an independently approved curre
       confirmedSingleBranchLocationAnswer,verifyLocationDraft,isBusinessLocationQuestion:()=>false,
       recoveryPromptProof:null,recoveryOther:false,canSendAutomatedReply:()=>allowSend,
       isIncompleteAnswer:require("../src/utils/aiSilentReviewPolicy").isIncompleteAnswer,
-      unsupportedSlotLimitClaim:require("../src/utils/appointmentHoursGuard").unsupportedSlotLimitClaim,history:[],
+      ...require("../src/utils/appointmentHoursGuard"),appointmentTurnContext:null,details:null,history:[],
       salesFollowUpIntent,safeServiceFromCustomer,containsApprovedPriceAmount,appendRequestedBusinessFacts,
       persistSalesFollowUpIntent:async decision=>{calls.push(decision);return true;},
     };
@@ -539,27 +539,19 @@ test("final send boundary reopens sales only for an independently approved curre
   }
 });
 
-test("availability review persistence failure preserves a safe text-only reply but respects takeover",async()=>{
- const section=serverSection("    // One final actual-availability check.","    // Do not ask for a booking after a newer explicit price question.");
- const {unsupportedSlotLimitClaim}=require("../src/utils/appointmentHoursGuard");
- const {safeReviewFailureReply}=require("../src/utils/neutroAiReplyAuthority");
- for(const outcome of ["error","no_row","human","cancelled"]){
+test("unsafe availability claims are held for staff and review persistence failures propagate",async()=>{
+ const section=serverSection("    // Validate the final text after any other processing.","    // Do not ask for a booking after a newer explicit price question.");
+ const {unsupportedSlotLimitClaim,naturalAppointmentReplyConflict}=require("../src/utils/appointmentHoursGuard");
+ for(const outcome of ["error","no_row","human","persisted"]){
+   let reviewCalls=0,flushes=0;
    const context={naturalReplyAuthority:true,flagged:false,keywordReason:null,urgentSafety:false,marketingStopQuestion:false,
-     unsupportedSlotLimitClaim,safeReviewFailureReply,reply:"明天可以2点过来。",text:"明天还有位置吗？",history:[],
-     contact:{id:24},savedInbound:{id:999,created_at:"2026-12-05T09:04:00Z"},wasFirstMessage:false,
-     bookingReady:true,priceQuery:true,packageQuery:true,serviceQuery:true,serviceQuerySource:"model",details:{appointmentPreference:"2pm"},
-     reviewContinuationTextOnly:false,mediaLanguage:"zh",replyOverrideAudit:{note(){}},console:{warn(){}},
-     contactsRepo:{setAiReviewAttention:async()=>{if(outcome==="error")throw Error("database unavailable");return outcome==="human"?{mode:"human"}:null;}},
-     canSendAutomatedReply:()=>outcome!=="cancelled"};
-   const result=await vm.runInNewContext("(async()=>{\n"+section+"\nreturn {reply,bookingReady,priceQuery,packageQuery,serviceQuery,details,reviewContinuationTextOnly};\n})()",context);
-   if(["human","cancelled"].includes(outcome)){assert.equal(result.reply,undefined);continue;}
-   assert.ok(result.reply);
-   assert.doesNotMatch(result.reply,/2点|可以过来/);
-   assert.equal(result.bookingReady,false);
-   assert.equal(result.priceQuery,false);
-   assert.equal(result.packageQuery,false);
-   assert.equal(result.serviceQuery,false);
-   assert.equal(result.details,null);
-   assert.equal(result.reviewContinuationTextOnly,true);
+     unsupportedSlotLimitClaim,naturalAppointmentReplyConflict,appointmentTurnContext:null,reply:"明天可以2点过来。",text:"明天还有位置吗？",history:[],
+     contact:{id:24},savedInbound:{id:999,created_at:"2026-12-05T09:04:00Z"},wasFirstMessage:false,originalModelReply:"明天可以2点过来。",
+     details:{appointmentPreference:"2pm"},replyOverrideAudit:{note(){},flush(){flushes++;}},
+     contactsRepo:{setAiReviewAttention:async()=>{reviewCalls++;if(outcome==="error")throw Error("database unavailable");return outcome==="human"?{mode:"human"}:outcome==="persisted"?{ai_review_id:12}:null;}}};
+   const run=()=>vm.runInNewContext("(async()=>{\n"+section+"\nreturn {reply};\n})()",context);
+   if(outcome==="error"){await assert.rejects(run,/database unavailable/);assert.equal(flushes,0);}
+   else{const result=await run();assert.equal(result.reply,undefined);assert.equal(flushes,1);}
+   assert.equal(reviewCalls,1);
  }
 });
