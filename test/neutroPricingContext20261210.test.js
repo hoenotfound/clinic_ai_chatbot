@@ -147,13 +147,13 @@ test("Actual server unresolved-price review persists before acknowledgment and r
    priceQuery:true,packageQuery:true,serviceQuery:true,serviceQuerySource:"model",naturalReplyAuthority:true,
    languageReviewRequired:false,mediaLanguage:"zh",contact:{id:1},savedInbound:{id:2},
    verifiedPendingPriceAcknowledgment,categorizeAiReview:()=>"information",contactsRepo:{setAiReviewAttention:async(...args)=>{calls.push(["review",...args]);return recorded;}},
-   clearReplyLanguageMismatch:()=>false,replyOverrideAudit:audit,originalModelReply:priced.reply,
+   clearReplyLanguageMismatch:()=>false,replyOverrideAudit:audit,originalModelReply:priced.reply,languageCheckedModelReply:priced.reply,
    modelOwnedOutgoingDecision:authority.modelOwnedOutgoingDecision,clinicConfig:{businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"},
    wasFirstMessage:false,channel:"whatsapp",from:"test",getAiOwnedContact:async()=>{calls.push(["owner"]);return owner;},
    canSendAutomatedReply:()=>true,deferPendingCheck(){},responseAttempted:false,
    sendTrackedText:async(...args)=>{calls.push(["send",args[1]]);},processingJobId:null,
    preserveBlockedRecovery(){},...overrides};
-  if(overrides.modelAuthored===true)audit.modelText(ctx.reply);
+  if(overrides.modelAuthored===true){audit.modelText(ctx.reply);ctx.languageCheckedModelReply=ctx.reply;}
   const result=await vm.runInNewContext("(async()=>{"+body+"})()",ctx);
   return {calls,result,ctx};
  }
@@ -190,9 +190,8 @@ test("Pending-price wording accepts natural English and Malay without accepting 
  }
 });
 
-test("Actual server engaged pricing preserves valid text and makes at most one verified correction call",async()=>{
+test("Actual server engaged pricing retains valid text and supplies verified facts without a separate correction call",async()=>{
  const fs=require("node:fs"),vm=require("node:vm");
- const {personalizeVerifiedCopy}=require("../src/utils/verifiedCopyPersonalization");
  const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
  const start=source.indexOf("      let priced = ensureVerifiedPriceReply(priceReplyInput);");
  const end=source.indexOf("      // If there is no approved commercial decision",start);
@@ -202,42 +201,16 @@ test("Actual server engaged pricing preserves valid text and makes at most one v
  const decision=resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:resolveEngagedSingleServicePrice(input)}).decision;
  assert.equal(decision?.treatment,pulse);
  const good="脉冲波调理首次体验优惠价是 RM388 哦 😊";
- const corrected="亲爱的，脉冲波调理首次体验优惠价是 RM388 哦 😊";
- async function run(draft,answer,{canSend=true,stale=false,flags={}}={}){
-  let calls=0;
-  const priceReplyInput={...input,treatment:pulse,pricingDecision:decision,priceRequested:true,
-   priceOnlyResponse:true,preserveNaturalReply:true,aiFirstReplyAuthority:true,language:"zh",reply:draft};
-  const ctx={priceReplyInput,ensureVerifiedPriceReply,unresolvedKnownPrice:null,verifiedEngagedPricingReply:null,
-   naturalReplyAuthority:true,approvedPricingDecision:decision,bookingReady:false,urgentSafety:false,keywordReason:null,
-   text:input.customerText,isActiveSafetyConcern:()=>false,hasClinicalMediaRisk:()=>false,isExplicitStaffRequest:()=>false,
-   staffPriceConflict:false,rejectedModelPricing:false,unresolvedAssessmentPrice:false,fixedAdFirstReply:null,twoTreatmentQuote:null,
-   regularPriceReply:null,reviewCorrectionInput:{history:input.conversationHistory},clinicConfig:{...input,
-    businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:"observe"},
-   approvedPackagePricesCurrent:stale?()=>false:approvedPackagePricesCurrent,finalApprovedQuoteStatus,
-   personalizeVerifiedCopy,mediaLanguage:"zh",channel:"whatsapp",contact:{id:1},
-   modelGetReply:async()=>{calls++;return {structured:true,outcome:"normal",text:answer,...flags};},
-   parseAiReplyResult:x=>x,priorClinicalContext:[],canSendAutomatedReply:()=>canSend,
-   replyOverrideAudit:{note(){}},Date:{now:()=>now}};
-  const result=await vm.runInNewContext("(async()=>{"+body+"})()",ctx);
-  return {...result,calls};
+ for(const draft of [good,"请问你想了解哪项护理？","脉冲波调理 RM999","脉冲波调理 RM388，预约成功了"]){
+   const priceReplyInput={...input,treatment:pulse,pricingDecision:decision,priceRequested:true,
+    priceOnlyResponse:true,preserveNaturalReply:true,aiFirstReplyAuthority:true,language:"zh",reply:draft};
+   const ctx={priceReplyInput,ensureVerifiedPriceReply,unresolvedKnownPrice:null,verifiedEngagedPricingReply:null,
+    naturalReplyAuthority:true,approvedPricingDecision:decision,clinicConfig:input,finalApprovedQuoteStatus,
+    Date:{now:()=>now}};
+   const result=await vm.runInNewContext("(async()=>{"+body+"})()",ctx);
+   assert.equal(finalApprovedQuoteStatus(result.priced.reply,decision,input),"quoted");
+   if(draft===good){assert.equal(result.priced.reply,good);assert.equal(result.verifiedEngagedPricingReply,good);}
+   else{assert.notEqual(result.priced.reply,draft);assert.equal(result.verifiedEngagedPricingReply,null);}
  }
- const valid=await run(good,corrected);
- assert.equal(valid.calls,0);
- assert.equal(valid.priced.reply,good);
- assert.equal(valid.verifiedEngagedPricingReply,good);
- const repaired=await run("请问你想了解哪项护理？",corrected);
- assert.equal(repaired.calls,1);
- assert.equal(repaired.priced.reply,corrected);
- assert.equal(repaired.verifiedEngagedPricingReply,corrected);
- for(const bad of ["脉冲波调理首次体验优惠价是 RM999 哦","脉冲波调理首次体验优惠价是 RM388 哦。预约成功了。"]){
-  const rejected=await run("请问你想了解哪项护理？",bad);
-  assert.equal(rejected.calls,1);
-  assert.match(rejected.priced.reply,/RM388/u);
-  assert.notEqual(rejected.priced.reply,bad);
- }
- const action=await run("请问你想了解哪项护理？",corrected,{flags:{bookingReady:true}});
- assert.equal(action.calls,1);
- assert.notEqual(action.priced.reply,corrected);
- assert.equal((await run("请问你想了解哪项护理？",corrected,{canSend:false})).calls,0);
- assert.equal((await run("请问你想了解哪项护理？",corrected,{stale:true})).calls,0);
+ assert.doesNotMatch(body,/personalizeVerifiedCopy|modelGetReply/);
 });
