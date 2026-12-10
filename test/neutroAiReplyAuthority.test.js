@@ -506,6 +506,11 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
     sendTrackedText:async(contact,value,origin,options)=>{assert.equal(typeof options.deferPendingCheck,"function");sends.push(value);return {sendResult:{success:true}};},
     console:{warn(){},info(){},log(){},error(){}},
   };
+  ctx.replyOverrideAudit.modelText(reply);
+  ctx.modelGetReply=ctx.replyOverrideAudit.wrapModel(async(_history,options)=>({structured:true,outcome:"normal",text:options.verifiedCopyContext.reference,details:{}}),x=>x,{maxCalls:2});
+  ctx.parseAiReplyResult=x=>x;
+  ctx.require=path=>require(path.replace("./utils/","../src/utils/"));
+  ctx.contactsRepo={setAiReviewAttention:async()=>({ai_review_id:1})};
   await vm.runInNewContext("(async()=>{\n"+source.slice(start,end)+"\n})()",ctx);
   return sends;
  };
@@ -975,8 +980,10 @@ test("shared model-owned boundary sends authored wording, not backend replacemen
  const audit=createReplyOverrideAudit(()=>{});
  const parsed=text=>({structured:true,outcome:"normal",text,details:{}});
  let calls=0,answer=parsed(draft);
- const getReply=audit.wrapModel(async()=>{calls++;return answer;},x=>x);
- await getReply([],{}); // actual initial provider response
+ const getReply=audit.wrapModel(async()=>{calls++;return answer;},x=>x,{maxCalls:2});
+ await getReply([],{}); // generation alone does not establish approval
+ assert.equal(audit.modelAuthored(draft),false);
+ audit.modelText(draft); // accepted by the calling validator
  assert.equal(modelOwnedOutgoingDecision({config,audit,reply:draft,language:"en"}),"model");
  assert.equal(modelOwnedOutgoingDecision({config,audit,reply:backend,language:"en"}),"hold");
  assert.equal(modelOwnedOutgoingDecision({config,audit,reply:backend,language:"en",exception:true}),"configured_or_required");
@@ -997,6 +1004,8 @@ test("shared model-owned boundary sends authored wording, not backend replacemen
  assert.equal(calls,2);
  const held=await finalizeModelOwnedWording({...options,reply:"Another backend answer",validate:()=>true});
  assert.equal(held.reply,null);assert.equal(calls,2);
+ await assert.rejects(()=>getReply([],{}),{code:"AI_REPLY_CORRECTION_LIMIT"});
+ assert.equal(calls,2);
 });
 test("central wording correction never adds price, action or staff takeover permissions",async()=>{
  const {finalizeModelOwnedWording}=require("../src/utils/neutroAiReplyAuthority");
