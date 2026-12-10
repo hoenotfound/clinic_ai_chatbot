@@ -158,7 +158,7 @@ test("pending clinical continuation changes state before shared final send inste
      readRoutineReviewEvidence:async()=>({pendingClinicalReview:pending}),acceptedSalesDecision:{...normal,outcome:"review_required",reviewType:"clinical"},
      reviewCorrectionInput:correction?{history:[],options:{}}:null,modelGetReply:async()=>correction,parseAiReplyResult:x=>x,
      reply:"Staff review requested",languageCheckedModelReply:null,modelPricingIntent:null,bookingReady:false,priceQuery:false,packageQuery:false,serviceQuery:false,serviceQuerySource:null,details:null,reviewContinuationTextOnly:false,
-     fallbackHandoffReply:()=>"Staff will assist.",replyOverrideAudit:{note:()=>{},flush:()=>{},modelText:()=>{}}};
+     fallbackHandoffReply:()=>"Staff will assist.",replyOverrideAudit:{note:()=>{},flush:()=>{},acceptGeneratedText:()=>{}}};
    await vm.runInNewContext("(async()=>{\n"+block+"\n})()",ctx);
    return ctx;
  }
@@ -210,7 +210,7 @@ test("Michelle replay: current standalone pricing does not repeat the earlier cl
      readRoutineReviewEvidence:async()=>({pendingClinicalReview:true}),acceptedSalesDecision:{...normal,outcome:"review_required",reviewType:"clinical"},
      reviewCorrectionInput:{history:[],options:{}},modelGetReply:async()=>{calls++;return correction;},parseAiReplyResult:x=>x,
      reply:"Staff review requested",languageCheckedModelReply:null,modelPricingIntent:null,bookingReady:false,priceQuery:false,packageQuery:false,serviceQuery:false,serviceQuerySource:null,details:null,reviewContinuationTextOnly:false,
-     fallbackHandoffReply:()=>"Staff will assist.",replyOverrideAudit:{note:()=>{},flush:()=>{},modelText:()=>{}}};
+     fallbackHandoffReply:()=>"Staff will assist.",replyOverrideAudit:{note:()=>{},flush:()=>{},acceptGeneratedText:()=>{}}};
   await vm.runInNewContext("(async()=>{\n"+source.slice(start,end)+"\n})()",ctx);
   return {...ctx,calls};
  }
