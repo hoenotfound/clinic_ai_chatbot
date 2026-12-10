@@ -640,7 +640,7 @@ test("actual server decision branch skips Gemini for valid first ad message and 
     safeGreetingReply: require("../src/utils/simpleGreetingReviewRecovery").safeGreetingReply,
     clinicConfig: { adFirstReply: config, services, serviceAliases: aliases,
       businessName: "Neutro Sense TCM" },
-    ai: { getReply: async () => { aiCalls++; return { text: "MODEL ANSWER" }; } },
+    modelGetReply: async () => { aiCalls++; return { text: "MODEL ANSWER" }; },
     parseAiReplyResult: raw => raw,
     appointmentRecognitionEnabled: require("../src/utils/aiLedAppointmentEvidence").appointmentRecognitionEnabled,
     resolveModelAppointmentEvidence: require("../src/utils/aiLedAppointmentEvidence").resolveModelAppointmentEvidence,
