@@ -109,7 +109,7 @@ test("webhook parsers still verify raw signatures and portal routes stay protect
 test("urgent safety handling bypasses model generation and first-message intro copy", () => {
   const urgentBranchAt = serverSource.indexOf("if (urgentSafety || isActiveSafetyConcern(text)) {");
   const aiCallAt = serverSource.indexOf("const rawAiReply = await modelGetReply");
-  const replyAt = serverSource.indexOf("let reply = isFirstMessage && !flagged");
+  const replyAt = serverSource.indexOf("let reply = !naturalReplyAuthority && isFirstMessage && !flagged");
 
   assert.ok(urgentBranchAt >= 0, "urgent deterministic branch should exist");
   assert.ok(aiCallAt > urgentBranchAt, "AI generation must be nested after the urgent branch");
@@ -175,7 +175,7 @@ test("post-reply runtime keeps text then promo then result-media ordering and fo
 
 test("mixed opt-out answer remains noncommercial and skips optional media", () => {
   assert.match(serverSource, /const marketingStopQuestion = whatsappPolicy\.extractQuestionAfterMarketingOptOut\(text\)/);
-  assert.match(serverSource, /const modelReplyHistory = verifiedFirstReadableAd[\s\S]*?replyHistory\.slice\(-1\)\s*:\s*replyHistory;[\s\S]*?ai\.getReply\(modelReplyHistory, replyOptions\)/);
+  assert.match(serverSource, /const modelReplyHistory = verifiedFirstReadableAd[\s\S]*?replyHistory\.slice\(-1\)\s*:\s*replyHistory;[\s\S]*?modelGetReply\(modelReplyHistory, replyOptions\)/);
   assert.match(serverSource, /marketingStopQuestion && hasCommercialReplyContent\(reply\)/);
   assert.match(serverSource, /reason: "marketing_opt_out_turn"/);
   assert.ok(
