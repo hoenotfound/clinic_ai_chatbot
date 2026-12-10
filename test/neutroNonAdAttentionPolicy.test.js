@@ -95,3 +95,25 @@ test("waiting-worker selection and send-time checks share the notification-only 
     else process.env.WHATSAPP_SECONDARY_SENDER_KEY=old;
   }
 });
+
+test("non-emergency adverse reaction still triggers staff review",()=>{
+  assert.equal(manualOnlySecondaryAttention("I am having side effects")?.kind,"active_safety");
+});
+test("terminal inbound recovery does not alert staff for verified Neutro 131060",async()=>{
+  const source=fs.readFileSync(path.join(__dirname,"../src/services/inboundProcessingService.js"),"utf8");
+  const start=source.indexOf("async function recordUnansweredRecoveryReview(");
+  const end=source.indexOf("// A recovered older enquiry",start);
+  const fn=vm.runInNewContext(source.slice(start,end)+"\\nrecordUnansweredRecoveryReview;".replace("\\n","\n"),{
+    silentNeutro131060,clinicConfig:{},process:{env:{WHATSAPP_SECONDARY_SENDER_KEY:"neutro_secondary"}}
+  });
+  let calls=0;
+  await fn({channel:"whatsapp",message_id:7,contact_id:1,incoming_payload:{
+    unsupportedType:"unsupported",unsupportedErrors:[{code:131060}]
+  }},{setAttention:async()=>{calls++;},setAiReviewAttention:async()=>{calls++;}},
+  {getJobContext:async()=>{throw Error("unneeded");}},"review");
+  assert.equal(calls,0);
+});
+test("scheduled messages do not dismiss Neutro's unrelated attention or unread state",()=>{
+  const source=fs.readFileSync(path.join(__dirname,"../src/services/scheduledMessageService.js"),"utf8");
+  assert.match(source,/if\(!isNeutroAttentionScope\(contact,clinicConfig,process.env\)\)\{\s*await contactsRepo.setAttention\(contact.id, false\);\s*await contactsRepo.setUnread\(contact.id, false\);/);
+});
