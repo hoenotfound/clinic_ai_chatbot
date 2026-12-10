@@ -1,0 +1,96 @@
+"use strict";
+const test=require("node:test");
+const assert=require("node:assert/strict");
+const {resolveEngagedSingleServicePrice,isolatedVerifiedAmountQuestion,resolveModelLedPricingDecision,shouldApplyModelLedPricing}=require("../src/utils/aiPricingIntentDecision");
+const {resolveApprovedPricingAssessment}=require("../src/utils/approvedPricingDecision");
+const {ensureVerifiedPriceReply}=require("../src/utils/verifiedPriceReply");
+const {finalizePricingMediaAuthority}=require("../src/utils/finalPricingMediaAuthority");
+const {serviceCandidates}=require("../src/utils/conversationPromptContext");
+const {assistantIntroducesCompetingPaidService,isVerifiedRoutineAssessmentStep}=require("../src/utils/priceFollowUpContext");
+
+const now=Date.parse("2026-12-10T00:36:21.250Z");
+const pulse="脉冲波调理", assessment="1对1体态评估", postpartum="产后调理", facial="3D 小颜术";
+const services=[pulse,assessment,postpartum,facial,"骨盆调理"].map(name=>({name}));
+const serviceAliases=[
+ {alias:"脉冲波",officialService:pulse},
+ {alias:"产后",officialService:postpartum},
+ {alias:"身体评估",officialService:assessment},
+ {alias:"体态评估",officialService:assessment},
+ {alias:"1对1评估",officialService:assessment},
+ {alias:"3D",officialService:facial},
+];
+const promotions=[{name:pulse+" First Trial",linkedService:pulse,sendOnPriceQuery:true,
+ validFrom:"2026-01-01",validUntil:"2027-12-31",imageUrl:"https://example.test/pulse-price",
+ caption:"First Trial RM388",pricing:{currency:"MYR",offer:388,normal:688}}];
+const entries=[
+ ["user","📎 [Customer sent a WhatsApp message that could not be displayed]"],
+ ["assistant","Hi～欢迎来到 Neutro Sense 😊\n\n想了解哪方面的护理呢？\n\n可以点下面的选项，或直接告诉我们想了解的护理～"],
+ ["assistant","我们也有提供以下护理哦 🥰\n\n可以点下面的选项，或直接告诉我们想了解的护理～"],
+ ["user",pulse],
+ ["assistant","脉冲波调理结合了中医调理理念和现代仪器辅助，属于全身性的护理，中医师也会针对你比较在意的部位做加强～常见像是局部线条管理（肚子、腰臀、腿）、产后调理，或是肌肉紧绷疲劳放松都可以了解 😊\n\n亲爱的，你目前主要是在意肚子、腰臀线条，还是肌肉紧绷或产后调理呢？"],
+ ["assistant","这是 Neutro Sense 脉冲波调理顾客的 Before & After 参考图 😊\n这是个别护理案例，实际变化因人而异，无法保证每个人都有相同效果。",{verifiedOutboundImageUrl:"https://example.test/result-1"}],
+ ["assistant","再分享一组 Neutro Sense 脉冲波调理的顾客 Before & After 参考图 😊\n图片仅供个别案例参考，是否适合调理及实际变化需由中医师评估。",{verifiedOutboundImageUrl:"https://example.test/result-2"}],
+ ["user","肚子"],
+ ["assistant","明白的 😊 针对肚子这部分，中医师会在全身护理的基础上，帮你针对腹部线条做重点加强～\n\n你可以先让中医师为你做1对1的身体评估，了解一下你的腹部状态再看看怎么调理。你通常平日还是周末过来比较方便呢？"],
+ ["user","价格是？"],
+];
+const history=(rows=entries)=>rows.map(([role,content,extra],i)=>({role,content,
+ pricingCreatedAtMs:now-(rows.length-1-i)*1000,
+ ...(role==="assistant"?{pricingDeliveredBotMessage:true}:{}),...extra}));
+function options(rows=entries,extra={}){
+ return {now,services,serviceAliases,promotions,complimentaryAssessmentExperienceEnabled:true,
+ customerText:rows.at(-1)[1],conversationHistory:history(rows),...extra};
+}
+test("Dec 10 production replay: customer-selected Pulse Wave survives result images, concern reply and routine assessment",()=>{
+ const input=options();
+ const candidates=serviceCandidates(services,serviceAliases);
+ assert.equal(isolatedVerifiedAmountQuestion(input.customerText),true);
+ assert.equal(assistantIntroducesCompetingPaidService(input.conversationHistory[4],pulse,candidates),false);
+ assert.equal(isVerifiedRoutineAssessmentStep(input.conversationHistory[8],candidates),true);
+ const decision=resolveEngagedSingleServicePrice(input);
+ assert.equal(decision?.treatment,pulse);
+ assert.deepEqual(decision.prices.map(p=>p.price),["RM388"]);
+ const approval=resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:decision});
+ assert.equal(approval.reason,"approved");
+ // The protected, verified customer-context decision must not be displaced
+ // by an incomplete or wrong model interpretation on the same turn.
+ for(const modelTreatment of [null,facial,pulse]){
+  const model=resolveModelLedPricingDecision({...input,modelIntent:{structured:true,outcome:"normal",priceQuery:true,packageQuery:false,treatment:modelTreatment}});
+  const semantic=resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:model});
+  assert.equal(shouldApplyModelLedPricing({mode:"enabled",legacyCandidate:decision,legacyApproval:approval,semanticApproval:semantic,hasSpecialDecision:true}),false);
+ }
+ const reply=ensureVerifiedPriceReply({...input,reply:"脉冲波调理首次体验优惠价是 RM388 哦 😊",
+  treatment:pulse,pricingDecision:approval.decision,priceRequested:true,priceOnlyResponse:true,
+  preserveNaturalReply:true,aiFirstReplyAuthority:true,language:"zh"});
+ assert.match(reply.reply,/RM388/u);
+ assert.doesNotMatch(reply.reply,/哪项疗程|哪项护理/u);
+ const media=finalizePricingMediaAuthority({...input,authorityRequired:true,approvedDecision:approval.decision,reply:reply.reply,naturalReplyAuthority:true});
+ assert.equal(media.decision?.treatment,pulse);
+ assert.equal(media.solicitedPricing,true);
+});
+test("Context repair cannot turn unknown photos, actual competing offers, refusals or clinical queries into pricing authority",()=>{
+ const modify=(index,entry)=>entries.map((row,i)=>i===index?entry:row);
+ const cases=[
+  modify(6,["assistant","参考图",{verifiedOutboundImageUrl:"https://example.test/unknown"}]),
+  modify(6,["assistant","3D 小颜术 Before & After",{verifiedOutboundImageUrl:"https://example.test/other"}]),
+  modify(6,["assistant",entries[6][1],{...entries[6][2],pricingDeliveredBotMessage:false}]),
+  modify(4,["assistant",entries[4][1]+"\n另外也可以选择产后调理。"]),
+  modify(8,["assistant","你可以单独预约免费的1对1身体评估+体验，正式疗程另外收费。"]),
+  modify(8,["assistant","也可以做3D 小颜术。"]),
+  modify(8,["assistant","[Verified STAFF message] 价格还需要确认",{pricingStaffAuthored:true}]),
+  modify(9,["user","没有价格明细，都是不需要了，谢谢🙏"]),
+  modify(9,["user","我有子宫肌瘤，可以做吗？"]),
+  modify(9,["user","多久？"]),
+  modify(9,["user","评估收费吗？"]),
+ ];
+ for(const rows of cases){
+  const input=options(rows);
+  assert.equal(resolveEngagedSingleServicePrice(input),null,JSON.stringify(rows.at(-1)));
+ }
+ assert.equal(resolveEngagedSingleServicePrice(options(entries,{promotions:[]})),null);
+ const input=options();
+ const decision=resolveEngagedSingleServicePrice(input);
+ for(const guard of [{flagged:true},{bookingReady:true},{keywordReason:"staff"},{marketingStopQuestion:true}]){
+  assert.equal(resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:decision,...guard}).decision,null);
+ }
+});
