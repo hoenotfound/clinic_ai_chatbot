@@ -14,7 +14,8 @@ const {
 } = require("./telegramAlertService");
 const { pool } = require("../db/db");
 const { staffWaitingOwnershipSql } = require("../db/staffWaitingEligibility");
-const {isNeutroAttentionScope}=require("../utils/neutroAttentionPolicy");
+const {isNeutroAttentionScope,attentionAdEvidenceSql,unavailableInboundSql}=require("../utils/neutroAttentionPolicy");
+const {unresolvedFailedOutboundSql}=require("../utils/deliveryReplyAttentionSql");
 
 const IMMEDIATE_MESSAGE_LIMIT = 4000;
 const LATEST_MESSAGE_LIMIT = 600;
@@ -196,6 +197,58 @@ async function shouldSendImmediateAlert(
       [reference.contactId, reference.inboundMessageId]
     );
     return Boolean(result.rows[0]?.pending);
+  }
+  // Do not send routine stale alerts after staff resolved the corresponding
+  // task. Keep actual delivery incidents and explicit staff flags separate.
+  if (isNeutroAttentionScope({},clinicConfig,process.env)) {
+    if(alert?.alert_type==="human_intervention") {
+      const anchor=/^human:(\d+):(\d+)$/.exec(String(alert.event_key||""));
+      const mid=anchor&&Number(anchor[1])===Number(alert.contact_id)?Number(anchor[2]):null;
+      const result=await query(`SELECT EXISTS (
+        SELECT 1 FROM contacts c WHERE c.id=$1 AND (
+          c.channel<>'whatsapp' OR (c.needs_attention IS TRUE AND (
+            c.attention_reason='Flagged by staff.'
+            OR c.attention_reason LIKE 'Urgent safety message%'
+            OR c.attention_reason='Message may need human attention (auto-detected safety/handoff phrase).'
+            OR (NOT ${unavailableInboundSql("c","$2")} AND (
+              ${attentionAdEvidenceSql("c")}
+              OR (COALESCE(c.attention_reason,'') NOT LIKE 'Manual-only secondary WhatsApp:%'
+                AND COALESCE(c.attention_reason,'')<>'New message — conversation is staff-owned.')
+            ))
+          ))
+        )
+      ) AS allowed`,[alert.contact_id,mid]);
+      return result.rows?.[0]?.allowed===true;
+    }
+    if(alert?.alert_type==="lead_reengaged"){
+      const anchor=/^lead-reengaged:(\d+):(\d+)$/.exec(String(alert.event_key||""));
+      if(anchor&&Number(anchor[1])===Number(alert.contact_id)){
+        const result=await query(`SELECT EXISTS (
+          SELECT 1 FROM contacts c WHERE c.id=$1 AND (
+            c.channel<>'whatsapp' OR (${attentionAdEvidenceSql("c")}
+              AND NOT ${unavailableInboundSql("c","$2")})
+          )
+        ) AS allowed`,[alert.contact_id,Number(anchor[2])]);
+        return result.rows?.[0]?.allowed===true;
+      }
+    }
+    if(alert?.alert_type==="delivery_failure"){
+      // Some staff-scheduled failures have no message row; retain their
+      // explicit attention state as independent evidence.
+      const result=await query(`SELECT EXISTS (
+        SELECT 1 FROM contacts c WHERE c.id=$1 AND (
+          c.channel<>'whatsapp' OR (
+            c.needs_attention IS TRUE AND (
+              COALESCE(c.attention_reason,'') LIKE 'Delivery failed:%'
+              OR COALESCE(c.attention_reason,'') LIKE 'Delivery unconfirmed:%'
+              OR COALESCE(c.attention_reason,'') LIKE 'Scheduled message%'
+            )
+          ) OR EXISTS(SELECT 1 FROM messages m WHERE m.contact_id=c.id
+            AND ${unresolvedFailedOutboundSql("m","c")})
+        )
+      ) AS allowed`,[alert.contact_id]);
+      return result.rows?.[0]?.allowed===true;
+    }
   }
   if (alert?.alert_type !== "staff_waiting") return true;
 
