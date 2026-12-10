@@ -1475,6 +1475,7 @@ async function sendCandidate(candidate) {
     fallbackSelection.promotionPackageSelection || null;
 
   let followUpMessageMode = "fixed";
+  let acceptedAiFollowUpText = null;
   let aiLeaseToken = null;
   let appointmentConversation = [];
   const needsAiWork =
@@ -1682,6 +1683,7 @@ async function sendCandidate(candidate) {
             followUpMessageMode = "fixed";
           } else {
             followUpMessage = aiDecision.message;
+            acceptedAiFollowUpText = followUpMessage;
             followUpMessageMode = "ai_personalized";
           }
         } catch (err) {
@@ -1895,7 +1897,12 @@ async function sendCandidate(candidate) {
     (followUpMessageMode === "ai_personalized" && copy === followUpMessage);
   // Trust staff-approved voice even when a different AI-generated text caption
   // is present; AI text must continue to pass clinical-copy scrutiny.
-  let copyViolation = outboundVariants.some(copy =>
+  // An optional AI reminder should be skipped, not rewritten into a sales
+  // script. Preserve explicitly configured fixed media/promotion captions.
+  const modelCopyReplaced = resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" &&
+    step.messageMode==="ai" && !rm68FollowUp && !promotionFollowUp &&
+    (followUpMessageMode==="ai_fallback" || (acceptedAiFollowUpText!==null && acceptedAiFollowUpText!==followUpMessage));
+  let copyViolation = modelCopyReplaced ? "ai_followup_wording_not_validated" : outboundVariants.some(copy =>
     reviewClinicalCopy(copy) &&
     followUpAiService.hasUnsafeClinicalFollowUpClaim(copy))
     ? "unsafe_clinical_promise" : null;
