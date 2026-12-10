@@ -106,7 +106,8 @@ test("A known treatment without a verified offer remains a known topic, never a 
  const reply=ensureVerifiedPriceReply({...args,reply:natural});
  assert.equal(reply.reply,natural);
  assert.equal(reply.restored,false);
- for(const bad of ["请问你想了解哪项疗程的价格呢？","脉冲波调理是 RM999","你想先安排过来体验看看吗？"]){
+ assert.equal(reply.unresolvedPriceTreatment,pulse);
+ for(const bad of ["请问你想了解哪项疗程的价格呢？","脉冲波调理是 RM999","你想先安排过来体验看看吗？","脉冲波调理的价格门店已经确认了哦","脉冲波调理的价格我帮你跟门店确认一下哦。你已经预约成功了。"]){
   const out=ensureVerifiedPriceReply({...args,reply:bad});
   assert.match(out.reply,/脉冲波调理/);
   assert.match(out.reply,/确认/);
@@ -116,4 +117,51 @@ test("A known treatment without a verified offer remains a known topic, never a 
  assert.equal(media.decision,null);
  const ambiguous=entries.map((row,i)=>i===8?["assistant","你可以单独预约免费的1对1身体评估+体验，正式疗程另外收费。"]:row);
  assert.equal(resolveEngagedSingleServiceContext(options(ambiguous,{promotions:[]})),null);
+});
+
+test("Actual server unresolved-price review persists before acknowledgment and rechecks ownership",async()=>{
+ const fs=require("node:fs"),vm=require("node:vm");
+ const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=source.indexOf("    const knownPriceReview=Boolean(");
+ const end=source.indexOf("    } else if (flagged) {",start);
+ assert.ok(start>0&&end>start);
+ const body=source.slice(start,end)+"\n} return {flagged,reviewRequired,priceQuery,packageQuery,serviceQuery};";
+ const input=options(entries,{promotions:[]});
+ const priced=ensureVerifiedPriceReply({...input,treatment:null,pricingDecision:null,priceRequested:true,
+  allowContinuedPriceContext:true,preserveNaturalReply:true,aiFirstReplyAuthority:true,language:"zh",
+  reply:"脉冲波调理的价格我帮你跟门店确认一下哦 😊"});
+ assert.equal(priced.unresolvedPriceTreatment,pulse);
+ async function run(overrides={},recorded={ai_review_id:7},owner={id:1}){
+  const calls=[];
+  const ctx={unresolvedKnownPrice:{treatment:pulse,reply:priced.reply},reply:priced.reply,text:input.customerText,
+   flagged:false,bookingReady:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,
+   isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,hasClinicalMediaRisk:()=>false,
+   approvedPricingDecision:null,staffPriceConflict:false,unresolvedAssessmentPrice:false,fixedAdFirstReply:null,
+   twoTreatmentQuote:null,comboOfferDecision:null,repeatVisitPriceReply:null,pelvicPackageComparison:null,regularPriceReply:null,
+   reviewRequired:false,reviewType:null,clinicalAcknowledgement:null,modelPricingIntent:null,reviewContinuationTextOnly:false,
+   priceQuery:true,packageQuery:true,serviceQuery:true,serviceQuerySource:"model",naturalReplyAuthority:true,
+   languageReviewRequired:false,mediaLanguage:"zh",contact:{id:1},savedInbound:{id:2},
+   categorizeAiReview:()=>"information",contactsRepo:{setAiReviewAttention:async(...args)=>{calls.push(["review",...args]);return recorded;}},
+   clearReplyLanguageMismatch:()=>false,replyOverrideAudit:{note(){},flush(){}},originalModelReply:priced.reply,
+   wasFirstMessage:false,channel:"whatsapp",from:"test",getAiOwnedContact:async()=>{calls.push(["owner"]);return owner;},
+   canSendAutomatedReply:()=>true,deferPendingCheck(){},responseAttempted:false,
+   sendTrackedText:async(...args)=>{calls.push(["send",args[1]]);},processingJobId:null,
+   preserveBlockedRecovery(){},...overrides};
+  const result=await vm.runInNewContext("(async()=>{"+body+"})()",ctx);
+  return {calls,result,ctx};
+ }
+ const normal=await run();
+ assert.deepEqual(normal.calls.map(c=>c[0]),["review","owner","send"]);
+ assert.match(normal.calls[0][3],/脉冲波调理/);
+ assert.equal(normal.calls[0][4],"information");
+ assert.equal(normal.calls[0][5].unansweredOnly,true);
+ assert.equal(normal.calls[2][1],priced.reply);
+ assert.equal(normal.ctx.priceQuery,false);
+ assert.equal(normal.ctx.packageQuery,false);
+ assert.equal(normal.ctx.serviceQuery,false);
+ assert.deepEqual((await run({},null)).calls.map(c=>c[0]),["review"]);
+ assert.deepEqual((await run({}, {ai_review_id:7},null)).calls.map(c=>c[0]),["review","owner"]);
+ assert.deepEqual((await run({marketingStopQuestion:true})).calls,[]);
+ assert.deepEqual((await run({approvedPricingDecision:{treatment:pulse}})).calls,[]);
+ assert.deepEqual((await run({reply:"A later verified answer"})).calls,[]);
 });
