@@ -854,9 +854,29 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
     // context without enumerating each possible answer. Independent questions
     // about another topic, commercial terms, refusal and unknown attachments
     // cannot establish continuity. Current clinical and staff gates remain.
-    const previous=turns[i-1];
+    // Result photos are sent independently of the text reply. A customer
+    // can answer the last real question after one or more delivered photos.
+    // Look through only a short, verified, same-treatment result sequence;
+    // a new service, unknown artwork, staff turn or actual text stops it.
+    let promptIndex=i-1;
+    let resultService=null;
+    while(promptIndex>=floor && i-promptIndex<=4){
+      const media=turns[promptIndex];
+      if(media?.role!=="assistant" || media.pricingDeliveredBotMessage!==true ||
+         !media.verifiedOutboundImageUrl || isVerifiedStaffTurn(media))break;
+      const caption=pricingMessageText(media);
+      const names=[...new Set(findServicesInText(caption,candidates))];
+      if(names.length!==1 || (resultService && names[0]!==resultService) ||
+         !/(?:before\s*&\s*after|before\s+and\s+after|参考图|參考圖|护理后|護理後|案例)/iu.test(caption))break;
+      resultService=names[0];
+      promptIndex--;
+    }
+    const previous=turns[promptIndex];
     const prompt=pricingMessageText(previous);
-    const promptedAnswer=typeof turn.content==="string" && value.length<=100 &&
+    const matchesResultPrompt=!resultService ||
+      (findServicesInText(prompt,candidates).includes(resultService) &&
+       !assistantIntroducesCompetingPaidService(previous,resultService,candidates));
+    const promptedAnswer=matchesResultPrompt && typeof turn.content==="string" && value.length<=100 &&
       previous?.role==="assistant" && previous.pricingDeliveredBotMessage===true &&
       !previous.verifiedOutboundImageUrl && !isVerifiedStaffTurn(previous) &&
       /[?？]/u.test(prompt) &&
@@ -877,8 +897,8 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
     if(!ENGAGED_BRIDGE.test(value) && !isBriefLocationHoursQuestion(value) && !promptedAnswer && !verifiedResultBridge)return null;
     // A bare "all" describes concerns only after a real delivered question.
     if(/^(?:全部|都有|全部都有)/u.test(value) &&
-       !(turns[i-1]?.role==="assistant" && turns[i-1].pricingDeliveredBotMessage===true &&
-         /[?？]/u.test(pricingMessageText(turns[i-1]))))return null;
+       !(matchesResultPrompt && previous?.role==="assistant" && previous.pricingDeliveredBotMessage===true &&
+         !previous.verifiedOutboundImageUrl && /[?？]/u.test(prompt)))return null;
     engaged=true;
   }
   return null;
