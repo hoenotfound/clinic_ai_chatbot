@@ -108,7 +108,7 @@ test("webhook parsers still verify raw signatures and portal routes stay protect
 
 test("urgent safety handling bypasses model generation and first-message intro copy", () => {
   const urgentBranchAt = serverSource.indexOf("if (urgentSafety || isActiveSafetyConcern(text)) {");
-  const aiCallAt = serverSource.indexOf("const rawAiReply = await ai.getReply");
+  const aiCallAt = serverSource.indexOf("const rawAiReply = await modelGetReply");
   const replyAt = serverSource.indexOf("let reply = isFirstMessage && !flagged");
 
   assert.ok(urgentBranchAt >= 0, "urgent deterministic branch should exist");
