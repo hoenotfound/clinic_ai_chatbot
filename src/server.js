@@ -58,7 +58,7 @@ const { resolveNeutroSubsequentPricing } = require("./services/neutroSubsequentP
 const {selectVerifiedSpecialReply}=require("./utils/verifiedSpecialReply");
 const { resolveRepeatVisitPriceReply, resolveRegularPriceReply } = require("./utils/repeatVisitPriceReply");
 const { appendRequestedBusinessFacts,correctUnsupportedBranchReply,
-  confirmedSingleBranchLocationAnswer, verifyLocationDraft, isBusinessLocationQuestion } =
+  confirmedSingleBranchLocationAnswer, verifyLocationDraft, isBusinessLocationQuestion, confirmedBusinessHoursAnswer, verifyBusinessHoursDraft } =
   require("./utils/verifiedPricingBusinessFacts");
 const { administrativeReviewReply,
   isStandalonePriceQuestion: isStandaloneNeutroPriceQuestion } =
