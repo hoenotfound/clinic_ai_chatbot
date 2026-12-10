@@ -558,8 +558,24 @@ function routineReviewTextOnlyState(evidence,reply){
     details:null,clinicalAcknowledgement:null,reviewContinuationTextOnly:true};
 }
 function createReplyOverrideAudit(log=console.info) {
-  const reasons=new Set(), suppressed=new Set();
+  const reasons=new Set(), suppressed=new Set(), modelReplies=new Set();
+  let modelCalls=0;
   return {
+    // Track actual provider-authored text for this inbound only, before
+    // downstream formatters mutate it. No rejected draft is restored here.
+    modelText(value){if(typeof value==="string"&&value.trim())modelReplies.add(value.trim());},
+    modelAuthored(value){return typeof value==="string"&&modelReplies.has(value.trim());},
+    wrapModel(getReply,parseReply){
+      return async(...args)=>{
+        modelCalls++;
+        const raw=await getReply(...args);
+        const parsed=parseReply(raw);
+        if(parsed?.structured===true&&typeof parsed.text==="string"&&parsed.text.trim())
+          modelReplies.add(parsed.text.trim());
+        return raw;
+      };
+    },
+    modelCallCount(){return modelCalls;},
     suppressed(reason){suppressed.add(reason);},
     change(reason,before,after){if(typeof before==="string"&&typeof after==="string"&&before!==after)reasons.add(reason);return after;},
     note(reason){reasons.add(reason);},
@@ -570,6 +586,47 @@ function createReplyOverrideAudit(log=console.info) {
       log("[Reply authority] "+JSON.stringify({contactId,inboundId,reasons:[...reasons],...(suppressed.size?{suppressed:[...suppressed]}:{}),changed,outcome}));
     }
   };
+}
+// One outbound wording boundary. The existing handlers validate facts,
+// review and actions; their references are not automatically sendable.
+// Operator-authored copy and mandatory safety messages are explicit
+// exceptions, not ordinary conversational overrides.
+function modelOwnedOutgoingDecision({config,audit,reply,language,exception=false}={}){
+  if(!usesNaturalReplyAuthority(config))return "legacy";
+  if(!String(reply||"").trim())return "hold";
+  if(require("./replyLanguageGuard").clearReplyLanguageMismatch(reply,language))return "hold";
+  if(exception)return "configured_or_required";
+  return audit?.modelAuthored?.(reply)===true?"model":"hold";
+}
+async function finalizeModelOwnedWording({config,audit,reply,language,exception=false,
+  canSend,getReply,parseReply,customerText,contactId,channel,validate}={}){
+  const source=modelOwnedOutgoingDecision({config,audit,reply,language,exception});
+  if(source!=="hold")return {reply,source};
+  if(!usesNaturalReplyAuthority(config)||!String(reply||"").trim()||
+    require("./replyLanguageGuard").clearReplyLanguageMismatch(reply,language)||
+    audit?.modelCallCount?.()>=2||typeof getReply!=="function"||
+    typeof parseReply!=="function"||typeof validate!=="function"||
+    (canSend&&canSend()!==true)||isActiveSafetyConcern(customerText)||
+    isExplicitStaffRequest(customerText)||hasClinicalMediaRisk(customerText))
+    return {reply:null,source:"staff_review_no_safe_model"};
+  // A replacement may contain verified facts but may not be released as
+  // model wording. Ask once for an equivalent text-only answer. No new
+  // action authority is accepted; no deterministic fallback is sent.
+  try{
+    const parsed=parseReply(await getReply([{role:"user",content:String(customerText||"")}],{
+      contactId,channel,replyLanguage:language,isFirstMessage:false,generateFirstIntro:false,
+      verifiedCopyContext:{kind:"final_reply",reference:String(reply).trim()}
+    }));
+    const draft=String(parsed?.text||"").trim();
+    if((!canSend||canSend()===true)&&
+      require("./verifiedCopyPersonalization").validTextOnlyCopy(parsed)&&
+      !require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language)&&
+      validate(draft)===true){
+      audit?.modelText?.(draft);
+      return {reply:draft,source:"model_regenerated"};
+    }
+  }catch(error){/* The persisted staff task owns an unsafe or unavailable answer. */}
+  return {reply:null,source:"staff_review_no_safe_model"};
 }
 // Reuse a confirmed clinical-review veto only for this inbound turn.
 // Never cache clearance or an unavailable read.
@@ -654,4 +711,4 @@ async function persistSalesFollowUpIntent({contactId,inboundId,customerText,inte
     throw error;
   }finally{client.release();}
 }
-module.exports={recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,routineUnknownReview,selectReviewDraft,resolveReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};
+module.exports = {modelOwnedOutgoingDecision,finalizeModelOwnedWording,recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,routineUnknownReview,selectReviewDraft,resolveReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};
