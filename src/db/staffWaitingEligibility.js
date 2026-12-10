@@ -21,6 +21,8 @@ function staffWaitingOwnershipSql(waitingAlias) {
         OR (c.needs_attention=true AND (
           c.attention_reason='Flagged by staff.'
           OR c.attention_reason LIKE 'Urgent safety message%'
+           OR c.attention_reason='Message may need human attention (auto-detected safety/handoff phrase).'
+           OR c.attention_reason LIKE 'Booking ready:%'
           OR c.attention_reason LIKE 'Delivery failed:%'
           OR c.attention_reason LIKE 'Delivery unconfirmed:%'
         )))
