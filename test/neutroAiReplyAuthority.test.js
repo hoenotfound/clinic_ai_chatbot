@@ -1055,6 +1055,7 @@ test("actual server final wording boundary holds backend output and never bypass
    require:path=>require(path.replace("./utils/","../src/utils/")),replyOverrideAudit:audit,mediaLanguage:"en",channel:"whatsapp",
    text:"How much?",contact:{id:5},savedInbound:{id:42},details:null,appointmentTurnContext:null,history:[],commercialHistory:[{role:"user",content:"How much?"}],reviewCorrectionInput:null,
    confirmedSingleBranchLocationAnswer:()=>null,confirmedBusinessHoursAnswer:()=>null,
+   reviewContinuationTextOnly:false,verifiedPricingNonPriceGuidance:null,pelvicPackageComparison:null,comboOfferDecision:null,repeatVisitPriceReply:null,isBusinessLocationQuestion:()=>false,
    naturalAppointmentReplyConflict:()=>null,unsupportedSlotLimitClaim:()=>false,validatedOrdinaryQuote:null,
    verifiedUnquotedPricingReply:null,originalModelReply:null,wasFirstMessage:false,
    contactsRepo:{setAiReviewAttention:async()=>{reviews++;return {ai_review_id:1};}}};
