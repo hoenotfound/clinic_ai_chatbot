@@ -90,7 +90,7 @@ const { categorizeAiReview, hasClinicalMediaRisk, isUrinaryLeakageConcern,
   require("./utils/aiReviewPolicy");
 const { isComplimentaryAssessmentFeeQuestion, complimentaryAssessmentFeeReply, ambiguousAssessmentOrTreatmentFeeReply, unresolvedIntroAssessmentPriceReference, introAssessmentPriceClarification } = require("./utils/complimentaryAssessmentExperience");
 const { isUnanswerableCustomerReply, isIncompleteAnswer } = require("./utils/aiSilentReviewPolicy");
-const {recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,resolveReviewAcknowledgement,canHonorNoReply,salesFollowUpIntent,persistSalesFollowUpIntent,createReplyOverrideAudit,createClinicalReviewEvidenceReader}=require("./utils/neutroAiReplyAuthority");
+const {recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,resolveReviewAcknowledgement,canHonorNoReply,salesFollowUpIntent,persistSalesFollowUpIntent,createReplyOverrideAudit,createClinicalReviewEvidenceReader,modelOwnedOutgoingDecision,finalizeModelOwnedWording}=require("./utils/neutroAiReplyAuthority");
 const { resolveNeutroFacialDeviceReview } = require("./utils/neutroFacialDeviceReview");
 const { isSimpleGreeting, safeGreetingReply } = require("./utils/simpleGreetingReviewRecovery");
 const { planNeutroReviewContinuation, nonUrgentUrinaryAcknowledgement } =
@@ -1542,6 +1542,7 @@ async function processIncomingMessage(
     let aiReply;
     const naturalReplyAuthority=usesNaturalReplyAuthority(clinicConfig);
     const replyOverrideAudit=createReplyOverrideAudit();
+    const modelGetReply=replyOverrideAudit.wrapModel(ai.getReply,parseAiReplyResult);
     const readRoutineReviewEvidence=createClinicalReviewEvidenceReader(
       ()=>contactsRepo.getTcmReviewEvidence(contact.id,savedInbound.id),
       {reuseVeto:naturalReplyAuthority}
@@ -1685,7 +1686,7 @@ async function processIncomingMessage(
         const selected=resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" ? await personalizeNeutralReply({
           config:clinicConfig,kind:"recovery_other",history:replyHistory,customerText:text,
           language:mediaLanguage,channel,contactId:contact.id,fallback:recoveryFallback,
-          getReply:ai.getReply,parseReply:parseAiReplyResult,priorClinicalContext,
+          getReply:modelGetReply,parseReply:parseAiReplyResult,priorClinicalContext,
         }) : {reply:recoveryFallback,source:"fallback"};
         aiReply=selected.reply;
         if(selected.source==="model"){
@@ -1722,7 +1723,7 @@ async function processIncomingMessage(
               const reference=ensureVerifiedPriceReply({...quoteInput,reply:aiReply}).reply;
               const selected=await personalizeVerifiedCopy({config:clinicConfig,kind:"numbered_price",
                 reference,history:replyHistory,customerText:text,language:mediaLanguage,channel,contactId:contact.id,
-                getReply:ai.getReply,parseReply:parseAiReplyResult,priorClinicalContext,canSend:canSendAutomatedReply,
+                getReply:modelGetReply,parseReply:parseAiReplyResult,priorClinicalContext,canSend:canSendAutomatedReply,
                 isCurrent:()=>approvedPackagePricesCurrent(decision,clinicConfig.promotions,Date.now()),
                 validate:draft=>{
                   const checked=ensureVerifiedPriceReply({...quoteInput,reply:draft});
@@ -1749,7 +1750,7 @@ async function processIncomingMessage(
           const reference=fixedAdFirstReply.reply;
           const selected=await personalizeVerifiedCopy({config:clinicConfig,kind:"ad_opening",reference,
             history:replyHistory,customerText:text,language:mediaLanguage,channel,contactId:contact.id,
-            getReply:ai.getReply,parseReply:parseAiReplyResult,priorClinicalContext,canSend:canSendAutomatedReply,
+            getReply:modelGetReply,parseReply:parseAiReplyResult,priorClinicalContext,canSend:canSendAutomatedReply,
             isCurrent:()=>refreshVerifiedAdOpening({opening:fixedAdFirstReply,config:clinicConfig.adFirstReply,
               services:clinicConfig.services,language:mediaLanguage}).status==="unchanged"});
           if(selected.source==="model"){
@@ -1796,7 +1797,7 @@ async function processIncomingMessage(
           const selected=await personalizeNeutralReply({
             config:clinicConfig,kind:"language_preference",history:replyHistory,customerText:text,
             language:mediaLanguage,channel,contactId:contact.id,fallback:aiReply,
-            getReply:ai.getReply,parseReply:parseAiReplyResult,priorClinicalContext,
+            getReply:modelGetReply,parseReply:parseAiReplyResult,priorClinicalContext,
           });
           aiReply=selected.reply;
           if(selected.source==="model"){
@@ -1835,7 +1836,7 @@ async function processIncomingMessage(
             hasCampaignConversation(commercialHistory) && stillDiscussingCampaign(commercialHistory,text) &&
             !campaignHasVerifiedNewService({history:commercialHistory,customerText:text,services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,resolveService:safeServiceFromCustomer}) ? campaignDay() : null,
         };
-        const rawAiReply = await ai.getReply(modelReplyHistory, replyOptions);
+        const rawAiReply = await modelGetReply(modelReplyHistory, replyOptions);
         let parsedReply = parseAiReplyResult(rawAiReply);
         // One bounded regeneration of an unusable normal draft. Keep the
         // same trusted history and full downstream validation; never retry
@@ -1845,7 +1846,7 @@ async function processIncomingMessage(
           !isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&
           isIncompleteAnswer(parsedReply.text,text)&&(!canSendAutomatedReply||canSendAutomatedReply())){
           try{
-            const retry=parseAiReplyResult(await ai.getReply(modelReplyHistory,{...replyOptions,incompleteAnswerRecovery:true}));
+            const retry=parseAiReplyResult(await modelGetReply(modelReplyHistory,{...replyOptions,incompleteAnswerRecovery:true}));
             if(retry.structured===true&&!isIncompleteAnswer(retry.text,text)){
               parsedReply=retry;
               replyOverrideAudit.note("incompleteModelAnswerRegenerated");
@@ -1861,7 +1862,7 @@ async function processIncomingMessage(
           const conflict=naturalAppointmentReplyConflict(parsedReply.text,appointmentTurnContext,parsedReply.details||{});
           if(conflict&&(!canSendAutomatedReply||canSendAutomatedReply())){
             try{
-              const retry=parseAiReplyResult(await ai.getReply(modelReplyHistory,{
+              const retry=parseAiReplyResult(await modelGetReply(modelReplyHistory,{
                 ...replyOptions,appointmentReplyCorrection:true,generateFirstIntro:false
               }));
               if(retry.structured===true&&retry.text&&
@@ -1906,7 +1907,7 @@ async function processIncomingMessage(
         // downstream booking, clinical, pricing and takeover safeguards.
         const languageCheckedReply = await correctReplyLanguage(
           parsedReply, modelReplyHistory, {...replyOptions,preserveNaturalReply:naturalReplyAuthority}, {
-            getReply: ai.getReply,
+            getReply: modelGetReply,
             parseReply: parseAiReplyResult,
             onCorrectionError: (error) => console.warn(
               "[Reply language] correction rejected contact=" + contact.id +
@@ -2155,7 +2156,7 @@ async function processIncomingMessage(
         const greeting=resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" ? await personalizeNeutralReply({
           config:clinicConfig,kind:"greeting",history:replyHistory,customerText:text,
           language:mediaLanguage,channel,contactId:contact.id,fallback:greetingFallback,
-          getReply:ai.getReply,parseReply:parseAiReplyResult,priorClinicalContext,
+          getReply:modelGetReply,parseReply:parseAiReplyResult,priorClinicalContext,
         }) : {reply:greetingFallback,source:"fallback"};
         aiReply = replyOverrideAudit.change("safeGreetingReply",aiReply,greeting.reply);
         if(greeting.source==="model"){
@@ -3171,7 +3172,7 @@ async function processIncomingMessage(
            services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases})==="quoted"){
         const selected=await personalizeVerifiedCopy({config:clinicConfig,kind:"numbered_price",
           reference:priced.reply,history:reviewCorrectionInput.history,customerText:text,
-          language:mediaLanguage,channel,contactId:contact.id,getReply:ai.getReply,
+          language:mediaLanguage,channel,contactId:contact.id,getReply:modelGetReply,
           parseReply:parseAiReplyResult,priorClinicalContext,canSend:canSendAutomatedReply,
           isCurrent:()=>approvedPackagePricesCurrent(approvedPricingDecision,clinicConfig.promotions,Date.now()),
           validate:draft=>{
@@ -3723,7 +3724,7 @@ async function processIncomingMessage(
           now:Date.parse(savedInbound.created_at)||Date.now()});
         const recovered=await resolveRoutineReviewReply({plan,parsed:acceptedSalesDecision,language:mediaLanguage,
           modelWordingOnly:independentPriceReview,
-          regenerate:reviewCorrectionInput ? async(facts)=>parseAiReplyResult(await ai.getReply(
+          regenerate:reviewCorrectionInput ? async(facts)=>parseAiReplyResult(await modelGetReply(
             reviewCorrectionInput.history,{...reviewCorrectionInput.options,routineReviewCorrection:kind,
               routineReviewFacts:facts.reply})) : null});
         if(independentPriceReview && recovered &&
@@ -3829,7 +3830,7 @@ async function processIncomingMessage(
           fallback:clinicalAcknowledgement,requiredSafetyText,
           regenerate:reviewCorrectionInput && (!canSendAutomatedReply || canSendAutomatedReply())
             ? async()=>{
-              const correctedRaw=await ai.getReply(reviewCorrectionInput.history,{
+              const correctedRaw=await modelGetReply(reviewCorrectionInput.history,{
                 ...reviewCorrectionInput.options,reviewReplyCorrection:category,
                 reviewDraftCandidate:languageCheckedModelReply||null,
               });
@@ -3842,6 +3843,15 @@ async function processIncomingMessage(
       if((knownPriceReview || modelPricingIntent?.currentRoutinePriceReview) && !recordedReview?.ai_review_id)
         clinicalAcknowledgement=null;
       replyOverrideAudit.note("staff_review_"+category);
+      // Only model-authored ordinary acknowledgments reach the provider.
+      // Required specialty clinical guidance is deliberately retained.
+      if(naturalReplyAuthority && clinicalAcknowledgement &&
+        modelOwnedOutgoingDecision({config:clinicConfig,audit:replyOverrideAudit,reply:clinicalAcknowledgement,
+          language:mediaLanguage,exception:Boolean(urgentSafety||keywordReason||isActiveSafetyConcern(text)||
+            (category==="clinical"&&(isBreastLumpConcern(text)||rm68ClinicalConcern||isUrinaryLeakageConcern(text))))})==="hold"){
+        clinicalAcknowledgement=null;
+        replyOverrideAudit.note("review_non_model_wording_held");
+      }
       if (clinicalAcknowledgement) {
         if (clearReplyLanguageMismatch(clinicalAcknowledgement,mediaLanguage)) {
           clinicalAcknowledgement = urgentSafety
@@ -4566,6 +4576,44 @@ async function processIncomingMessage(
       replyOverrideAudit.note("incompleteFinalAnswerStaffReview");
       replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"review_required"});
       return {wasFirstMessage,keywordReason};
+    }
+    // One final authorship check, after existing factual/action guards.
+    // Never restore a draft rejected by those guards. An operator-approved
+    // opening, genuine handoff or mandatory opt-out message is not an AI
+    // conversation rewrite. All other changed wording is model-owned.
+    if(naturalReplyAuthority&&!flagged&&!urgentSafety&&!keywordReason&&!marketingStopQuestion){
+      const reference=reply;
+      const quoteContext={promotions:clinicConfig.promotions,services:clinicConfig.services,
+        serviceAliases:clinicConfig.serviceAliases};
+      const priceDecision=approvedPricingDecision?.prices?.length?approvedPricingDecision:null;
+      const expectedQuote=priceDecision?finalApprovedQuoteStatus(reference,priceDecision,quoteContext):null;
+      const chosen=await finalizeModelOwnedWording({config:clinicConfig,audit:replyOverrideAudit,
+        reply:reference,language:mediaLanguage,exception:Boolean(fixedAdFirstReply&&!verifiedAdOpeningUnavailable&&
+          reference===fixedAdFirstReply.reply),
+        canSend:canSendAutomatedReply,getReply:modelGetReply,parseReply:parseAiReplyResult,
+        customerText:text,channel,contactId:contact.id,
+        validate:draft=>{
+          if(!require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(draft,reference,mediaLanguage))return false;
+          if(naturalAppointmentReplyConflict(draft,appointmentTurnContext,details||{})||
+            unsupportedSlotLimitClaim(draft,text,(Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),new Date(savedInbound.created_at||Date.now())))return false;
+          if(priceDecision && (!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now())||
+              finalApprovedQuoteStatus(draft,priceDecision,quoteContext)!==expectedQuote||
+              expectedQuote==="unverified"))return false;
+          return true;
+        }});
+      if(!chosen.reply){
+        await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),"information",{unansweredOnly:true});
+        replyOverrideAudit.note("final_non_model_wording_held");
+        replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"review_required"});
+        return {wasFirstMessage,keywordReason};
+      }
+      if(chosen.reply!==reply){
+        reply=chosen.reply;
+        // Force fresh final media validation against the exact sent text.
+        validatedOrdinaryQuote=null;
+        if(verifiedUnquotedPricingReply===reference)verifiedUnquotedPricingReply=reply;
+        replyOverrideAudit.note("final_model_wording_regenerated");
+      }
     }
     // The normal final quote validator has run. Existing unresolved clinical
     // review remains a text-only constraint, not a price authorization.
