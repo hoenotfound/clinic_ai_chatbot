@@ -3746,12 +3746,13 @@ async function processIncomingMessage(
     // Only a still-unresolved, independently established price needs an
     // information review. Let all special price/assessment and clinical
     // branches above complete first; never take over a staff-managed chat.
-    if(unresolvedKnownPrice && !flagged&&!bookingReady&&!urgentSafety&&!keywordReason&&
+    const knownPriceReview=Boolean(unresolvedKnownPrice && !flagged&&!bookingReady&&!urgentSafety&&!keywordReason&&
        !marketingStopQuestion&&!isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&
        !hasClinicalMediaRisk(text)&&!approvedPricingDecision&&!staffPriceConflict&&
        !unresolvedAssessmentPrice&&!fixedAdFirstReply&&!twoTreatmentQuote&&!comboOfferDecision&&
        !repeatVisitPriceReply&&!pelvicPackageComparison&&!regularPriceReply&&
-       reply===unresolvedKnownPrice.reply){
+       reply===unresolvedKnownPrice.reply);
+    if(knownPriceReview){
       flagged=true;reviewRequired=true;reviewType="information";
       clinicalAcknowledgement=unresolvedKnownPrice.reply;
       modelPricingIntent={structured:true,outcome:"review_required",reviewType:"information"};
@@ -3768,10 +3769,14 @@ async function processIncomingMessage(
         (languageReviewRequired && reviewType==="information"))});
       const recordedReview=await contactsRepo.setAiReviewAttention(
         contact.id, savedInbound.id,
-        String(text || "Unanswered customer question").slice(0, 350),
-        category
+        (knownPriceReview ? unresolvedKnownPrice.treatment + ": " + String(text||"") :
+          String(text || "Unanswered customer question")).slice(0,350),
+        category,
+        ...(knownPriceReview?[{unansweredOnly:true}]:[])
       );
-      if(naturalReplyAuthority && recordedReview?.ai_review_id && !keywordReason && !urgentSafety &&
+      // A verified pending-price acknowledgment needs no second rewrite.
+      // The durable review and fresh ownership check still precede delivery.
+      if(!knownPriceReview && naturalReplyAuthority && recordedReview?.ai_review_id && !keywordReason && !urgentSafety &&
          !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text) &&
          !marketingStopQuestion && !isDefiniteAppointmentCancellation(text)){
         const structuredReview=modelPricingIntent?.structured===true &&
@@ -3804,7 +3809,7 @@ async function processIncomingMessage(
         clinicalAcknowledgement=selected.reply;
         replyOverrideAudit.note("review_acknowledgement_"+selected.source);
       }
-      if(unresolvedKnownPrice && category==="information" && !recordedReview?.ai_review_id)
+      if(knownPriceReview && !recordedReview?.ai_review_id)
         clinicalAcknowledgement=null;
       replyOverrideAudit.note("staff_review_"+category);
       if (clinicalAcknowledgement) {
