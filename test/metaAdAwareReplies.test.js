@@ -242,7 +242,7 @@ test("server verifies creative Meta context before it can drive result media", (
     "metaAdCreativeService = resolveMetaAdCreativeService(",
     loadAt
   );
-  const replyAt = serverSource.indexOf("const rawAiReply = await ai.getReply(", verifyAt);
+  const replyAt = serverSource.indexOf("const rawAiReply = await modelGetReply(", verifyAt);
   const resultAt = serverSource.indexOf("resolveResultMediaForReply({", replyAt);
 
   assert.ok(loadAt >= 0, "server should load Meta ad reply context");
