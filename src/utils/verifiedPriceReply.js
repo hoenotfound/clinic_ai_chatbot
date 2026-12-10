@@ -1060,7 +1060,8 @@ function ensureVerifiedPriceReply({
   // that the configured formatter presents. Do not approve a bare amount
   // as equivalent when any of those facts cannot be independently parsed.
   const completeNumberedTerms=!["numbered_price_menu","customer_engaged_single_offer"].includes(pricingDecision?.source) ||
-    prices.every(p=>!p.title&&!p.afterVoucher&&p.sessionsIncluded==null);
+    prices.every(p=>(!p.title || (pricingDecision.source==="customer_engaged_single_offer" && p.name==="Main offer"))&&
+      !p.afterVoucher&&p.sessionsIncluded==null);
   const preservedModelQuote = aiLed && canPreserveCompleteQuote && completeNumberedTerms &&
     (pricingDecision.source === "model_led_customer_context" ||
       (preserveNaturalReply && ["customer_current_offer","current_customer",
