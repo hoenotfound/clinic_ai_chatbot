@@ -1,7 +1,7 @@
 "use strict";
 const test=require("node:test");
 const assert=require("node:assert/strict");
-const {resolveEngagedSingleServicePrice,isolatedVerifiedAmountQuestion,resolveModelLedPricingDecision,shouldApplyModelLedPricing}=require("../src/utils/aiPricingIntentDecision");
+const {resolveEngagedSingleServiceContext,resolveEngagedSingleServicePrice,isolatedVerifiedAmountQuestion,resolveModelLedPricingDecision,shouldApplyModelLedPricing}=require("../src/utils/aiPricingIntentDecision");
 const {resolveApprovedPricingAssessment}=require("../src/utils/approvedPricingDecision");
 const {ensureVerifiedPriceReply}=require("../src/utils/verifiedPriceReply");
 const {finalizePricingMediaAuthority}=require("../src/utils/finalPricingMediaAuthority");
@@ -75,6 +75,7 @@ test("Context repair cannot turn unknown photos, actual competing offers, refusa
   modify(6,["assistant","3D 小颜术 Before & After",{verifiedOutboundImageUrl:"https://example.test/other"}]),
   modify(6,["assistant",entries[6][1],{...entries[6][2],pricingDeliveredBotMessage:false}]),
   modify(4,["assistant",entries[4][1]+"\n另外也可以选择产后调理。"]),
+  modify(4,["assistant",entries[4][1].replace("肌肉紧绷或产后调理呢","肌肉紧绷或想做产后调理呢")]),
   modify(8,["assistant","你可以单独预约免费的1对1身体评估+体验，正式疗程另外收费。"]),
   modify(8,["assistant","也可以做3D 小颜术。"]),
   modify(8,["assistant","[Verified STAFF message] 价格还需要确认",{pricingStaffAuthored:true}]),
@@ -93,4 +94,26 @@ test("Context repair cannot turn unknown photos, actual competing offers, refusa
  for(const guard of [{flagged:true},{bookingReady:true},{keywordReason:"staff"},{marketingStopQuestion:true}]){
   assert.equal(resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:decision,...guard}).decision,null);
  }
+});
+
+test("A known treatment without a verified offer remains a known topic, never a pricing or media authorization",()=>{
+ const input=options(entries,{promotions:[]});
+ assert.equal(resolveEngagedSingleServiceContext(input)?.treatment,pulse);
+ assert.equal(resolveEngagedSingleServicePrice(input),null);
+ const args={...input,treatment:null,pricingDecision:null,priceRequested:true,
+  allowContinuedPriceContext:true,preserveNaturalReply:true,aiFirstReplyAuthority:true,language:"zh"};
+ const natural="脉冲波调理的价格我帮你跟门店确认一下哦 😊";
+ const reply=ensureVerifiedPriceReply({...args,reply:natural});
+ assert.equal(reply.reply,natural);
+ assert.equal(reply.restored,false);
+ for(const bad of ["请问你想了解哪项疗程的价格呢？","脉冲波调理是 RM999","你想先安排过来体验看看吗？"]){
+  const out=ensureVerifiedPriceReply({...args,reply:bad});
+  assert.match(out.reply,/脉冲波调理/);
+  assert.match(out.reply,/确认/);
+  assert.doesNotMatch(out.reply,/RM999|哪项疗程/);
+ }
+ const media=finalizePricingMediaAuthority({authorityRequired:true,approvedDecision:null,reply:reply.reply,promotions:[],now});
+ assert.equal(media.decision,null);
+ const ambiguous=entries.map((row,i)=>i===8?["assistant","你可以单独预约免费的1对1身体评估+体验，正式疗程另外收费。"]:row);
+ assert.equal(resolveEngagedSingleServiceContext(options(ambiguous,{promotions:[]})),null);
 });
