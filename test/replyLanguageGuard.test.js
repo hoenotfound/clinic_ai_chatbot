@@ -293,7 +293,7 @@ test("a simple language-only request bypasses the model while retaining safety g
   assert.match(src, /preference acknowledged without AI handoff/);
   const userStaff = src.indexOf("} else if (isExplicitStaffRequest(text))");
   const language = src.indexOf("} else if (isGreetingOrLanguageOnly(text)");
-  const model = src.indexOf("const rawAiReply = await ai.getReply(modelReplyHistory");
+  const model = src.indexOf("const rawAiReply = await modelGetReply(modelReplyHistory");
   assert.ok(userStaff > 0 && language > userStaff && language < model);
 });
 
@@ -309,7 +309,7 @@ test("already flagged clinical review does not request a second model response",
 
 test("actual reply correction runs ahead of downstream pricing, booking and outbound guards", () => {
   const src = fs.readFileSync(path.join(__dirname, "../src/server.js"), "utf8");
-  const draft = src.indexOf("const rawAiReply = await ai.getReply(modelReplyHistory");
+  const draft = src.indexOf("const rawAiReply = await modelGetReply(modelReplyHistory");
   const guard = src.indexOf("const languageCheckedReply = await correctReplyLanguage(");
   const assembled = src.indexOf("let reply = isFirstMessage && !flagged");
   const sent = src.indexOf("const sendOutcome = await sendTrackedText(");
