@@ -632,7 +632,24 @@ function normalizeReplyCorrectionContext(input){
         return [day,entry&&typeof entry==="object"?{open:clean(entry.open,12),close:clean(entry.close,12)}:null];
       })):null
   }:null;
-  return {reasons,pricing,location,routine,requiresInformationReview:input.requiresInformationReview===true};
+  // Only verified special-offer facts; never pass the composed reply.
+  const special=input.special;
+  const amount=v=>Number.isSafeInteger(v)&&v>=0?v:null;
+  const specialOffer=special&&["pelvic","combo","subsequent"].includes(special.kind)?{
+    kind:special.kind,treatment:clean(special.treatment),mode:clean(special.mode,40),
+    price:clean(special.price,40),durationMinutes:amount(special.durationMinutes),
+    durationRequired:special.durationRequired===true,
+    complimentaryMeridianHour:special.complimentaryMeridianHour===true,
+    individualPrices:(Array.isArray(special.individualPrices)?special.individualPrices:[]).slice(0,4).map(p=>({
+      name:clean(p?.name),price:clean(p?.price,40),firstTrial:p?.firstTrial===true
+    })),
+    verifiedPackages:(Array.isArray(special.verifiedPackages)?special.verifiedPackages:[]).slice(0,8).map(p=>({
+      name:clean(p?.name),price:typeof p?.price==="number"?amount(p.price):clean(p?.price,40),
+      title:clean(p?.title),includedItems:(Array.isArray(p?.includedItems)?p.includedItems:[]).slice(0,24).map(v=>clean(v,300)).filter(Boolean),
+      money:p?.money?{offer:amount(p.money.offer),normal:amount(p.money.normal),voucher:amount(p.money.voucher),afterVoucher:p.money.afterVoucher===true}:null
+    }))
+  }:null;
+  return {reasons,pricing,location,routine,special:specialOffer,requiresInformationReview:input.requiresInformationReview===true};
 }
 function modelOwnedOutgoingDecision({config,audit,reply,language,exception=false}={}){
   if(!usesNaturalReplyAuthority(config))return "legacy";
