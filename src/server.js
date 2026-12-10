@@ -923,6 +923,7 @@ async function processIncomingMessage(
       const actionable=manualOnlySecondaryAttention(incoming.text,{receivedAt:savedInbound.created_at||Date.now()});
       let staffDisposition="no_actionable_enquiry";
       if(actionable && (actionable.kind==="urgent" ||
+          incoming.attribution?.source==="meta_ads" ||
           await contactsRepo.hasManualAttentionAdEvidence(contact.id))){
         if(await messagesRepo.hasStaffReplyAfter(contact.id,savedInbound.id)){
           staffDisposition="staff_already_replied";
@@ -1315,6 +1316,7 @@ async function processIncomingMessage(
       // Preserve safety and existing explicit staff tasks; never change mode.
       if(channel==="whatsapp" && isNeutroAttentionScope(contact,clinicConfig,process.env) &&
           !urgentSafety && !isActiveSafetyConcern(text) &&
+          incoming.attribution?.source!=="meta_ads" &&
           !await contactsRepo.hasManualAttentionAdEvidence(contact.id)) {
         return {wasFirstMessage,keywordReason};
       }
