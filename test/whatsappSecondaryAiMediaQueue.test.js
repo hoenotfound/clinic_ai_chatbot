@@ -805,6 +805,7 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
   const messageRepo={wasMediaRecentlySent:async()=>duplicate,wasPromoRecentlySent:async()=>duplicate,
     hasUnconfirmedMediaDelivery:async()=>unconfirmed};
   const context={Date,reply,text,channel:"whatsapp",mediaLanguage:language,clinicConfig,commercialHistory,
+   naturalReplyAuthority:true,
    contact:{id:21},savedInbound:{id:41},wasFirstMessage:false,keywordReason:null,marketingStopQuestion:optOut,
    fixedAdFirstReply:null,rm68CampaignContinuationTextOnly:false,rm68RecoveredOpening:null,urgentSafety:false,reviewContinuationTextOnly:textOnly,
    repeatVisitPriceReply:null,pelvicPackageComparison:null,twoTreatmentQuote:null,comboOfferDecision:null,
