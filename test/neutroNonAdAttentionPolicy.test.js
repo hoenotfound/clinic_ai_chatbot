@@ -5,6 +5,7 @@ const fs=require("node:fs");
 const vm=require("node:vm");
 const path=require("node:path");
 const {is131060Message}=require("../src/services/whatsapp131060Recovery");
+const {silentNeutro131060,unreadableOriginSql,attentionAdEvidenceSql}=require("../src/utils/neutroAttentionPolicy");
 const {manualOnlySecondaryAttention}=require("../src/utils/manualOnlySecondaryAttention");
 const server=fs.readFileSync(path.join(__dirname,"../src/server.js"),"utf8");
 const repo=fs.readFileSync(path.join(__dirname,"../src/db/contactsRepo.js"),"utf8");
@@ -19,7 +20,7 @@ test("Neutro 131060 is Inbox-visible without creating an AI review or Telegram a
     const result=await vm.runInNewContext("(async()=>{"+block+"})()",{
       incoming:{channel:"whatsapp",unsupportedType:"unsupported",unsupportedErrors:[{code}]},
       contact:{id:1,whatsapp_sender_key:sender},
-      clinicConfig:{},is131060Message,unsupportedType:"unsupported",channel:"whatsapp",
+      clinicConfig:{},is131060Message,silentNeutro131060,unsupportedType:"unsupported",channel:"whatsapp",
       secondaryInboxOnly:false,secondaryAiConversation:recovery,
       recoveryActivation:()=>recovery,process:{env:{}},RECOVERY_DELAY_MS:0,
       setTimeout:fn=>fn(),canSend131060Recovery:async()=>true,
@@ -45,7 +46,7 @@ test("manual attention uses the same sender-bound unverified-origin evidence as 
   const end=repo.indexOf("async function setAttention(",start);
   assert.ok(start>=0&&end>start);
   let sql;
-  const check=vm.runInNewContext(repo.slice(start,end)+"\nhasManualAttentionAdEvidence;",{});
+  const check=vm.runInNewContext(repo.slice(start,end)+"\nhasManualAttentionAdEvidence;",{unreadableOriginSql,attentionAdEvidenceSql});
   for(const retain of [true,false]){
     const result=await check(12,{database:{query:async(q,args)=>{
       sql=q;assert.equal(args[0],12);return {rows:[{retain_attention:retain}]};
