@@ -4629,14 +4629,26 @@ async function processIncomingMessage(
           pricing:priceDecision?{treatment:priceDecision.treatment,status:livePrice?expectedQuote:"stale",
             packages:livePrice?priceDecision.prices:[]}:null,
           location:locationFacts,routine:staleOrdinaryQuote?{priceStatus:"unknown",treatment:priceDecision.treatment}:
-            hoursFacts?{weeklyHours:clinicConfig.hours?.weekly}:null,requiresInformationReview:staleOrdinaryQuote},
+            hoursFacts?{weeklyHours:clinicConfig.hours?.weekly}:null,
+          special:priceDecision&&!livePrice?null:pelvicPackageComparison?{kind:"pelvic",...pelvicPackageComparison}:
+            comboOfferDecision?{kind:"combo",...comboOfferDecision}:
+            repeatVisitPriceReply?{kind:"subsequent",...repeatVisitPriceReply}:null,
+          requiresInformationReview:staleOrdinaryQuote},
         validate:draft=>{
           // Validate the actual outgoing text, not its authorship marker.
           if(naturalAppointmentReplyConflict(draft,appointmentTurnContext,details||{})||
             unsupportedSlotLimitClaim(draft,text,(Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),new Date(savedInbound.created_at||Date.now())))return false;
           if(staleOrdinaryQuote)
             return verifiedPendingPriceAcknowledgment(draft,priceDecision.treatment,mediaLanguage);
-          const equivalent=require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(draft,reference,mediaLanguage);
+          // All ordinary candidates pass the existing appointment, price and
+          // delivery-claim checks. For unchanged text, upstream validators
+          // have already reviewed the actual answer; no wording comparison.
+          const quoteGuard=guardUnfulfilledPriceQuote(draft,mediaLanguage,{validateMediaPromise:true});
+          if(quoteGuard.changed||quoteGuard.mediaChanged)return false;
+          if(priceDecision && (!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now())||
+              finalApprovedQuoteStatus(draft,priceDecision,quoteContext)!==expectedQuote||
+              expectedQuote==="unverified"))return false;
+          if(draft===reference)return true;
           const simpleQuote=priceDecision?.prices?.length &&
             priceDecision.prices.every(p=>!p.afterVoucher&&p.sessionsIncluded==null&&(!p.title||p.name==="Main offer"))&&
             expectedQuote==="quoted"&&
@@ -4663,17 +4675,17 @@ async function processIncomingMessage(
           const assessmentEquivalent=Boolean(!priceDecision&&!reviewContinuationTextOnly&&
             clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true&&
             verifiedComplimentaryAssessmentDraft(reference,mediaLanguage)&&verifiedComplimentaryAssessmentDraft(draft,mediaLanguage));
-          const locationEquivalent=Boolean(locationFacts&&!priceDecision&&
-            verifyLocationDraft(draft,locationFacts,{allowNeutralCourtesy:true})==="verified_address_only"&&
-            verifyLocationDraft(reference,locationFacts,{allowNeutralCourtesy:true})==="verified_address_only");
-          const hoursEquivalent=Boolean(hoursFacts&&!priceDecision&&
-            verifyBusinessHoursDraft(draft,hoursFacts,{allowNeutralCourtesy:true})&&
-            verifyBusinessHoursDraft(reference,hoursFacts,{allowNeutralCourtesy:true}));
-          if(!equivalent&&!claimEquivalent&&!locationEquivalent&&!hoursEquivalent&&!specialEquivalent&&!assessmentEquivalent)return false;
-          if(priceDecision && (!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now())||
-              finalApprovedQuoteStatus(draft,priceDecision,quoteContext)!==expectedQuote||
-              expectedQuote==="unverified"))return false;
-          return true;
+          // The existing resolvers establish a standalone administrative
+          // question; its answer is validated directly against clinic facts,
+          // not the rejected conversational wording.
+          const locationValid=Boolean(locationFacts&&!priceDecision&&
+            verifyLocationDraft(draft,locationFacts,{allowNeutralCourtesy:true})==="verified_address_only");
+          const hoursValid=Boolean(hoursFacts&&!priceDecision&&
+            verifyBusinessHoursDraft(draft,hoursFacts,{allowNeutralCourtesy:true}));
+          if(claimEquivalent||locationValid||hoursValid||specialEquivalent||assessmentEquivalent)return true;
+          // A changed mixed or otherwise unsupported answer has no complete
+          // independent fact contract yet. Fail closed on extra claims.
+          return require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(draft,reference,mediaLanguage);
         }});
       if(!chosen.reply){
         await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),"information",{unansweredOnly:true});
