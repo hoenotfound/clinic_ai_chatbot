@@ -1,4 +1,5 @@
 const { pool } = require("./db");
+const {unreadableOriginSql,attentionAdEvidenceSql}=require("../utils/neutroAttentionPolicy");
 const {verifiedStaffReplySql}=require("../utils/verifiedStaffReplySql");
 const {deliveryOnlyAttentionSql}=require("../utils/whatsappSecondaryDeliveryOnly");
 const { secondaryLegacyStaffCutoff } = require("../services/whatsappSecondaryLegacyStaffPolicy");
@@ -1315,39 +1316,12 @@ async function clearStaffAssistStateIfUnchanged(contact) {
 }
 
 // Reuse the same sender-bound unreadable-origin evidence as the Inbox badge.
-function recentUnreadableOriginSql() {
-  return `EXISTS (
-            SELECT 1 FROM messages unsupported
-            JOIN whatsapp_sender_message_context source_context
-              ON source_context.message_id=unsupported.id
-            JOIN whatsapp_sender_conversations source_conversation
-              ON source_conversation.id=source_context.conversation_id
-             AND source_conversation.sender_id=c.whatsapp_sender_id
-             AND source_conversation.contact_id=c.id
-             AND source_conversation.customer_wa_id=c.whatsapp_number
-             AND source_conversation.state='bound'
-            WHERE unsupported.contact_id=c.id
-              AND unsupported.role='user'
-              AND unsupported.source_created_at >= NOW()-INTERVAL '14 days'
-              AND unsupported.content LIKE '📎 [% sent a WhatsApp message that could not be displayed]'
-              AND NOT EXISTS (
-                SELECT 1 FROM whatsapp_sender_coexistence_history_messages historical
-                WHERE historical.message_id=unsupported.id
-              )
-)`;
-}
+function recentUnreadableOriginSql() { return unreadableOriginSql("c"); }
 
-// AI eligibility is not ad attribution: staff-owned and paused ad contacts
-// must retain attention. Missing/pruned error jobs do not erase unreadable
-// origin evidence. On DB errors the caller retries rather than guessing.
+// Independent of reply eligibility. Includes historical first-touch ad attribution.
 async function hasManualAttentionAdEvidence(contactId, { database = pool } = {}) {
   const result = await database.query(
-    `SELECT (EXISTS (
-      SELECT 1 FROM whatsapp_free_entry_referrals identified_ad
-      WHERE identified_ad.contact_id=c.id AND identified_ad.source_type='ad'
-        AND (NULLIF(BTRIM(identified_ad.meta_ad_id),'') IS NOT NULL
-          OR NULLIF(BTRIM(identified_ad.ctwa_clid),'') IS NOT NULL)
-    ) OR ${recentUnreadableOriginSql()}) AS retain_attention
+    `SELECT ${attentionAdEvidenceSql("c")} AS retain_attention
     FROM contacts c WHERE c.id=$1`, [contactId]);
   if (typeof result.rows?.[0]?.retain_attention !== "boolean")
     throw new Error("Manual attention ad evidence unavailable");
