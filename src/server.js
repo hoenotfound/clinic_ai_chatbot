@@ -3751,7 +3751,7 @@ async function processIncomingMessage(
        !hasClinicalMediaRisk(text)&&!approvedPricingDecision&&!staffPriceConflict&&
        !unresolvedAssessmentPrice&&!fixedAdFirstReply&&!twoTreatmentQuote&&!comboOfferDecision&&
        !repeatVisitPriceReply&&!pelvicPackageComparison&&!regularPriceReply&&
-       !rm68CampaignContinuationTextOnly&&reply===unresolvedKnownPrice.reply){
+       reply===unresolvedKnownPrice.reply){
       flagged=true;reviewRequired=true;reviewType="information";
       clinicalAcknowledgement=unresolvedKnownPrice.reply;
       modelPricingIntent={structured:true,outcome:"review_required",reviewType:"information"};
