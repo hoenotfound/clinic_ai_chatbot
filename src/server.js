@@ -3704,7 +3704,8 @@ async function processIncomingMessage(
           modelWordingOnly:independentPriceReview,
           regenerate:reviewCorrectionInput ? async(facts)=>parseAiReplyResult(await modelGetReply(
             reviewCorrectionInput.history,{...reviewCorrectionInput.options,routineReviewCorrection:kind,
-              routineReviewFacts:facts.reply})) : null});
+              replyCorrectionContext:{reasons:["routine_review_"+kind],routine:facts.verifiedFacts,
+                requiresInformationReview:facts.needsInformationReview}})) : null});
         if(independentPriceReview && recovered &&
             !recovered.veto){
           // Keep the earlier clinical item pending. No price, booking, or
