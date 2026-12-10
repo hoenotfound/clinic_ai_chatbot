@@ -2,6 +2,7 @@ const gemini = require("./geminiService");
 const claude = require("./claudeService");
 const aiRoutingTelemetry = require("../db/aiRoutingTelemetryRepo");
 const { parseAiReplyResult } = require("../utils/aiReplyResult");
+const {normalizeReplyCorrectionContext}=require("../utils/neutroAiReplyAuthority");
 const { parseFollowUpAiResult } = require("../utils/followUpAiResult");
 const {
   classifyCandidateHealthFailure,
@@ -710,7 +711,8 @@ function normalizeReplyOptions(optionsOrFirstMessage = false) {
     ...(optionsOrFirstMessage?.incompleteAnswerRecovery===true?{incompleteAnswerRecovery:true}:{}),
     ...(optionsOrFirstMessage?.appointmentTurnFacts && typeof optionsOrFirstMessage.appointmentTurnFacts==="object"?{appointmentTurnFacts:optionsOrFirstMessage.appointmentTurnFacts}:{}),
     ...(optionsOrFirstMessage?.appointmentReplyCorrection===true?{appointmentReplyCorrection:true}:{}),
-    ...(["ad_opening","numbered_price","final_reply"].includes(optionsOrFirstMessage?.verifiedCopyContext?.kind) && typeof optionsOrFirstMessage?.verifiedCopyContext?.reference==="string" && optionsOrFirstMessage.verifiedCopyContext.reference.length<=1800 ? {verifiedCopyContext:{kind:optionsOrFirstMessage.verifiedCopyContext.kind,reference:optionsOrFirstMessage.verifiedCopyContext.reference}} : {}),
+    ...(["ad_opening","numbered_price"].includes(optionsOrFirstMessage?.verifiedCopyContext?.kind) && typeof optionsOrFirstMessage?.verifiedCopyContext?.reference==="string" && optionsOrFirstMessage.verifiedCopyContext.reference.length<=1800 ? {verifiedCopyContext:{kind:optionsOrFirstMessage.verifiedCopyContext.kind,reference:optionsOrFirstMessage.verifiedCopyContext.reference}} : {}),
+    replyCorrectionContext:normalizeReplyCorrectionContext(optionsOrFirstMessage?.replyCorrectionContext),
     rm68CampaignDay: ["both","dec6","expired"].includes(optionsOrFirstMessage?.rm68CampaignDay) ? optionsOrFirstMessage.rm68CampaignDay : null,
     ...( ["en","ms","zh"].includes(optionsOrFirstMessage?.languageRequestCandidate) ? {languageRequestCandidate:optionsOrFirstMessage.languageRequestCandidate} : {}),
     ...(["price","price_confirmation","subsequent_price","frequency","administrative"].includes(optionsOrFirstMessage?.routineReviewCorrection) ? {routineReviewCorrection:optionsOrFirstMessage.routineReviewCorrection} : {}),
@@ -744,7 +746,7 @@ async function getReplyWithEnv(
   // Neutral greetings/recovery need no long fallback chain. Use the same
   // provider orchestration but cap the total wall-clock budget. A safe
   // pre-existing fallback is immediately available to the caller.
-  const policy = (options.neutralReplyKind || options.verifiedCopyContext)
+  const policy = (options.neutralReplyKind || options.verifiedCopyContext || options.replyCorrectionContext)
     ? {...normalPolicy,globalBudgetMs:Math.min(normalPolicy.globalBudgetMs,8000),
        fallbackProviderReserveMs:Math.min(normalPolicy.fallbackProviderReserveMs,1500)}
     : normalPolicy;
