@@ -1476,6 +1476,7 @@ async function sendCandidate(candidate) {
 
   let followUpMessageMode = "fixed";
   let acceptedAiFollowUpText = null;
+  let aiGenerationUnavailable = false;
   let aiLeaseToken = null;
   let appointmentConversation = [];
   const needsAiWork =
@@ -1581,6 +1582,7 @@ async function sendCandidate(candidate) {
     // was authored together with the service image/video.
     if (step.messageMode === "ai" && !promotionFollowUp) {
       if (!aiContext) {
+        aiGenerationUnavailable = true;
         followUpMessageMode = "ai_fallback";
       } else {
         try {
@@ -1687,6 +1689,7 @@ async function sendCandidate(candidate) {
             followUpMessageMode = "ai_personalized";
           }
         } catch (err) {
+          aiGenerationUnavailable = true;
           followUpMessageMode = "ai_fallback";
           console.error(
             `AI follow-up generation failed for contact ${candidate.contact_id}; using fixed fallback:`,
@@ -1696,6 +1699,11 @@ async function sendCandidate(candidate) {
       }
     }
   }
+
+  // Provider/context outages are not a customer skip. Retain the existing
+  // generation lease until its bounded expiry; recheck eligibility before retry.
+  if(aiGenerationUnavailable && resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" &&
+    step.messageMode==="ai" && !rm68FollowUp && !promotionFollowUp)return;
 
   // AI generation can take several seconds. If quiet hours began meanwhile,
   // leave the conversation untouched so the normal worker wake can resume it

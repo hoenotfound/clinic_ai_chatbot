@@ -979,7 +979,7 @@ test("appointment correction is bounded and happens before accepting model inten
 test("shared model-owned boundary sends authored wording, not backend replacements",async()=>{
  const {modelOwnedOutgoingDecision,finalizeModelOwnedWording}=require("../src/utils/neutroAiReplyAuthority");
  const {verifiedRoutineEquivalent}=require("../src/utils/verifiedSpecialReply");
- const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"};
+ const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:"enabled"};
  const draft="The current price is RM388.";
  const backend="The current price is RM388. Please choose a day.";
  const audit=createReplyOverrideAudit(()=>{});
@@ -1016,7 +1016,7 @@ test("shared model-owned boundary sends authored wording, not backend replacemen
 });
 test("central wording correction never adds price, action or staff takeover permissions",async()=>{
  const {finalizeModelOwnedWording}=require("../src/utils/neutroAiReplyAuthority");
- const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"};
+ const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:"enabled"};
  const reference="The current price is RM388.";
  for(const [answer,owned,valid] of [
   [{structured:true,outcome:"normal",text:"The current price is RM999.",details:{}},true,false],
@@ -1049,7 +1049,7 @@ test("actual server final wording boundary holds backend output and never bypass
   let calls=0,reviews=0;
   const audit=authority.createReplyOverrideAudit(()=>{});
   if(authored)audit.modelText(reply);
-  const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"};
+  const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:"enabled"};
   const ctx={naturalReplyAuthority:true,flagged:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,
    reply,languageCheckedModelReply:null,clinicConfig:config,approvedPricingDecision:stale?{treatment:"脉冲波调理",prices:[{name:"Main offer",price:"RM388"}]}:null,fixedAdFirstReply:exception?{reply}:null,
    finalApprovedQuoteStatus:()=> "safe_unquoted",approvedPackagePricesCurrent:()=>false,bookingReady:false,twoTreatmentQuote:null,
@@ -1088,7 +1088,7 @@ test("actual server final wording boundary holds backend output and never bypass
 
  test("an accepted draft cannot bypass final factual validation",async()=>{
  const {finalizeModelOwnedWording}=require("../src/utils/neutroAiReplyAuthority");
- const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"};
+ const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:"enabled"};
  const audit=createReplyOverrideAudit(()=>{});const wrong="The price is RM999.";const right="The price is RM388.";
  audit.modelText(wrong);let calls=0;
  const result=await finalizeModelOwnedWording({config,audit,reply:wrong,candidate:wrong,language:"en",customerText:"How much?",
@@ -1110,4 +1110,24 @@ test("special offer correction inputs preserve facts without scripted reference 
  const combo=normalizeReplyCorrectionContext({special:{kind:"combo",price:"RM488",durationMinutes:150,durationRequired:true,individualPrices:[{name:"3D",price:"RM488",firstTrial:true}]}});
  assert.equal(combo.special.durationMinutes,150);
  assert.equal(combo.special.individualPrices[0].firstTrial,true);
+});
+
+
+test("wording correction can repeat verified action metadata but cannot add actions",async()=>{
+ const {finalizeModelOwnedWording}=require("../src/utils/neutroAiReplyAuthority");
+ const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:"enabled"};
+ const text="The current treatment price is RM388.";
+ for(const [mode,authorized,extra,expected] of [
+  ["enabled",{priceQuery:true,details:{treatment:"Pelvic"}},{priceQuery:true,details:{treatment:"Pelvic"}},text],
+  ["observe",{priceQuery:true,details:{treatment:"Pelvic"}},{priceQuery:true,details:{treatment:"Pelvic"}},text],
+  ["enabled",{priceQuery:true,details:{treatment:"Pelvic"}},{priceQuery:true,details:{treatment:"Other"}},null],
+  ["enabled",{priceQuery:true,details:{}},{bookingReady:true},null],
+  ["legacy",null,{},"backend"],
+ ]){
+  const result=await finalizeModelOwnedWording({config:{...config,aiReplyAuthorityMode:mode},
+    audit:createReplyOverrideAudit(()=>{}),reply:"backend",language:"en",customerText:"How much?",
+    authorizedActions:authorized,validate:x=>x===text,canSend:()=>true,parseReply:x=>x,
+    getReply:async()=>({structured:true,outcome:"normal",text,details:{},...extra})});
+  assert.equal(result.reply,expected);
+ }
 });

@@ -1252,7 +1252,18 @@ async function runOnce({
           // A failed early-stage review must not fall back to an unreviewed send.
           const fallback=!modelOwnedFollowup && slot===20 && !unsafeTopic && SAFE_20H_FALLBACK_CODES.has(code)
             ? neutral20hFallbackText(replyLanguage):null;
-          if(!fallback){await fail(code);continue;}
+          if(!fallback){
+            if(modelOwnedFollowup && messageId===null && ["secondary_20h_ai_unavailable","secondary_20h_context_unavailable","secondary_contextual_ai_unavailable"].includes(code)){
+              const deferred=await database.query(`UPDATE whatsapp_sender_followup_attempts
+                SET status='deferred',error_code=$2,retry_after=NOW()+
+                  LEAST(900,30*POWER(2,LEAST(defer_count,5)))*INTERVAL '1 second',
+                  defer_count=defer_count+1,completed_at=NULL
+                WHERE id=$1 AND status='claimed' AND message_id IS NULL AND wamid IS NULL AND defer_count<8
+                RETURNING id`,[id,code]);
+              if(deferred.rows?.length)continue;
+            }
+            await fail(code);continue;
+          }
           outboundText=fallback;
           aiMode="neutral_20h_fallback";
         }else{

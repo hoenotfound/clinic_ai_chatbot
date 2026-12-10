@@ -652,16 +652,37 @@ function normalizeReplyCorrectionContext(input){
   return {reasons,pricing,location,routine,special:specialOffer,requiresInformationReview:input.requiresInformationReview===true};
 }
 function modelOwnedOutgoingDecision({config,audit,reply,language,exception=false}={}){
-  if(!usesNaturalReplyAuthority(config))return "legacy";
+  if(resolveAiReplyAuthorityMode(config)==="legacy")return "legacy";
   if(!String(reply||"").trim())return "hold";
   if(require("./replyLanguageGuard").clearReplyLanguageMismatch(reply,language))return "hold";
   if(exception)return "configured_or_required";
   return audit?.modelAuthored?.(reply)===true?"model":"hold";
 }
+// A correction may repeat already authorized action metadata. It cannot
+// establish or modify an action; the caller ignores correction metadata.
+function validWordingCorrection(parsed,authorized){
+  if(require("./verifiedCopyPersonalization").validTextOnlyCopy(parsed))return true;
+  if(!authorized||parsed?.structured!==true||parsed.flagged||parsed.reviewRequired||
+    !["normal","booking_ready"].includes(parsed.outcome))return false;
+  if(parsed.outcome==="booking_ready"&&!authorized.bookingReady)return false;
+  for(const key of ["bookingReady","serviceQuery","priceQuery","packageQuery"]){
+    if(parsed[key]===true&&authorized[key]!==true)return false;
+  }
+  for(const key of ["serviceQuerySource","promotionOption","pricingStage"]){
+    if(parsed[key]!=null&&parsed[key]!==authorized[key])return false;
+  }
+  for(const [key,value] of Object.entries(parsed.details||{})){
+    if(value==null||value===false||value==="")continue;
+    if(["salesFollowUpIntent","salesFollowUpEvidence","staffSummary"].includes(key)||
+      JSON.stringify(value)!==JSON.stringify(authorized.details?.[key]))return false;
+  }
+  return true;
+}
 async function finalizeModelOwnedWording({config,audit,reply,language,exception=false,
-  candidate,canSend,getReply,parseReply,customerText,contactId,channel,validate,history,replyOptions,correctionContext}={}){
+  candidate,canSend,getReply,parseReply,customerText,contactId,channel,validate,history,replyOptions,correctionContext,authorizedActions}={}){
   const source=modelOwnedOutgoingDecision({config,audit,reply,language,exception});
   if(source==="legacy")return {reply,source};
+  if(resolveAiReplyAuthorityMode(config)==="observe")audit?.note?.("final_model_authority_observed_"+source);
   if(source==="configured_or_required"&&(!canSend||canSend()===true))return {reply,source};
   // Authorship is provenance, not permission to send. Every ordinary
   // candidate, including the unchanged first draft, uses the same validator.
@@ -692,7 +713,7 @@ async function finalizeModelOwnedWording({config,audit,reply,language,exception=
     }));
     const draft=String(parsed?.text||"").trim();
     if((!canSend||canSend()===true)&&
-      require("./verifiedCopyPersonalization").validTextOnlyCopy(parsed)&&
+      validWordingCorrection(parsed,authorizedActions)&&
       !require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language)&&
       valid(draft)){
       audit?.modelText?.(draft);

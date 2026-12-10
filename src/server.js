@@ -4487,7 +4487,8 @@ async function processIncomingMessage(
           !repeatVisitPriceReply && !pelvicPackageComparison && !twoTreatmentQuote && !comboOfferDecision &&
           finalizePricingMediaAuthority({authorityRequired:true,approvedDecision:approvedPricingDecision,
             reply,promotions:clinicConfig.promotions,services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases}).reason===null);
-        if (!bookingReady && (!verifiedRoutineLanguage || verifiedRoutineLanguage.needsReview)) {
+        if (!bookingReady && (verifiedRoutineLanguage?.needsReview ||
+             (!verifiedRoutineLanguage && resolveAiReplyAuthorityMode(clinicConfig)==="legacy"))) {
           try {
             await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,
               String(text || "Reply language mismatch").slice(0,350),"information");
@@ -4499,23 +4500,6 @@ async function processIncomingMessage(
       priceQuery=preserveRecoveredPricingMedia;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
       if(!preserveRecoveredPricingMedia)reviewContinuationTextOnly=true;
       replyOverrideAudit.change("finalOutgoingLanguageMismatch",beforeFinalLanguage,reply);
-    }
-    // Reopening sales is a positive action: use the independently approved
-    // pricing decision or an explicit customer-named current service enquiry.
-    // Never reopen on an unverified model service/price flag, or on review.
-    if((acceptedSalesDecision?.details?.salesFollowUpIntent==="reopened"||
-        (acceptedSalesDecision?.priorNonCustomer===true&&acceptedSalesDecision?.details?.salesFollowUpIntent==null))&&
-      !flagged&&!reviewRequired&&!bookingReady&&!reviewContinuationTextOnly&&!rm68CampaignContinuationTextOnly&&
-      !staffPriceConflict&&!rejectedModelPricing&&(!canSendAutomatedReply||canSendAutomatedReply())){
-      const namedService=safeServiceFromCustomer(text,clinicConfig.services,clinicConfig.serviceAliases);
-      const verifiedReopen=Boolean(approvedPricingDecision||twoTreatmentQuote||
-        (serviceQuery&&serviceQuerySource==="customer_message"&&namedService?.name&&
-          namedService.name===details?.treatment&&require("./utils/customerEnquiryEvidence").hasCustomerServiceEnquiry(text)));
-      if(salesFollowUpIntent({config:clinicConfig,parsed:acceptedSalesDecision,customerText:text,
-        keywordReason,urgentSafety,marketingStopQuestion,verifiedReopen,priorNonCustomer:acceptedSalesDecision.priorNonCustomer})==="reopened"){
-        try{await persistSalesFollowUpIntent({contactId:contact.id,inboundId:savedInbound.id,customerText:text,intent:"reopened",onlyNonCustomer:acceptedSalesDecision.details?.salesFollowUpIntent!=="reopened"});}
-        catch(error){console.warn("[Sales follow-up] unable to reopen customer preference contact="+contact.id,error?.code||"unknown");}
-      }
     }
     if(!flagged&&!reviewRequired&&!bookingReady&&!urgentSafety&&!keywordReason&&!marketingStopQuestion){
       if(fixedAdFirstReply&&!fixedAdFirstReply.campaignKey){
@@ -4553,7 +4537,7 @@ async function processIncomingMessage(
     }
     // Validate the final text after any other processing. A failed model
     // correction is held for staff, not replaced with a scripted response.
-    if(naturalReplyAuthority&&!flagged&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
+    if(naturalReplyAuthority&&resolveAiReplyAuthorityMode(clinicConfig)==="legacy"&&!flagged&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
       (naturalAppointmentReplyConflict(reply,appointmentTurnContext,details||{})||
       unsupportedSlotLimitClaim(reply,text,(Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),new Date(savedInbound.created_at||Date.now())))){
       const recorded=await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),"information",{unansweredOnly:true});
@@ -4588,7 +4572,7 @@ async function processIncomingMessage(
     }
     // A later text cleanup can remove the substance of an otherwise valid
     // draft. Do not send an emoji or empty heading as a completed answer.
-    if(naturalReplyAuthority&&!flagged&&!reviewRequired&&!bookingReady&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
+    if(naturalReplyAuthority&&resolveAiReplyAuthorityMode(clinicConfig)==="legacy"&&!flagged&&!reviewRequired&&!bookingReady&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
       isIncompleteAnswer(reply,text)){
       await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),"information",{unansweredOnly:true});
       replyOverrideAudit.note("incompleteFinalAnswerStaffReview");
@@ -4625,6 +4609,9 @@ async function processIncomingMessage(
         customerText:text,channel,contactId:contact.id,
         history:reviewCorrectionInput?.history||commercialHistory,
         replyOptions:reviewCorrectionInput?.options,
+        authorizedActions:{bookingReady,priceQuery,packageQuery,serviceQuery,serviceQuerySource,
+          promotionOption:typeof promotionOption==="undefined"?null:promotionOption,
+          pricingStage:typeof modelPricingStage==="undefined"?null:modelPricingStage,details},
         correctionContext:{reasons:replyOverrideAudit.correctionReasons(),
           pricing:priceDecision?{treatment:priceDecision.treatment,status:livePrice?expectedQuote:"stale",
             packages:livePrice?priceDecision.prices:[]}:null,
@@ -4636,7 +4623,8 @@ async function processIncomingMessage(
           requiresInformationReview:staleOrdinaryQuote},
         validate:draft=>{
           // Validate the actual outgoing text, not its authorship marker.
-          if(naturalAppointmentReplyConflict(draft,appointmentTurnContext,details||{})||
+          if(require("./utils/aiSilentReviewPolicy").isIncompleteAnswer(draft,text)||
+            naturalAppointmentReplyConflict(draft,appointmentTurnContext,details||{})||
             unsupportedSlotLimitClaim(draft,text,(Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),new Date(savedInbound.created_at||Date.now())))return false;
           if(staleOrdinaryQuote)
             return verifiedPendingPriceAcknowledgment(draft,priceDecision.treatment,mediaLanguage);
@@ -4688,7 +4676,7 @@ async function processIncomingMessage(
           return require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(draft,reference,mediaLanguage);
         }});
       if(!chosen.reply){
-        await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),"information",{unansweredOnly:true});
+        await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),"information",{unansweredOnly:true,adAttentionOnly:true});
         replyOverrideAudit.note("final_non_model_wording_held");
         replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"review_required"});
         return {wasFirstMessage,keywordReason};
@@ -4697,7 +4685,7 @@ async function processIncomingMessage(
         // Record the missing business fact before acknowledging it. No stale
         // promotion, appointment or follow-up media may be authorized.
         const recorded=await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,
-          (priceDecision.treatment+": "+String(text||"")).slice(0,350),"information",{unansweredOnly:true});
+          (priceDecision.treatment+": "+String(text||"")).slice(0,350),"information",{unansweredOnly:true,adAttentionOnly:true});
         if(!recorded?.ai_review_id)return {wasFirstMessage,keywordReason};
         reviewContinuationTextOnly=true;
         priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
@@ -4747,6 +4735,24 @@ async function processIncomingMessage(
         `Skipping AI reply for ${channel}:${from} — staff activity reached the final send boundary.`
       );
       return { wasFirstMessage, keywordReason };
+    }
+
+    // Reopening sales is a positive action: use the independently approved
+    // pricing decision or an explicit customer-named current service enquiry.
+    // Never reopen on an unverified model service/price flag, or on review.
+    if(sendOutcome.sendResult.success && (acceptedSalesDecision?.details?.salesFollowUpIntent==="reopened"||
+        (acceptedSalesDecision?.priorNonCustomer===true&&acceptedSalesDecision?.details?.salesFollowUpIntent==null))&&
+      !flagged&&!reviewRequired&&!bookingReady&&!reviewContinuationTextOnly&&!rm68CampaignContinuationTextOnly&&
+      !staffPriceConflict&&!rejectedModelPricing&&(!canSendAutomatedReply||canSendAutomatedReply())){
+      const namedService=safeServiceFromCustomer(text,clinicConfig.services,clinicConfig.serviceAliases);
+      const verifiedReopen=Boolean(approvedPricingDecision||twoTreatmentQuote||
+        (serviceQuery&&serviceQuerySource==="customer_message"&&namedService?.name&&
+          namedService.name===details?.treatment&&require("./utils/customerEnquiryEvidence").hasCustomerServiceEnquiry(text)));
+      if(salesFollowUpIntent({config:clinicConfig,parsed:acceptedSalesDecision,customerText:text,
+        keywordReason,urgentSafety,marketingStopQuestion,verifiedReopen,priorNonCustomer:acceptedSalesDecision.priorNonCustomer})==="reopened"){
+        try{await persistSalesFollowUpIntent({contactId:contact.id,inboundId:savedInbound.id,customerText:text,intent:"reopened",onlyNonCustomer:acceptedSalesDecision.details?.salesFollowUpIntent!=="reopened"});}
+        catch(error){console.warn("[Sales follow-up] unable to reopen customer preference contact="+contact.id,error?.code||"unknown");}
+      }
     }
 
     // If this turn recovered from a temporary provider outage, clear only

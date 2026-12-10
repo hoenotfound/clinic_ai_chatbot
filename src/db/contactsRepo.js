@@ -1388,7 +1388,7 @@ async function setAttention(
 // Every unresolved question gets one durable row keyed by its inbound message.
 // Keep the contact AI-owned. Concurrent duplicate webhook jobs cannot create
 // duplicate questions or trigger another staff alert.
-async function setAiReviewAttention(id, inboundMessageId, summary, category = "clinical", { unansweredOnly = false } = {}) {
+async function setAiReviewAttention(id, inboundMessageId, summary, category = "clinical", { unansweredOnly = false, adAttentionOnly = false } = {}) {
   if (!Number.isSafeInteger(Number(inboundMessageId)) || Number(inboundMessageId) < 1) {
     throw new Error("AI review requires the original inbound message ID.");
   }
@@ -1399,7 +1399,7 @@ async function setAiReviewAttention(id, inboundMessageId, summary, category = "c
   // medical history is a duplicate. Every inbound retains its own review.
   const result = await pool.query(
     `WITH eligible AS MATERIALIZED (
-       SELECT c.id FROM contacts c
+       SELECT c.id, ${adAttentionOnly?attentionAdEvidenceSql("c"):"true"} AS retain_attention FROM contacts c
        WHERE c.id = $1 AND c.mode = 'ai'
        ${unansweredOnly?`AND EXISTS (
          SELECT 1 FROM messages inbound
@@ -1441,8 +1441,9 @@ async function setAiReviewAttention(id, inboundMessageId, summary, category = "c
        RETURNING id, contact_id, inbound_message_id
      ), updated AS (
        UPDATE contacts c SET
-         needs_attention = true,
+         needs_attention = CASE WHEN eligible.retain_attention THEN true ELSE c.needs_attention END,
          attention_reason = CASE
+           WHEN NOT eligible.retain_attention THEN c.attention_reason
            WHEN c.needs_attention = true
              AND c.attention_reason NOT LIKE 'AI review requested:%'
            THEN c.attention_reason
@@ -1454,13 +1455,13 @@ async function setAiReviewAttention(id, inboundMessageId, summary, category = "c
            ELSE 'AI review requested: [#' || $2::text || '] ' || $3
          END,
          updated_at = now()
-       FROM inserted
+       FROM inserted JOIN eligible ON eligible.id=inserted.contact_id
        WHERE c.id = inserted.contact_id
-       RETURNING c.*
+       RETURNING c.*, eligible.retain_attention
      )
      SELECT updated.*, inserted.id AS ai_review_id,
             inserted.inbound_message_id AS attention_message_id,
-            NOT previous_same_concern.already_pending AS notify_ai_review
+            (updated.retain_attention AND NOT previous_same_concern.already_pending) AS notify_ai_review
      FROM updated JOIN inserted ON inserted.contact_id = updated.id
      CROSS JOIN previous_same_concern`,
     [id, Number(inboundMessageId), safeSummary, safeCategory]
@@ -1469,6 +1470,7 @@ async function setAiReviewAttention(id, inboundMessageId, summary, category = "c
   if (!updated) return getContactById(id);
   const notifyStaff = updated.notify_ai_review !== false;
   delete updated.notify_ai_review;
+  delete updated.retain_attention;
   publishContactChange(updated.id, { contact: updated });
   // A new message always creates its own Inbox review row, but a repeated
   // identical full clinical disclosure already pending does not create another alert.
