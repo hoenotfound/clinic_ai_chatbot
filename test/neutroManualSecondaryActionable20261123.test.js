@@ -113,6 +113,9 @@ test("real server manual-only block persists reviews and generic attention witho
  const nonAd=await run("Confirm on 5/12?",{adEvidence:false});
  assert.equal(nonAd.calls.length,1);
  assert.match(nonAd.calls[0][1],/non_ad_attention_suppressed/);
+ const safety=await run("I am having side effects",{adEvidence:false});
+ assert.equal(safety.calls[1][0],"review");
+ assert.equal(safety.calls[1][4],"clinical");
  const nonAdHealth=await run("我刚生完宝宝，还在坐月子，可以做吗？",{adEvidence:false});
  assert.equal(nonAdHealth.calls.length,1);
  assert.match(nonAdHealth.calls[0][1],/non_ad_attention_suppressed/);
