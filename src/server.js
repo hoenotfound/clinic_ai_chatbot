@@ -3042,7 +3042,7 @@ async function processIncomingMessage(
           businessName:clinicConfig.businessName||clinicConfig.clinicName,preserveNaturalReply:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",allowOmitSimpleWelcome:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy"})
       : aiReply;
     replyOverrideAudit.change("configuredIntroduction",aiReply,reply);
-    if (isFirstMessage && !flagged && generateFirstIntro && !fixedAdFirstReply) {
+    if (!naturalReplyAuthority && isFirstMessage && !flagged && generateFirstIntro && !fixedAdFirstReply) {
       const guardedIntro = preserveOriginalIntroFacts(clinicConfig.introMessage, aiReply,
         naturalReplyAuthority ? {language:mediaLanguage} : {});
       replyOverrideAudit.change("preserveOriginalIntroFacts",reply,guardedIntro.reply);
@@ -3801,6 +3801,9 @@ async function processIncomingMessage(
         ...(knownPriceReview?[{unansweredOnly:true}]:[])
       );
       // A verified pending-price acknowledgment needs no second rewrite.
+      // Register the accepted provider draft only after the review is recorded.
+      if(knownPriceReview && naturalReplyAuthority && recordedReview?.ai_review_id && clinicalAcknowledgement)
+        replyOverrideAudit.acceptGeneratedText(clinicalAcknowledgement);
       // The durable review and fresh ownership check still precede delivery.
       if(!knownPriceReview && !modelPricingIntent?.currentRoutinePriceReview && naturalReplyAuthority && recordedReview?.ai_review_id && !keywordReason && !urgentSafety &&
          !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text) &&
@@ -4586,6 +4589,7 @@ async function processIncomingMessage(
       const livePrice=priceDecision&&approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now());
       const locationFacts=confirmedSingleBranchLocationAnswer({customerText:text,branches:clinicConfig.branches,
         language:mediaLanguage,resolvedLanguage:mediaLanguage,omitInvitation:true});
+      const hoursFacts=confirmedBusinessHoursAnswer({customerText:text,hours:clinicConfig.hours,language:mediaLanguage});
       const chosen=await finalizeModelOwnedWording({config:clinicConfig,audit:replyOverrideAudit,
         reply:reference,language:mediaLanguage,exception:Boolean(fixedAdFirstReply&&!verifiedAdOpeningUnavailable&&
           reference===fixedAdFirstReply.reply),
@@ -4596,7 +4600,7 @@ async function processIncomingMessage(
         correctionContext:{reasons:replyOverrideAudit.correctionReasons(),
           pricing:priceDecision?{treatment:priceDecision.treatment,status:livePrice?expectedQuote:"stale",
             packages:livePrice?priceDecision.prices:[]}:null,
-          location:locationFacts,requiresInformationReview:false},
+          location:locationFacts,routine:hoursFacts?{weeklyHours:clinicConfig.hours?.weekly}:null,requiresInformationReview:false},
         validate:draft=>{
           const equivalent=require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(draft,reference,mediaLanguage);
           const simpleQuote=priceDecision?.prices?.length===1 &&
@@ -4615,7 +4619,10 @@ async function processIncomingMessage(
           const locationEquivalent=Boolean(locationFacts&&!priceDecision&&
             verifyLocationDraft(draft,locationFacts,{allowNeutralCourtesy:true})==="verified_address_only"&&
             verifyLocationDraft(reference,locationFacts,{allowNeutralCourtesy:true})==="verified_address_only");
-          if(!equivalent&&!claimEquivalent&&!locationEquivalent)return false;
+          const hoursEquivalent=Boolean(hoursFacts&&!priceDecision&&
+            verifyBusinessHoursDraft(draft,hoursFacts,{allowNeutralCourtesy:true})&&
+            verifyBusinessHoursDraft(reference,hoursFacts,{allowNeutralCourtesy:true}));
+          if(!equivalent&&!claimEquivalent&&!locationEquivalent&&!hoursEquivalent)return false;
           if(naturalAppointmentReplyConflict(draft,appointmentTurnContext,details||{})||
             unsupportedSlotLimitClaim(draft,text,(Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),new Date(savedInbound.created_at||Date.now())))return false;
           if(priceDecision && (!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now())||
