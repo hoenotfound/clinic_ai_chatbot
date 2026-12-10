@@ -3,8 +3,8 @@ const test=require("node:test");
 const assert=require("node:assert/strict");
 const {resolveEngagedSingleServiceContext,resolveEngagedSingleServicePrice,isolatedVerifiedAmountQuestion,resolveModelLedPricingDecision,shouldApplyModelLedPricing}=require("../src/utils/aiPricingIntentDecision");
 const {resolveApprovedPricingAssessment}=require("../src/utils/approvedPricingDecision");
-const {ensureVerifiedPriceReply}=require("../src/utils/verifiedPriceReply");
-const {finalizePricingMediaAuthority}=require("../src/utils/finalPricingMediaAuthority");
+const {ensureVerifiedPriceReply,verifiedPendingPriceAcknowledgment}=require("../src/utils/verifiedPriceReply");
+const {finalizePricingMediaAuthority,approvedPackagePricesCurrent,finalApprovedQuoteStatus}=require("../src/utils/finalPricingMediaAuthority");
 const {serviceCandidates}=require("../src/utils/conversationPromptContext");
 const {assistantIntroducesCompetingPaidService,isVerifiedRoutineAssessmentStep}=require("../src/utils/priceFollowUpContext");
 
@@ -62,6 +62,8 @@ test("Dec 10 production replay: customer-selected Pulse Wave survives result ima
  const reply=ensureVerifiedPriceReply({...input,reply:"脉冲波调理首次体验优惠价是 RM388 哦 😊",
   treatment:pulse,pricingDecision:approval.decision,priceRequested:true,priceOnlyResponse:true,
   preserveNaturalReply:true,aiFirstReplyAuthority:true,language:"zh"});
+ assert.equal(reply.reply,"脉冲波调理首次体验优惠价是 RM388 哦 😊");
+ assert.equal(reply.restored,false);
  assert.match(reply.reply,/RM388/u);
  assert.doesNotMatch(reply.reply,/哪项疗程|哪项护理/u);
  const media=finalizePricingMediaAuthority({...input,authorityRequired:true,approvedDecision:approval.decision,reply:reply.reply,naturalReplyAuthority:true});
@@ -141,7 +143,7 @@ test("Actual server unresolved-price review persists before acknowledgment and r
    reviewRequired:false,reviewType:null,clinicalAcknowledgement:null,modelPricingIntent:null,reviewContinuationTextOnly:false,
    priceQuery:true,packageQuery:true,serviceQuery:true,serviceQuerySource:"model",naturalReplyAuthority:true,
    languageReviewRequired:false,mediaLanguage:"zh",contact:{id:1},savedInbound:{id:2},
-   categorizeAiReview:()=>"information",contactsRepo:{setAiReviewAttention:async(...args)=>{calls.push(["review",...args]);return recorded;}},
+   verifiedPendingPriceAcknowledgment,categorizeAiReview:()=>"information",contactsRepo:{setAiReviewAttention:async(...args)=>{calls.push(["review",...args]);return recorded;}},
    clearReplyLanguageMismatch:()=>false,replyOverrideAudit:{note(){},flush(){}},originalModelReply:priced.reply,
    wasFirstMessage:false,channel:"whatsapp",from:"test",getAiOwnedContact:async()=>{calls.push(["owner"]);return owner;},
    canSendAutomatedReply:()=>true,deferPendingCheck(){},responseAttempted:false,
@@ -163,5 +165,74 @@ test("Actual server unresolved-price review persists before acknowledgment and r
  assert.deepEqual((await run({}, {ai_review_id:7},null)).calls.map(c=>c[0]),["review","owner"]);
  assert.deepEqual((await run({marketingStopQuestion:true})).calls,[]);
  assert.deepEqual((await run({approvedPricingDecision:{treatment:pulse}})).calls,[]);
- assert.deepEqual((await run({reply:"A later verified answer"})).calls,[]);
+ const changed=await run({reply:"A later unrelated formatter output"});
+ assert.deepEqual(changed.calls.map(c=>c[0]),["review","owner","send"]);
+ assert.equal(changed.calls[2][1],priced.reply);
+ const unsafe=await run({reply:"脉冲波调理的价格已经确认了，RM999"});
+ assert.equal(unsafe.calls[2][1],priced.reply);
+ const safe=await run({reply:"脉冲波调理的最新价格需要由门店帮你确认哦 😊"});
+ assert.equal(safe.calls[2][1],"脉冲波调理的最新价格需要由门店帮你确认哦 😊");
+});
+
+test("Pending-price wording accepts natural English and Malay without accepting completed confirmation or other facts",()=>{
+ for(const [language,good,bad] of [
+  ["en","I'll check the current price for Pulse Wave treatment with the clinic.","The price for Pulse Wave treatment has already been confirmed."],
+  ["ms","Saya akan semak harga rawatan Pulse Wave dengan pihak pusat.","Harga rawatan Pulse Wave sudah disahkan."],
+ ]){
+  assert.equal(verifiedPendingPriceAcknowledgment(good,pulse,language),true,good);
+  assert.equal(verifiedPendingPriceAcknowledgment(bad,pulse,language),false,bad);
+  assert.equal(verifiedPendingPriceAcknowledgment(good+" Your booking is confirmed.",pulse,language),false);
+ }
+});
+
+test("Actual server engaged pricing preserves valid text and makes at most one verified correction call",async()=>{
+ const fs=require("node:fs"),vm=require("node:vm");
+ const {personalizeVerifiedCopy}=require("../src/utils/verifiedCopyPersonalization");
+ const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=source.indexOf("      let priced = ensureVerifiedPriceReply(priceReplyInput);");
+ const end=source.indexOf("      // If there is no approved commercial decision",start);
+ assert.ok(start>0&&end>start);
+ const body=source.slice(start,end)+"\nreturn {priced,verifiedEngagedPricingReply};";
+ const input=options();
+ const decision=resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:resolveEngagedSingleServicePrice(input)}).decision;
+ assert.equal(decision?.treatment,pulse);
+ const good="脉冲波调理首次体验优惠价是 RM388 哦 😊";
+ const corrected="亲爱的，脉冲波调理首次体验优惠价是 RM388 哦 😊";
+ async function run(draft,answer,{canSend=true,stale=false,flags={}}={}){
+  let calls=0;
+  const priceReplyInput={...input,treatment:pulse,pricingDecision:decision,priceRequested:true,
+   priceOnlyResponse:true,preserveNaturalReply:true,aiFirstReplyAuthority:true,language:"zh",reply:draft};
+  const ctx={priceReplyInput,ensureVerifiedPriceReply,unresolvedKnownPrice:null,verifiedEngagedPricingReply:null,
+   naturalReplyAuthority:true,approvedPricingDecision:decision,bookingReady:false,urgentSafety:false,keywordReason:null,
+   text:input.customerText,isActiveSafetyConcern:()=>false,hasClinicalMediaRisk:()=>false,isExplicitStaffRequest:()=>false,
+   staffPriceConflict:false,rejectedModelPricing:false,unresolvedAssessmentPrice:false,fixedAdFirstReply:null,twoTreatmentQuote:null,
+   regularPriceReply:null,reviewCorrectionInput:{history:input.conversationHistory},clinicConfig:{...input,
+    businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:"observe"},
+   approvedPackagePricesCurrent:stale?()=>false:approvedPackagePricesCurrent,finalApprovedQuoteStatus,
+   personalizeVerifiedCopy,mediaLanguage:"zh",channel:"whatsapp",contact:{id:1},
+   ai:{getReply:async()=>{calls++;return {structured:true,outcome:"normal",text:answer,...flags};}},
+   parseAiReplyResult:x=>x,priorClinicalContext:[],canSendAutomatedReply:()=>canSend,
+   replyOverrideAudit:{note(){}},Date:{now:()=>now}};
+  const result=await vm.runInNewContext("(async()=>{"+body+"})()",ctx);
+  return {...result,calls};
+ }
+ const valid=await run(good,corrected);
+ assert.equal(valid.calls,0);
+ assert.equal(valid.priced.reply,good);
+ assert.equal(valid.verifiedEngagedPricingReply,good);
+ const repaired=await run("请问你想了解哪项护理？",corrected);
+ assert.equal(repaired.calls,1);
+ assert.equal(repaired.priced.reply,corrected);
+ assert.equal(repaired.verifiedEngagedPricingReply,corrected);
+ for(const bad of ["脉冲波调理首次体验优惠价是 RM999 哦","脉冲波调理首次体验优惠价是 RM388 哦。预约成功了。"]){
+  const rejected=await run("请问你想了解哪项护理？",bad);
+  assert.equal(rejected.calls,1);
+  assert.match(rejected.priced.reply,/RM388/u);
+  assert.notEqual(rejected.priced.reply,bad);
+ }
+ const action=await run("请问你想了解哪项护理？",corrected,{flags:{bookingReady:true}});
+ assert.equal(action.calls,1);
+ assert.notEqual(action.priced.reply,corrected);
+ assert.equal((await run("请问你想了解哪项护理？",corrected,{canSend:false})).calls,0);
+ assert.equal((await run("请问你想了解哪项护理？",corrected,{stale:true})).calls,0);
 });
