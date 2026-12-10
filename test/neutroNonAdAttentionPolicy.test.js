@@ -65,3 +65,33 @@ test("manual attention uses the same sender-bound unverified-origin evidence as 
 test("urgent safety remains actionable even for a non-ad contact",()=>{
   assert.equal(manualOnlySecondaryAttention("I cannot breathe")?.kind,"urgent");
 });
+
+test("shared policy is notification-only and retains historical verified and unknown ad evidence",()=>{
+  const {isNeutroAttentionScope,silentNeutro131060,attentionAdEvidenceSql,unavailableInboundSql}=require("../src/utils/neutroAttentionPolicy");
+  assert.equal(isNeutroAttentionScope({}, {}, {}),false);
+  assert.equal(isNeutroAttentionScope({}, {}, {WHATSAPP_SECONDARY_SENDER_KEY:"neutro_secondary"}),true);
+  const current={channel:"whatsapp",unsupportedType:"unsupported",unsupportedErrors:[{code:131060}]};
+  assert.equal(silentNeutro131060(current,{whatsapp_sender_key:"neutro"},{},{}),true);
+  assert.equal(silentNeutro131060({...current,channel:"facebook"},{whatsapp_sender_key:"neutro"},{},{}),false);
+  assert.equal(silentNeutro131060({...current,unsupportedErrors:[{code:131051}]},{whatsapp_sender_key:"neutro"},{},{}),false);
+  assert.match(attentionAdEvidenceSql(),/lead_attributions/);
+  assert.match(attentionAdEvidenceSql(),/source='meta_ads'/);
+  assert.match(unavailableInboundSql("c","waiting_message.id"),/unavailable.id=waiting_message.id/);
+});
+test("waiting-worker selection and send-time checks share the notification-only rule",()=>{
+  const {staffWaitingOwnershipSql}=require("../src/db/staffWaitingEligibility");
+  const old=process.env.WHATSAPP_SECONDARY_SENDER_KEY;
+  try{
+    process.env.WHATSAPP_SECONDARY_SENDER_KEY="neutro_secondary";
+    for(const alias of ["latest_waiting","waiting_message"]){
+      const sql=staffWaitingOwnershipSql(alias);
+      assert.ok(sql.includes("unavailable.id="+alias+".id"));
+      assert.match(sql,/lead_attributions/);
+      assert.match(sql,/Flagged by staff/);
+      assert.match(sql,/Urgent safety message/);
+    }
+  }finally{
+    if(old===undefined)delete process.env.WHATSAPP_SECONDARY_SENDER_KEY;
+    else process.env.WHATSAPP_SECONDARY_SENDER_KEY=old;
+  }
+});
