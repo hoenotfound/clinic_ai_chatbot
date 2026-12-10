@@ -895,7 +895,7 @@ test("primary and Messenger validate final rewritten copy including non-question
  const followUpAiService=require("../src/services/followUpAiService");
  const {adaptNeutroAppointmentInvitation}=require("../src/utils/appointmentInviteContinuity");
  const source=fs.readFileSync(path.join(__dirname,"../src/services/followUpService.js"),"utf8");
- const start=source.indexOf("  let copyViolation = outboundVariants.some");
+ const start=source.indexOf("  const modelCopyReplaced =");
  const end=source.indexOf("  if (copyViolation) {",start);
  assert.ok(start>=0&&end>start);
  const original="我们可以安排1对1评估。\n你哪一天比较方便呢？";
@@ -910,6 +910,7 @@ test("primary and Messenger validate final rewritten copy including non-question
    const result=await vm.runInNewContext(
     "(async function(){"+source.slice(start,end)+";return copyViolation;})()",
     {outboundVariants:[copy],reviewClinicalCopy:()=>true,followUpAiService,appointmentRewritten,appointmentConversation,
+     resolveAiReplyAuthorityMode:()=>"legacy",clinicConfig:{},step:{messageMode:"fixed"},rm68FollowUp:null,promotionFollowUp:false,acceptedAiFollowUpText:null,followUpMessageMode:"fixed",followUpMessage:copy,
      candidate:{contact_id:1,channel},followUpRepo:{getAiFollowUpContext:async()=>{reads++;return {messages:recent};}},
      console:{warn:()=>{}}});
    return {result,reads};
