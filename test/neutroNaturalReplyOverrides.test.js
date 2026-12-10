@@ -140,8 +140,10 @@ test("real repeated-price boundary runs after special price selection and disabl
  const now=Date.now(),generic="请问您想了解哪个护理配套的收费呢？";
  const history=[{role:"user",content:"多少钱？",pricingCreatedAtMs:now-30000},{role:"assistant",content:"请问你想了解哪一项疗程的价格呢？我可以帮你确认 😊",pricingCreatedAtMs:now-20000,pricingDeliveredBotMessage:true},{role:"user",content:"骨盆调理",pricingCreatedAtMs:now-1000}];
  for(const sender of ["primary","secondary"]){
-  for(const [extra,expected] of [[{},true],[{approvedPricingDecision:{type:"price"}},false],[{repeatVisitPriceReply:{mode:"before_promo"}},false],[{isContextualResultOutcomeQuestion:()=>true},false],[{hasIndependentResultRequest:()=>true},false],[{bookingReady:true},false]]){
-   const ctx={...require("../src/utils/neutroAiReplyAuthority"),improveRepeatedPriceClarification,console:{warn(){}},
+  for(const [extra,legacyExpected] of [[{},true],[{approvedPricingDecision:{type:"price"}},false],[{repeatVisitPriceReply:{mode:"before_promo"}},false],[{isContextualResultOutcomeQuestion:()=>true},false],[{hasIndependentResultRequest:()=>true},false],[{bookingReady:true},false]]){
+   for(const naturalReplyAuthority of [false,true]){
+   const expected=!naturalReplyAuthority&&legacyExpected;
+   const ctx={...require("../src/utils/neutroAiReplyAuthority"),improveRepeatedPriceClarification,console:{warn(){}},naturalReplyAuthority,
     replyOverrideAudit:{change(){}},clinicConfig:{...config,services:[{name:"骨盆调理"}],serviceAliases:[]},
     contact:{whatsapp_sender_key:sender},commercialHistory:history,text:"骨盆调理",reply:generic,mediaLanguage:"zh",
     flagged:false,marketingStopQuestion:null,twoTreatmentQuote:null,repeatVisitPriceReply:null,pelvicPackageComparison:null,
@@ -155,6 +157,7 @@ test("real repeated-price boundary runs after special price selection and disabl
    assert.equal(ctx.packageQuery,!expected);
    assert.equal(ctx.serviceQuery,!expected);
    assert.equal(ctx.reply===generic,!expected);
+   }
   }
  }
 });
