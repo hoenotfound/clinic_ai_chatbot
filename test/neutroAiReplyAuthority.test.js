@@ -965,3 +965,92 @@ test("appointment correction is bounded and happens before accepting model inten
  assert.equal((source.match(/appointmentReplyCorrection:true/g)||[]).length,1);
  assert.match(source.slice(before,accepted),/retry\.structured===true&&retry\.text&&/);
 });
+
+test("shared model-owned boundary sends authored wording, not backend replacements",async()=>{
+ const {modelOwnedOutgoingDecision,finalizeModelOwnedWording}=require("../src/utils/neutroAiReplyAuthority");
+ const {verifiedRoutineEquivalent}=require("../src/utils/verifiedSpecialReply");
+ const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"};
+ const draft="The current price is RM388.";
+ const backend="The current price is RM388. Please choose a day.";
+ const audit=createReplyOverrideAudit(()=>{});
+ const parsed=text=>({structured:true,outcome:"normal",text,details:{}});
+ let calls=0,answer=parsed(draft);
+ const getReply=audit.wrapModel(async()=>{calls++;return answer;},x=>x);
+ await getReply([],{}); // actual initial provider response
+ assert.equal(modelOwnedOutgoingDecision({config,audit,reply:draft,language:"en"}),"model");
+ assert.equal(modelOwnedOutgoingDecision({config,audit,reply:backend,language:"en"}),"hold");
+ assert.equal(modelOwnedOutgoingDecision({config,audit,reply:backend,language:"en",exception:true}),"configured_or_required");
+ const options={config,audit,language:"en",getReply,parseReply:x=>x,customerText:"How much?",canSend:()=>true};
+ const unchanged=await finalizeModelOwnedWording({...options,reply:draft});
+ assert.deepEqual(unchanged,{reply:draft,source:"model"});
+ assert.equal(calls,1);
+ // A later formatter changed only presentation. Restore model wording
+ // only when the independent fact validator agrees.
+ const formatted="The current price is RM 388.";
+ const restored=await finalizeModelOwnedWording({...options,reply:formatted,candidate:draft,validate:x=>verifiedRoutineEquivalent(x,formatted,"en")});
+ assert.deepEqual(restored,{reply:draft,source:"model_equivalent"});
+ assert.equal(calls,1);
+ // A real replacement must be model-authored, not simply reused.
+ answer=parsed(backend);
+ const regenerated=await finalizeModelOwnedWording({...options,reply:backend,candidate:draft,validate:x=>x===backend});
+ assert.deepEqual(regenerated,{reply:backend,source:"model_regenerated"});
+ assert.equal(calls,2);
+ const held=await finalizeModelOwnedWording({...options,reply:"Another backend answer",validate:()=>true});
+ assert.equal(held.reply,null);assert.equal(calls,2);
+});
+test("central wording correction never adds price, action or staff takeover permissions",async()=>{
+ const {finalizeModelOwnedWording}=require("../src/utils/neutroAiReplyAuthority");
+ const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"};
+ const reference="The current price is RM388.";
+ for(const [answer,owned,valid] of [
+  [{structured:true,outcome:"normal",text:"The current price is RM999.",details:{}},true,false],
+  [{structured:true,outcome:"normal",text:reference,bookingReady:true,details:{}},true,false],
+  [{structured:true,outcome:"normal",text:reference,priceQuery:true,details:{}},true,false],
+  [{structured:true,outcome:"review_required",text:reference,details:{}},true,false],
+  [{structured:true,outcome:"normal",text:reference,details:{}},false,false],
+  [{structured:true,outcome:"normal",text:reference,details:{}},true,true],
+ ]){
+  const audit=createReplyOverrideAudit(()=>{});
+  let calls=0,canSend=true;
+  const getReply=audit.wrapModel(async()=>{calls++;canSend=owned;return answer;},x=>x);
+  const result=await finalizeModelOwnedWording({config,audit,reply:reference,language:"en",
+    customerText:"How much?",getReply,parseReply:x=>x,canSend:()=>canSend,validate:x=>x===reference});
+  assert.equal(result.reply,valid?reference:null);
+  assert.equal(calls,1);
+ }
+});
+test("actual server final wording boundary holds backend output and never bypasses provider gates",async()=>{
+ const fs=require("node:fs"),vm=require("node:vm");
+ const authority=require("../src/utils/neutroAiReplyAuthority");
+ const src=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=src.indexOf("    // One final authorship check, after existing factual/action guards.");
+ const end=src.indexOf("    // The normal final quote validator has run.",start);
+ assert.ok(start>0&&end>start);
+ assert.ok(end<src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end));
+ assert.ok(src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end)<src.indexOf("const sendOutcome = await sendTrackedText(",end));
+ const reply="Please ask our centre about the current price.";
+ async function run({authored=false,regenerate=null,exception=false}={}){
+  let calls=0,reviews=0;
+  const audit=authority.createReplyOverrideAudit(()=>{});
+  if(authored)audit.modelText(reply);
+  const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"};
+  const ctx={naturalReplyAuthority:true,flagged:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,
+   reply,languageCheckedModelReply:null,clinicConfig:config,approvedPricingDecision:null,fixedAdFirstReply:exception?{reply}:null,
+   verifiedAdOpeningUnavailable:false,canSendAutomatedReply:()=>true,modelGetReply:audit.wrapModel(async()=>{calls++;return regenerate;},x=>x),
+   parseAiReplyResult:x=>x,finalizeModelOwnedWording:authority.finalizeModelOwnedWording,
+   require:path=>require(path.replace("./utils/","../src/utils/")),replyOverrideAudit:audit,mediaLanguage:"en",channel:"whatsapp",
+   text:"How much?",contact:{id:5},savedInbound:{id:42},details:null,appointmentTurnContext:null,history:[],
+   naturalAppointmentReplyConflict:()=>null,unsupportedSlotLimitClaim:()=>false,validatedOrdinaryQuote:null,
+   verifiedUnquotedPricingReply:null,originalModelReply:null,wasFirstMessage:false,
+   contactsRepo:{setAiReviewAttention:async()=>{reviews++;return {ai_review_id:1};}}};
+  const result=await vm.runInNewContext("(async()=>{"+src.slice(start,end)+"\nreturn {reply};})()",ctx);
+  return {result,calls,reviews};
+ }
+ const unchanged=await run({authored:true});
+ assert.equal(unchanged.result.reply,reply);assert.equal(unchanged.calls,0);assert.equal(unchanged.reviews,0);
+ assert.equal((await run({exception:true})).reviews,0);
+ const failed=await run();
+ assert.equal(failed.reviews,1);assert.equal(failed.result.reply,undefined);
+ const regenerated=await run({regenerate:{structured:true,outcome:"normal",text:reply,details:{}}});
+ assert.equal(regenerated.result.reply,reply);assert.equal(regenerated.calls,1);assert.equal(regenerated.reviews,0);
+});
