@@ -3165,7 +3165,7 @@ async function processIncomingMessage(
          !staffPriceConflict&&!rejectedModelPricing&&!unresolvedAssessmentPrice&&!fixedAdFirstReply&&
          !twoTreatmentQuote&&!regularPriceReply&&reviewCorrectionInput&&
          approvedPricingDecision.prices?.length&&
-         approvedPricingDecision.prices.every(p=>!p.title&&!p.afterVoucher&&p.sessionsIncluded==null)&&
+         approvedPricingDecision.prices.every(p=>(!p.title||p.name==="Main offer")&&!p.afterVoucher&&p.sessionsIncluded==null)&&
          approvedPackagePricesCurrent(approvedPricingDecision,clinicConfig.promotions,Date.now())&&
          finalApprovedQuoteStatus(priced.reply,approvedPricingDecision,{promotions:clinicConfig.promotions,
            services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases})==="quoted"){
