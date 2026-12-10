@@ -135,6 +135,9 @@ test("Actual server unresolved-price review persists before acknowledgment and r
  assert.equal(priced.unresolvedPriceTreatment,pulse);
  async function run(overrides={},recorded={ai_review_id:7},owner={id:1}){
   const calls=[];
+  const authority=require("../src/utils/neutroAiReplyAuthority");
+  const audit=authority.createReplyOverrideAudit(()=>{});
+  audit.modelText(priced.reply);
   const ctx={unresolvedKnownPrice:{treatment:pulse,reply:priced.reply},reply:priced.reply,text:input.customerText,
    flagged:false,bookingReady:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,
    isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,hasClinicalMediaRisk:()=>false,
@@ -144,11 +147,13 @@ test("Actual server unresolved-price review persists before acknowledgment and r
    priceQuery:true,packageQuery:true,serviceQuery:true,serviceQuerySource:"model",naturalReplyAuthority:true,
    languageReviewRequired:false,mediaLanguage:"zh",contact:{id:1},savedInbound:{id:2},
    verifiedPendingPriceAcknowledgment,categorizeAiReview:()=>"information",contactsRepo:{setAiReviewAttention:async(...args)=>{calls.push(["review",...args]);return recorded;}},
-   clearReplyLanguageMismatch:()=>false,replyOverrideAudit:{note(){},flush(){}},originalModelReply:priced.reply,
+   clearReplyLanguageMismatch:()=>false,replyOverrideAudit:audit,originalModelReply:priced.reply,
+   modelOwnedOutgoingDecision:authority.modelOwnedOutgoingDecision,clinicConfig:{businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"},
    wasFirstMessage:false,channel:"whatsapp",from:"test",getAiOwnedContact:async()=>{calls.push(["owner"]);return owner;},
    canSendAutomatedReply:()=>true,deferPendingCheck(){},responseAttempted:false,
    sendTrackedText:async(...args)=>{calls.push(["send",args[1]]);},processingJobId:null,
    preserveBlockedRecovery(){},...overrides};
+  if(overrides.modelAuthored===true)audit.modelText(ctx.reply);
   const result=await vm.runInNewContext("(async()=>{"+body+"})()",ctx);
   return {calls,result,ctx};
  }
@@ -170,7 +175,7 @@ test("Actual server unresolved-price review persists before acknowledgment and r
  assert.equal(changed.calls[2][1],priced.reply);
  const unsafe=await run({reply:"脉冲波调理的价格已经确认了，RM999"});
  assert.equal(unsafe.calls[2][1],priced.reply);
- const safe=await run({reply:"脉冲波调理的最新价格需要由门店帮你确认哦 😊"});
+ const safe=await run({reply:"脉冲波调理的最新价格需要由门店帮你确认哦 😊",modelAuthored:true});
  assert.equal(safe.calls[2][1],"脉冲波调理的最新价格需要由门店帮你确认哦 😊");
 });
 
@@ -210,7 +215,7 @@ test("Actual server engaged pricing preserves valid text and makes at most one v
     businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:"observe"},
    approvedPackagePricesCurrent:stale?()=>false:approvedPackagePricesCurrent,finalApprovedQuoteStatus,
    personalizeVerifiedCopy,mediaLanguage:"zh",channel:"whatsapp",contact:{id:1},
-   ai:{getReply:async()=>{calls++;return {structured:true,outcome:"normal",text:answer,...flags};}},
+   modelGetReply:async()=>{calls++;return {structured:true,outcome:"normal",text:answer,...flags};},
    parseAiReplyResult:x=>x,priorClinicalContext:[],canSendAutomatedReply:()=>canSend,
    replyOverrideAudit:{note(){}},Date:{now:()=>now}};
   const result=await vm.runInNewContext("(async()=>{"+body+"})()",ctx);
