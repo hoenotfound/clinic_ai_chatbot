@@ -3028,7 +3028,7 @@ async function processIncomingMessage(
           businessName:clinicConfig.businessName||clinicConfig.clinicName,preserveNaturalReply:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",allowOmitSimpleWelcome:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy"})
       : aiReply;
     replyOverrideAudit.change("configuredIntroduction",aiReply,reply);
-    if (!naturalReplyAuthority && isFirstMessage && !flagged && generateFirstIntro && !fixedAdFirstReply) {
+    if (isFirstMessage && !flagged && generateFirstIntro && !fixedAdFirstReply) {
       const guardedIntro = preserveOriginalIntroFacts(clinicConfig.introMessage, aiReply,
         naturalReplyAuthority ? {language:mediaLanguage} : {});
       replyOverrideAudit.change("preserveOriginalIntroFacts",reply,guardedIntro.reply);
@@ -3161,37 +3161,8 @@ async function processIncomingMessage(
       }else priceReplyInput.establishedPricingContext=null;
       let priced = ensureVerifiedPriceReply(priceReplyInput);
       if(priced.unresolvedPriceTreatment)unresolvedKnownPrice={treatment:priced.unresolvedPriceTreatment,reply:priced.reply};
-      // Reuse the existing verified-copy mechanism only when an ordinary
-      // approved quote would otherwise be rewritten. A valid draft costs
-      // no retry. Never accept a correction with new actions or new facts.
-      if(naturalReplyAuthority && priced.restored &&
-         approvedPricingDecision?.source==="customer_engaged_single_offer" &&
-         !approvedPricingDecision.clinicalHistory && !bookingReady&&!urgentSafety&&!keywordReason&&
-         !isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)&&
-         !staffPriceConflict&&!rejectedModelPricing&&!unresolvedAssessmentPrice&&!fixedAdFirstReply&&
-         !twoTreatmentQuote&&!regularPriceReply&&reviewCorrectionInput&&
-         approvedPricingDecision.prices?.length&&
-         approvedPricingDecision.prices.every(p=>(!p.title||p.name==="Main offer")&&!p.afterVoucher&&p.sessionsIncluded==null)&&
-         approvedPackagePricesCurrent(approvedPricingDecision,clinicConfig.promotions,Date.now())&&
-         finalApprovedQuoteStatus(priced.reply,approvedPricingDecision,{promotions:clinicConfig.promotions,
-           services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases})==="quoted"){
-        const selected=await personalizeVerifiedCopy({config:clinicConfig,kind:"numbered_price",
-          reference:priced.reply,history:reviewCorrectionInput.history,customerText:text,
-          language:mediaLanguage,channel,contactId:contact.id,getReply:modelGetReply,
-          parseReply:parseAiReplyResult,priorClinicalContext,canSend:canSendAutomatedReply,
-          isCurrent:()=>approvedPackagePricesCurrent(approvedPricingDecision,clinicConfig.promotions,Date.now()),
-          validate:draft=>{
-            const checked=ensureVerifiedPriceReply({...priceReplyInput,reply:draft});
-            return checked.verifiedQuote===true&&checked.restored===false&&
-              finalApprovedQuoteStatus(draft,approvedPricingDecision,{promotions:clinicConfig.promotions,
-                services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases})==="quoted";
-          }});
-        if(selected.source==="model"){
-          priced={...priced,reply:selected.reply,verifiedQuote:true};
-          replyOverrideAudit.modelText(selected.reply);
-          replyOverrideAudit.note("model_verified_engaged_price_wording");
-        }
-      }
+      // Keep the verified reference for the shared final model correction.
+      // No separate regeneration or independent correction budget here.
       if(naturalReplyAuthority && approvedPricingDecision?.source==="customer_engaged_single_offer" &&
          !approvedPricingDecision.clinicalHistory && priced.verifiedQuote===true &&
          (!priced.restored || priced.reply!==priceReplyInput.reply) &&
@@ -3239,7 +3210,7 @@ async function processIncomingMessage(
       const approvedPriceQuoted = Boolean(approvedPricingDecision &&
         (priced.restored || (naturalReplyAuthority && priced.verifiedQuote === true)) &&
         containsApprovedPriceAmount(reply,approvedPricingDecision));
-      if (approvedPriceQuoted && !naturalReplyAuthority) {
+      if (approvedPriceQuoted) {
         const beforeBusinessFacts=reply;
         reply = appendRequestedBusinessFacts({
           customerText: text, reply, language: mediaLanguage,
@@ -4407,7 +4378,7 @@ async function processIncomingMessage(
     // Final append-only recovery: a later verified price formatter may have
     // discarded an earlier address or hours answer. Do not alter commercial
     // authorization, clinical review, exact campaign openings or bookings.
-    if(!naturalReplyAuthority&&approvedPricingDecision&&containsApprovedPriceAmount(reply,approvedPricingDecision)&&
+    if(naturalReplyAuthority&&approvedPricingDecision&&containsApprovedPriceAmount(reply,approvedPricingDecision)&&
       !flagged&&!bookingReady&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
       !isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)&&
       !staffPriceConflict&&!rejectedModelPricing&&!rm68CampaignContinuationTextOnly&&!reviewContinuationTextOnly&&!fixedAdFirstReply){
@@ -4604,7 +4575,20 @@ async function processIncomingMessage(
         customerText:text,channel,contactId:contact.id,
         validate:draft=>{
           const equivalent=require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(draft,reference,mediaLanguage);
-          if(!equivalent)return false;
+          const simpleQuote=priceDecision?.prices?.length===1 &&
+            priceDecision.prices[0].name==="Main offer"&&!priceDecision.prices[0].afterVoucher&&
+            priceDecision.prices[0].sessionsIncluded==null&&expectedQuote==="quoted"&&
+            !verifiedPricingNonPriceGuidance&&
+            !require("./utils/verifiedPricingBusinessFacts").isBusinessLocationQuestion(text)&&
+            !require("./utils/verifiedPricingBusinessFacts").standaloneBusinessHoursQuestion(text);
+          // Both texts must independently pass the price-only validator.
+          // It checks amounts, service, trial scope and unsupported claims.
+          const claimEquivalent=Boolean(simpleQuote&&
+            preserveVerifiedModelQuote({reply:reference,treatment:priceDecision.treatment,
+              prices:priceDecision.prices,firstTrialQuote:/(?:first\s*trial|首次体验|首次體驗|初次体验|初次體驗|体验优惠价|體驗優惠價|percubaan pertama)/iu.test(reference)})&&
+            preserveVerifiedModelQuote({reply:draft,treatment:priceDecision.treatment,
+              prices:priceDecision.prices,firstTrialQuote:/(?:first\s*trial|首次体验|首次體驗|初次体验|初次體驗|体验优惠价|體驗優惠價|percubaan pertama)/iu.test(reference)}));
+          if(!equivalent&&!claimEquivalent)return false;
           if(naturalAppointmentReplyConflict(draft,appointmentTurnContext,details||{})||
             unsupportedSlotLimitClaim(draft,text,(Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),new Date(savedInbound.created_at||Date.now())))return false;
           if(priceDecision && (!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now())||
