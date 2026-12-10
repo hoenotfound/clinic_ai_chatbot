@@ -4568,11 +4568,20 @@ async function processIncomingMessage(
         serviceAliases:clinicConfig.serviceAliases};
       const priceDecision=approvedPricingDecision?.prices?.length?approvedPricingDecision:null;
       const expectedQuote=priceDecision?finalApprovedQuoteStatus(reference,priceDecision,quoteContext):null;
+      const livePrice=priceDecision&&approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now());
+      const locationFacts=confirmedSingleBranchLocationAnswer({customerText:text,branches:clinicConfig.branches,
+        language:mediaLanguage,resolvedLanguage:mediaLanguage,omitInvitation:true});
       const chosen=await finalizeModelOwnedWording({config:clinicConfig,audit:replyOverrideAudit,
         reply:reference,language:mediaLanguage,exception:Boolean(fixedAdFirstReply&&!verifiedAdOpeningUnavailable&&
           reference===fixedAdFirstReply.reply),
         candidate:languageCheckedModelReply,canSend:canSendAutomatedReply,getReply:modelGetReply,parseReply:parseAiReplyResult,
         customerText:text,channel,contactId:contact.id,
+        history:reviewCorrectionInput?.history||commercialHistory,
+        replyOptions:reviewCorrectionInput?.options,
+        correctionContext:{reasons:replyOverrideAudit.correctionReasons(),
+          pricing:priceDecision?{treatment:priceDecision.treatment,status:livePrice?expectedQuote:"stale",
+            packages:livePrice?priceDecision.prices:[]}:null,
+          location:locationFacts,requiresInformationReview:false},
         validate:draft=>{
           const equivalent=require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(draft,reference,mediaLanguage);
           const simpleQuote=priceDecision?.prices?.length===1 &&
@@ -4588,7 +4597,10 @@ async function processIncomingMessage(
               prices:priceDecision.prices,firstTrialQuote:/(?:first\s*trial|首次体验|首次體驗|初次体验|初次體驗|体验优惠价|體驗優惠價|percubaan pertama)/iu.test(reference)})&&
             preserveVerifiedModelQuote({reply:draft,treatment:priceDecision.treatment,
               prices:priceDecision.prices,firstTrialQuote:/(?:first\s*trial|首次体验|首次體驗|初次体验|初次體驗|体验优惠价|體驗優惠價|percubaan pertama)/iu.test(reference)}));
-          if(!equivalent&&!claimEquivalent)return false;
+          const locationEquivalent=Boolean(locationFacts&&!priceDecision&&
+            verifyLocationDraft(draft,locationFacts,{allowNeutralCourtesy:true})==="verified_address_only"&&
+            verifyLocationDraft(reference,locationFacts,{allowNeutralCourtesy:true})==="verified_address_only");
+          if(!equivalent&&!claimEquivalent&&!locationEquivalent)return false;
           if(naturalAppointmentReplyConflict(draft,appointmentTurnContext,details||{})||
             unsupportedSlotLimitClaim(draft,text,(Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),new Date(savedInbound.created_at||Date.now())))return false;
           if(priceDecision && (!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now())||
