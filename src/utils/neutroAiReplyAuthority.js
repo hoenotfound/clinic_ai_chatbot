@@ -363,7 +363,7 @@ function selectRoutineReviewWording(category,language,context={}){
 // Only one additional generation is requested by the caller; the correction
 // never changes outcome, review category, appointment, or media authority.
 async function resolveReviewAcknowledgement({category,language,context,fallback,
-  regenerate,requireContext=false,requiredSafetyText=null,allowGenericFallback=true,preferNaturalWording=false}={}){
+  regenerate,requireContext=false,requiredSafetyText=null,allowGenericFallback=true,preferNaturalWording=false,modelWordingOnly=false}={}){
   const proof={...context,requireContext};
   // Required specialty safety/factual text remains intact; only prepend
   // the model's validated acknowledgement of the customer's concern.
@@ -406,6 +406,11 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
   if(!allowGenericFallback){
     const neutral=selectReviewDraft(category,language,{...proof,requireContext:false});
     if(neutral&&!requiredSafetyText)return {reply:neutral,source:"neutral_model"};
+    // In model-owned mode, keep the durable review for staff rather than
+    // injecting an ordinary scripted acknowledgement after validation fails.
+    // Explicitly required clinical guidance and verified specialty facts stay.
+    if(modelWordingOnly && !requiredSafetyText && !fallback)
+      return {reply:null,source:"staff_review_no_safe_model"};
     return {reply:requiredSafetyText||fallback||safeReviewFailureReply(preferNaturalWording&&routineUnknownReview(category,proof)?"information":category,language,{customerText:proof.customerText,confirmedClinical:proof.confirmedClinical===true}),source:requiredSafetyText||fallback?"specialty_fallback":"safe_failure_fallback"};
   }
   return {reply:fallback||recordedReviewAcknowledgement(category,language),source:"fallback"};
