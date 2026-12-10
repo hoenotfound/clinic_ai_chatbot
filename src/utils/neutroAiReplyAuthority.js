@@ -609,9 +609,9 @@ function normalizeReplyCorrectionContext(input){
   const clean=(v,n=200)=>typeof v==="string"?v.trim().slice(0,n):null;
   const pricing=input.pricing && typeof input.pricing==="object"?{
     treatment:clean(input.pricing.treatment),
-    status:["quoted","unquoted","unverified","stale"].includes(input.pricing.status)?input.pricing.status:null,
+    status:["quoted","safe_unquoted","unquoted","unverified","stale"].includes(input.pricing.status)?input.pricing.status:null,
     packages:(Array.isArray(input.pricing.packages)?input.pricing.packages:[]).slice(0,12).map(p=>({
-      name:clean(p?.name),title:clean(p?.title),price:clean(p?.price),afterVoucher:clean(p?.afterVoucher),
+      name:clean(p?.name),title:clean(p?.title),price:clean(p?.price),afterVoucher:typeof p?.afterVoucher==="boolean"?p.afterVoucher:null,
       sessionsIncluded:Number.isSafeInteger(p?.sessionsIncluded)?p.sessionsIncluded:null
     }))
   }:null;
@@ -644,17 +644,22 @@ function modelOwnedOutgoingDecision({config,audit,reply,language,exception=false
 async function finalizeModelOwnedWording({config,audit,reply,language,exception=false,
   candidate,canSend,getReply,parseReply,customerText,contactId,channel,validate,history,replyOptions,correctionContext}={}){
   const source=modelOwnedOutgoingDecision({config,audit,reply,language,exception});
-  if(source!=="hold")return {reply,source};
+  if(source==="legacy")return {reply,source};
+  if(source==="configured_or_required"&&(!canSend||canSend()===true))return {reply,source};
+  // Authorship is provenance, not permission to send. Every ordinary
+  // candidate, including the unchanged first draft, uses the same validator.
+  const valid=value=>typeof validate==="function"&&
+    (!canSend||canSend()===true)&&validate(value)===true;
+  if(source==="model"&&valid(reply))return {reply,source};
   // Restore only an actually generated candidate that independently passes
   // the same final factual equivalence checks. Never restore arbitrary raw
   // drafts after a guard has rejected their claims or actions.
   if(candidate && audit?.modelAuthored?.(candidate)===true &&
     typeof validate==="function" && !require("./replyLanguageGuard").clearReplyLanguageMismatch(candidate,language) &&
     !isActiveSafetyConcern(customerText)&&!hasClinicalMediaRisk(customerText)&&!isExplicitStaffRequest(customerText)&&
-    (!canSend||canSend()===true) && validate(candidate)===true)
+    valid(candidate))
     return {reply:candidate,source:"model_equivalent"};
-  if(!usesNaturalReplyAuthority(config)||!String(reply||"").trim()||String(reply).length>1800||
-    require("./replyLanguageGuard").clearReplyLanguageMismatch(reply,language)||
+  if(!usesNaturalReplyAuthority(config)||String(reply||"").length>1800||
     audit?.modelCallCount?.()>=2||typeof getReply!=="function"||
     typeof parseReply!=="function"||typeof validate!=="function"||
     (canSend&&canSend()!==true)||isActiveSafetyConcern(customerText)||
@@ -672,7 +677,7 @@ async function finalizeModelOwnedWording({config,audit,reply,language,exception=
     if((!canSend||canSend()===true)&&
       require("./verifiedCopyPersonalization").validTextOnlyCopy(parsed)&&
       !require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language)&&
-      validate(draft)===true){
+      valid(draft)){
       audit?.modelText?.(draft);
       return {reply:draft,source:"model_regenerated"};
     }
