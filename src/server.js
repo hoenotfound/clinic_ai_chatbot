@@ -922,7 +922,7 @@ async function processIncomingMessage(
       }
       const actionable=manualOnlySecondaryAttention(incoming.text,{receivedAt:savedInbound.created_at||Date.now()});
       let staffDisposition="no_actionable_enquiry";
-      if(actionable && (actionable.kind==="urgent" ||
+      if(actionable && (["urgent","active_safety"].includes(actionable.kind) ||
           incoming.attribution?.source==="meta_ads" ||
           await contactsRepo.hasManualAttentionAdEvidence(contact.id))){
         if(await messagesRepo.hasStaffReplyAfter(contact.id,savedInbound.id)){
@@ -930,11 +930,11 @@ async function processIncomingMessage(
         } else {
           // Account questions need an independent record even when a prior
           // clinical concern already owns the attention banner.
-          if((actionable.kind==="health" || actionable.kind==="account") && contact.mode==="ai"){
+          if((actionable.kind==="health" || actionable.kind==="active_safety" || actionable.kind==="account") && contact.mode==="ai"){
             await contactsRepo.setAiReviewAttention(
               contact.id,savedInbound.id,
               String(incoming.text||"").trim().slice(0,350),
-              actionable.kind==="health"?"clinical":"information",
+              actionable.kind==="account"?"information":"clinical",
               {unansweredOnly:true});
             staffDisposition="review_checked";
           } else if(!contact.needs_attention){
