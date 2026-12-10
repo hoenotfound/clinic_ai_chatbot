@@ -59,6 +59,16 @@ function routineReviewTurnKind({customerText,history,now=Date.now()}={}){
   return null;
 }
 
+// Prior review is not current medical intent. This deliberately does not
+// assign a treatment or authorize prices. Mixed symptom/suitability messages
+// remain in the existing clinical path, including colloquial disclosures
+// that do not match the optional-media risk classifier.
+function independentRoutinePriceQuestion({customerText,history,now=Date.now()}={}){
+  const current=String(customerText||"").normalize("NFKC").trim();
+  return routineReviewTurnKind({customerText:current,history,now})==="price" &&
+    !/(?:突然|不舒服|不适|不適|酸痛|痛|麻木|无力|無力|跑位|移位|受伤|受傷|跌倒|发烧|發燒|肿|腫|症状|症狀|能不能|可不可以|会不会|會不會|适不适合|適不適合|能做|可以做|治好|治愈|治癒|\b(?:suddenly|ache|numb\w*|weakness|injur\w*|fell|fever|swelling|dislocat\w*|misalign\w*|can i|will it|would it|suitable|symptoms?)\b|\b(?:kebas|lemah|cedera|jatuh|demam|bengkak|sakit|sesuai|boleh buat)\b)/iu.test(current);
+}
+
 // The corrected model still enters the usual factual/price verification
 // pipeline. No new booking, service-image, or sales-state authority.
 function acceptRoutineReviewCorrection(parsed,kind){
@@ -145,7 +155,7 @@ function configuredRoutineCadence(service){
  // If the source contains multiple or qualified stages, do not choose one.
  return distinct.length===1&&values.length===matches.length?values[0]:null;
 }
-function routineReviewFactPlan({kind,config,customerText,history,language="zh",now=Date.now()}={}){
+function routineReviewFactPlan({kind,config,customerText,history,language="zh",now=Date.now(),independentPriceReview=false}={}){
  if(!kind)return null;
  const service=selectedRoutineService(config,history,customerText,now);
  const later=wording(language,"后续单次收费或配套价格需要门店确认，不能直接按刚才的优惠价格计算哦。","Our clinic needs to confirm the subsequent-session or package rate rather than assume the earlier promotional rate applies.","Pihak pusat perlu mengesahkan harga sesi susulan atau pakej, bukan mengandaikan harga promosi tadi masih terpakai.");
@@ -167,6 +177,7 @@ function routineReviewFactPlan({kind,config,customerText,history,language="zh",n
    return answer?{...answer,factKind:answer.kind,kind,needsInformationReview:false}:null;
  }
  if(kind==="price"||kind==="price_confirmation"){
+   if(independentPriceReview && kind==="price")return {kind,reply:wording(language,"刚才咨询的护理收费和配套内容需要门店确认哦。","Our clinic needs to confirm the prices and package details for the care you asked about.","Pihak pusat perlu mengesahkan harga dan butiran pakej rawatan yang anda tanyakan."),needsInformationReview:true};
    // No monetary amounts may originate here. The existing pricing authority
    // owns all quotes, including confirmation of a previously delivered offer.
    return {kind,reply:service||kind==="price_confirmation"?wording(language,"这项护理的收费需要门店确认一下哦。","Our clinic needs to confirm the price for this treatment.","Pihak pusat perlu mengesahkan harga rawatan ini."):wording(language,"你想了解的是哪一项护理的收费呢？","Which treatment would you like the price for?","Rawatan yang mana ingin anda tahu harganya?"),needsInformationReview:Boolean(service||kind==="price_confirmation")};
@@ -197,7 +208,7 @@ function reconsiderationVeto(parsed){
  return parsed?.structured===true && (parsed.outcome==="needs_human" ||
    (parsed.outcome==="review_required"&&parsed.reviewType==="clinical"));
 }
-async function resolveRoutineReviewReply({plan,parsed,language,regenerate}={}){
+async function resolveRoutineReviewReply({plan,parsed,language,regenerate,modelWordingOnly=false}={}){
  if(!plan)return null;
  if(routineDraftMatches(parsed,plan,language))return {...plan,reply:parsed.text,source:"model"};
  if(typeof regenerate==="function"){
@@ -207,7 +218,7 @@ async function resolveRoutineReviewReply({plan,parsed,language,regenerate}={}){
      if(routineDraftMatches(draft,plan,language))return {...plan,reply:draft.text,source:"corrected_model"};
    }catch(error){/* A narrow, independently verified factual reference remains available. */}
  }
- return {...plan,source:"verified_facts"};
+ return modelWordingOnly ? {...plan,reply:null,source:"staff_review_no_safe_model"} : {...plan,source:"verified_facts"};
 }
 
-module.exports={routineReviewTurnKind,acceptRoutineReviewCorrection,configuredRoutineCadence,routineReviewFactPlan,resolveRoutineReviewReply,routineDraftMatches,routinePricingCandidate,reconsiderationVeto};
+module.exports={independentRoutinePriceQuestion,routineReviewTurnKind,acceptRoutineReviewCorrection,configuredRoutineCadence,routineReviewFactPlan,resolveRoutineReviewReply,routineDraftMatches,routinePricingCandidate,reconsiderationVeto};
