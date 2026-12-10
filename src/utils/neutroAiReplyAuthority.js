@@ -618,7 +618,21 @@ function normalizeReplyCorrectionContext(input){
   const location=input.location?.verifiedAddress?{
     address:clean(input.location.verifiedAddress,500),name:clean(input.location.verifiedName)
   }:null;
-  return {reasons,pricing,location,requiresInformationReview:input.requiresInformationReview===true};
+  const rawRoutine=input.routine;
+  const routine=rawRoutine&&typeof rawRoutine==="object"?{
+    treatment:clean(rawRoutine.treatment),address:clean(rawRoutine.address,500),branch:clean(rawRoutine.branch),
+    priceStatus:["unknown","unknown_subsequent_price","ambiguous_treatment"].includes(rawRoutine.priceStatus)?rawRoutine.priceStatus:null,
+    individualAssessmentRequired:rawRoutine.individualAssessmentRequired===true,
+    cadence:rawRoutine.cadence&&Number.isSafeInteger(rawRoutine.cadence.count)?{
+      count:rawRoutine.cadence.count,unit:clean(rawRoutine.cadence.unit),stage:clean(rawRoutine.cadence.stage)
+    }:null,
+    weeklyHours:rawRoutine.weeklyHours&&typeof rawRoutine.weeklyHours==="object"?
+      Object.fromEntries(["monday","tuesday","wednesday","thursday","friday","saturday","sunday"].map(day=>{
+        const entry=rawRoutine.weeklyHours[day];
+        return [day,entry&&typeof entry==="object"?{open:clean(entry.open,12),close:clean(entry.close,12)}:null];
+      })):null
+  }:null;
+  return {reasons,pricing,location,routine,requiresInformationReview:input.requiresInformationReview===true};
 }
 function modelOwnedOutgoingDecision({config,audit,reply,language,exception=false}={}){
   if(!usesNaturalReplyAuthority(config))return "legacy";
