@@ -156,7 +156,7 @@ test("pending clinical continuation changes state before shared final send inste
      urgentSafety:false,marketingStopQuestion:null,isFirstMessage:false,acceptedStaffOffer:null,staffPriceConflict:false,rm68ClinicalConcern:false,
      needsUnverifiedPulseDepthReview:()=>false,canSendAutomatedReply:()=>true,savedInbound:{id:42,created_at:new Date(now).toISOString()},
      readRoutineReviewEvidence:async()=>({pendingClinicalReview:pending}),acceptedSalesDecision:{...normal,outcome:"review_required",reviewType:"clinical"},
-     reviewCorrectionInput:correction?{history:[],options:{}}:null,ai:{getReply:async()=>correction},parseAiReplyResult:x=>x,
+     reviewCorrectionInput:correction?{history:[],options:{}}:null,modelGetReply:async()=>correction,parseAiReplyResult:x=>x,
      reply:"Staff review requested",languageCheckedModelReply:null,modelPricingIntent:null,bookingReady:false,priceQuery:false,packageQuery:false,serviceQuery:false,serviceQuerySource:null,details:null,reviewContinuationTextOnly:false,
      fallbackHandoffReply:()=>"Staff will assist.",replyOverrideAudit:{note:()=>{},flush:()=>{}}};
    await vm.runInNewContext("(async()=>{\n"+block+"\n})()",ctx);
@@ -208,7 +208,7 @@ test("Michelle replay: current standalone pricing does not repeat the earlier cl
      urgentSafety:false,marketingStopQuestion:null,isFirstMessage:false,acceptedStaffOffer:null,staffPriceConflict:false,rm68ClinicalConcern:false,
      needsUnverifiedPulseDepthReview:()=>false,canSendAutomatedReply:()=>true,savedInbound:{id:42,created_at:new Date(now).toISOString()},
      readRoutineReviewEvidence:async()=>({pendingClinicalReview:true}),acceptedSalesDecision:{...normal,outcome:"review_required",reviewType:"clinical"},
-     reviewCorrectionInput:{history:[],options:{}},ai:{getReply:async()=>{calls++;return correction;}},parseAiReplyResult:x=>x,
+     reviewCorrectionInput:{history:[],options:{}},modelGetReply:async()=>{calls++;return correction;},parseAiReplyResult:x=>x,
      reply:"Staff review requested",languageCheckedModelReply:null,modelPricingIntent:null,bookingReady:false,priceQuery:false,packageQuery:false,serviceQuery:false,serviceQuerySource:null,details:null,reviewContinuationTextOnly:false,
      fallbackHandoffReply:()=>"Staff will assist.",replyOverrideAudit:{note:()=>{},flush:()=>{}}};
   await vm.runInNewContext("(async()=>{\n"+source.slice(start,end)+"\n})()",ctx);
