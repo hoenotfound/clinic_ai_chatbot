@@ -87,7 +87,15 @@ function staffWaitingCandidateJoins() {
          SELECT 1
          FROM telegram_immediate_alerts a
          WHERE a.contact_id = c.id
-           AND a.alert_type = 'staff_waiting'
+           AND (a.alert_type = 'staff_waiting'
+             ${isNeutroAttentionScope({},clinicConfig,process.env) ? `OR (
+               a.alert_type IN ('human_intervention','ai_review','booking_ready')
+               AND a.event_key IN (
+                 'human:'||c.id||':'||latest_waiting.id,
+                 'ai-review:'||c.id||':'||latest_waiting.id,
+                 'booking-ready:'||c.id||':'||latest_waiting.id
+               )
+             )` : ""})
            AND a.status IN ('pending', 'sending', 'sent')
            AND (
              last_valid_staff_outbound.id IS NULL
