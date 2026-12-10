@@ -90,10 +90,18 @@ function isVerifiedRoutineAssessmentStep(turn,candidates){
      turn.verifiedOutboundImageUrl||isVerifiedStaffTurn(turn))return false;
   const copy=pricingMessageText(turn);
   const names=[...new Set(findServicesInText(copy,candidates))];
-  return !isSeparateAssessmentOffer(copy)&&names.length===1&&names[0]==="1对1体态评估"&&
+  const routineEnglish =
     /\b(?:practitioner|therapist)\s+will\s+first\s+(?:do|carry out|conduct|perform|provide)\b[^.!?]{0,100}\b(?:posture|body)\s+assessment\b/iu.test(copy)&&
-    /\b(?:to\s+(?:see|understand|assess|evaluate|identify|determine)|so\s+(?:we|they)\s+can)\b/iu.test(copy)&&
-    !/(?:\b(?:RM|MYR)\s*\d|\b(?:free|complimentary|fee|fees|charges?|price|cost|separate|different treatment|another treatment|also offer|package)\b|免费|免費|收费|收費|另外|配套)/iu.test(copy);
+    /\b(?:to\s+(?:see|understand|assess|evaluate|identify|determine)|so\s+(?:we|they)\s+can)\b/iu.test(copy);
+  // A routine Chinese assessment before the chosen treatment is the same
+  // conversational step as the English version, not another paid service.
+  // Do not classify a separately advertised free experience as this step.
+  const routineChinese =
+    /(?:先.{0,24}(?:中医师|中醫師|治疗师|治療師)|(?:中医师|中醫師|治疗师|治療師).{0,16}先).{0,40}(?:体态|體態|身体|身體)评?估/iu.test(copy.replace(/評估/gu,"评估")) &&
+    /(?:了解|评估|評估|看看).{0,32}(?:情况|情況|状态|狀態|需求|部位|适合|適合|调理|調理)/u.test(copy);
+  return !isSeparateAssessmentOffer(copy)&&names.length===1&&names[0]==="1对1体态评估"&&
+    (routineEnglish||routineChinese)&&
+    !/(?:\b(?:RM|MYR)\s*\d|\b(?:free|complimentary|fee|fees|charges?|price|cost|separate|different treatment|another treatment|also offer|package)\b|免费|免費|收费|收費|另外|配套|正式(?:疗程|療程)|单独|單獨|只做|(?:评估|評估)\s*[+＋](?:\s*)[体體]验)/iu.test(copy);
 }
 
 // A delivered explanation of the customer's own named treatment may include
@@ -137,6 +145,21 @@ function assistantIntroducesCompetingPaidService(turn, chosenService, candidates
           /\b(?:RM|MYR)\s*[1-9]\d+/iu.test(clause)) return clause;
       return clause.replace(/(?:产后|產後)(?:调理|調理)/gu, " ");
     }).join("");
+    // A delivered Pulse Wave explanation can list its applications in a
+    // separate sentence, or ask which body concern the customer has. Those
+    // descriptions are not new service offers. Restrict this interpretation
+    // to the established service's own explanation; never erase an actual
+    // alternative, standalone offer or staff message.
+    if (turn?.pricingDeliveredBotMessage===true && !turn.verifiedOutboundImageUrl &&
+        !isVerifiedStaffTurn(turn) &&
+        findServicesInText(message,candidates).includes(chosenService)) {
+      serviceMentions=serviceMentions.split(/([。！？!?\n])/u).map(clause=>{
+        if (/(?:另外|另一个|另一项|另一種|另一种|分开|分開|分别|分別|独立|獨立|单独|單獨|也(?:有提供|可以做|可以选择|可以選擇)|还(?:有提供|可以做)|(?:选择|選擇|想做|想了解哪项|想了解哪項).{0,20}(?:疗程|療程|护理|護理)|\b(?:another|separate|alternatively|also\s+offer)\b|\b(?:RM|MYR)\s*\d)/iu.test(clause)) return clause;
+        const applicationList=/(?:常见|常見|主要|通常).{0,24}(?:像是|包括|包含|用于|用於|咨询方向|諮詢方向).{0,90}(?:线条|線條|肌肉|紧绷|緊繃|放松|放鬆|体态|體態)/u.test(clause);
+        const concernQuestion=/(?:你|您).{0,18}(?:在意|困扰|困擾|想改善|想加强|想加強).{0,100}(?:肚子|腹部|腰臀|线条|線條|肌肉|紧绷|緊繃)/u.test(clause);
+        return applicationList||concernQuestion ? clause.replace(/(?:产后|產後)(?:调理|調理)/gu," ") : clause;
+      }).join("");
+    }
   }
   const mentioned = [...new Set(findServicesInText(serviceMentions, candidates))];
   // Neutro's normal replies often say "先做1对1体态评估+体验" without
