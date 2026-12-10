@@ -3813,10 +3813,9 @@ async function processIncomingMessage(
           modelPricingIntent.reviewType===category && !languageReviewRequired;
         const specialtySafety=category==="clinical" &&
           (isBreastLumpConcern(text) || rm68ClinicalConcern || isUrinaryLeakageConcern(text));
-        // Specialty medical guidance and verified administrative facts cannot
-        // be lost merely because an acknowledgement sounds more natural.
-        const requiredSafetyText=clinicalAcknowledgement &&
-          (specialtySafety || category==="information") ? clinicalAcknowledgement : null;
+        // An ordinary information review is not mandatory safety copy.
+        // Do not prepend a scripted acknowledgement to a valid model reply.
+        const requiredSafetyText=specialtySafety?clinicalAcknowledgement:null;
         const selected=await resolveReviewAcknowledgement({
           category,language:mediaLanguage,requireContext:false,allowGenericFallback:false,preferNaturalWording:true,modelWordingOnly:true,
           context:{structuredReview,persisted:true,draft:languageCheckedModelReply,
@@ -3825,7 +3824,7 @@ async function processIncomingMessage(
               !acceptedSalesDecision.serviceQuery&&!acceptedSalesDecision.details?.appointmentScheduling&&
               !acceptedSalesDecision.details?.appointmentPreference&&!acceptedSalesDecision.details?.appointmentProposal&&!languageReviewRequired,
             customerText:text,history:commercialHistory,allowCorrection:Boolean(reviewCorrectionInput),confirmedClinical:modelPricingIntent?.currentRoutineClinicalVeto===true},
-          fallback:clinicalAcknowledgement,requiredSafetyText,
+          fallback:specialtySafety?clinicalAcknowledgement:null,requiredSafetyText,
           regenerate:reviewCorrectionInput && (!canSendAutomatedReply || canSendAutomatedReply())
             ? async()=>{
               const correctedRaw=await modelGetReply(reviewCorrectionInput.history,{
