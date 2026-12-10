@@ -3103,6 +3103,7 @@ async function processIncomingMessage(
 
     let verifiedPricingNonPriceGuidance = "";
     let verifiedUnquotedPricingReply = null;
+    let unresolvedKnownPrice = null;
     // A real price question must receive an amount even when the model tries
     // to move straight to the assessment. Use only this verified treatment's
     // active configured packages, never a guessed amount or stacked voucher.
@@ -3110,7 +3111,7 @@ async function processIncomingMessage(
         fixedAdFirstReply?.campaignKey !== "neutro_breast_rm68_2026" &&
         (aiPricingEnabled ||
          clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled === true)) {
-      let priced = ensureVerifiedPriceReply({
+      const priceReplyInput = {
         customerText: text, reply, treatment: verifiedPriceService?.name || null,
         clarifiedPriceService,
         priceOnlyResponse: pricingAuthorityRequired
@@ -3140,7 +3141,48 @@ async function processIncomingMessage(
         allowContinuedPriceContext: aiPricingEnabled || Boolean(approvedPricingDecision),
         preserveNaturalReply: naturalReplyAuthority,
         aiFirstReplyAuthority: resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
-      });
+      };
+      // Resolve the missing-price topic only once for this reply. It is
+      // independent of permission to quote and cannot authorize media.
+      if(naturalReplyAuthority && !approvedPricingDecision && priceReplyInput.priceRequested &&
+         !bookingReady&&!urgentSafety&&!keywordReason&&!isActiveSafetyConcern(text)&&
+         !isExplicitStaffRequest(text)&&!hasClinicalMediaRisk(text)&&!staffPriceConflict&&
+         !unresolvedAssessmentPrice&&!fixedAdFirstReply&&!twoTreatmentQuote&&!regularPriceReply){
+        priceReplyInput.establishedPricingContext=require("./utils/aiPricingIntentDecision").resolveEngagedSingleServiceContext({
+          customerText:text,conversationHistory:engagedPriceHistory,services:clinicConfig.services,
+          serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
+          complimentaryAssessmentExperienceEnabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true,
+        });
+      }else priceReplyInput.establishedPricingContext=null;
+      let priced = ensureVerifiedPriceReply(priceReplyInput);
+      if(priced.unresolvedPriceTreatment)unresolvedKnownPrice={treatment:priced.unresolvedPriceTreatment,reply:priced.reply};
+      // Reuse the existing verified-copy mechanism only when an ordinary
+      // approved quote would otherwise be rewritten. A valid draft costs
+      // no retry. Never accept a correction with new actions or new facts.
+      if(naturalReplyAuthority && priced.restored && priced.verifiedQuote===true &&
+         approvedPricingDecision?.source==="customer_engaged_single_offer" &&
+         !approvedPricingDecision.clinicalHistory && !bookingReady&&!urgentSafety&&!keywordReason&&
+         !isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)&&
+         !staffPriceConflict&&!rejectedModelPricing&&!unresolvedAssessmentPrice&&!fixedAdFirstReply&&
+         !twoTreatmentQuote&&!regularPriceReply&&reviewCorrectionInput&&
+         approvedPricingDecision.prices?.length&&
+         approvedPricingDecision.prices.every(p=>!p.title&&!p.afterVoucher&&p.sessionsIncluded==null)){
+        const selected=await personalizeVerifiedCopy({config:clinicConfig,kind:"numbered_price",
+          reference:priced.reply,history:reviewCorrectionInput.history,customerText:text,
+          language:mediaLanguage,channel,contactId:contact.id,getReply:ai.getReply,
+          parseReply:parseAiReplyResult,priorClinicalContext,canSend:canSendAutomatedReply,
+          isCurrent:()=>approvedPackagePricesCurrent(approvedPricingDecision,clinicConfig.promotions,Date.now()),
+          validate:draft=>{
+            const checked=ensureVerifiedPriceReply({...priceReplyInput,reply:draft});
+            return checked.verifiedQuote===true&&checked.restored===false&&
+              finalApprovedQuoteStatus(draft,approvedPricingDecision,{promotions:clinicConfig.promotions,
+                services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases})==="quoted";
+          }});
+        if(selected.source==="model"){
+          priced={...priced,reply:selected.reply};
+          replyOverrideAudit.note("model_verified_engaged_price_wording");
+        }
+      }
       // If there is no approved commercial decision, preserve an already
       // safe non-quote instead of generating another treatment question.
       // Never skip a verified quote, a numbered selection, the configured
@@ -3701,6 +3743,22 @@ async function processIncomingMessage(
         }
       }
     }
+    // Only a still-unresolved, independently established price needs an
+    // information review. Let all special price/assessment and clinical
+    // branches above complete first; never take over a staff-managed chat.
+    if(unresolvedKnownPrice && !flagged&&!bookingReady&&!urgentSafety&&!keywordReason&&
+       !marketingStopQuestion&&!isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&
+       !hasClinicalMediaRisk(text)&&!approvedPricingDecision&&!staffPriceConflict&&
+       !unresolvedAssessmentPrice&&!fixedAdFirstReply&&!twoTreatmentQuote&&!comboOfferDecision&&
+       !repeatVisitPriceReply&&!pelvicPackageComparison&&!regularPriceReply&&
+       !rm68CampaignContinuationTextOnly&&reply===unresolvedKnownPrice.reply){
+      flagged=true;reviewRequired=true;reviewType="information";
+      clinicalAcknowledgement=unresolvedKnownPrice.reply;
+      modelPricingIntent={structured:true,outcome:"review_required",reviewType:"information"};
+      reviewContinuationTextOnly=true;
+      priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
+      replyOverrideAudit.note("known_price_information_review");
+    }
     if (flagged && reviewRequired) {
       // The structured model category may clarify administrative intent,
       // but independently detected clinical concerns still take precedence.
@@ -3746,6 +3804,8 @@ async function processIncomingMessage(
         clinicalAcknowledgement=selected.reply;
         replyOverrideAudit.note("review_acknowledgement_"+selected.source);
       }
+      if(unresolvedKnownPrice && category==="information" && !recordedReview?.ai_review_id)
+        clinicalAcknowledgement=null;
       replyOverrideAudit.note("staff_review_"+category);
       if (clinicalAcknowledgement) {
         if (clearReplyLanguageMismatch(clinicalAcknowledgement,mediaLanguage)) {
