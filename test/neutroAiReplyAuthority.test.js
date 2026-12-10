@@ -993,7 +993,9 @@ test("shared model-owned boundary sends authored wording, not backend replacemen
  assert.equal(modelOwnedOutgoingDecision({config,audit,reply:backend,language:"en"}),"hold");
  assert.equal(modelOwnedOutgoingDecision({config,audit,reply:backend,language:"en",exception:true}),"configured_or_required");
  const options={config,audit,language:"en",getReply,parseReply:x=>x,customerText:"How much?",canSend:()=>true};
- const unchanged=await finalizeModelOwnedWording({...options,reply:draft});
+ let validated=0;
+ const unchanged=await finalizeModelOwnedWording({...options,reply:draft,validate:value=>{validated++;return value===draft;}});
+ assert.equal(validated,1);
  assert.deepEqual(unchanged,{reply:draft,source:"model"});
  assert.equal(calls,1);
  // A later formatter changed only presentation. Restore model wording
@@ -1043,13 +1045,17 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.ok(end<src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end));
  assert.ok(src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end)<src.indexOf("const sendOutcome = await sendTrackedText(",end));
  const reply="Please ask our centre about the current price.";
- async function run({authored=false,regenerate=null,exception=false}={}){
+ async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true}={}){
   let calls=0,reviews=0;
   const audit=authority.createReplyOverrideAudit(()=>{});
   if(authored)audit.modelText(reply);
   const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"};
   const ctx={naturalReplyAuthority:true,flagged:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,
-   reply,languageCheckedModelReply:null,clinicConfig:config,approvedPricingDecision:null,fixedAdFirstReply:exception?{reply}:null,
+   reply,languageCheckedModelReply:null,clinicConfig:config,approvedPricingDecision:stale?{treatment:"脉冲波调理",prices:[{name:"Main offer",price:"RM388"}]}:null,fixedAdFirstReply:exception?{reply}:null,
+   finalApprovedQuoteStatus:()=> "safe_unquoted",approvedPackagePricesCurrent:()=>false,bookingReady:false,twoTreatmentQuote:null,
+   hasClinicalMediaRisk:()=>false,isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,
+   verifiedPendingPriceAcknowledgment:require("../src/utils/verifiedPriceReply").verifiedPendingPriceAcknowledgment,
+   priceQuery:true,packageQuery:true,serviceQuery:true,serviceQuerySource:"model",
    verifiedAdOpeningUnavailable:false,canSendAutomatedReply:()=>true,modelGetReply:audit.wrapModel(async()=>{calls++;return regenerate;},x=>x),
    parseAiReplyResult:x=>x,finalizeModelOwnedWording:authority.finalizeModelOwnedWording,
    require:path=>require(path.replace("./utils/","../src/utils/")),replyOverrideAudit:audit,mediaLanguage:"en",channel:"whatsapp",
@@ -1058,9 +1064,9 @@ test("actual server final wording boundary holds backend output and never bypass
    reviewContinuationTextOnly:false,verifiedPricingNonPriceGuidance:null,pelvicPackageComparison:null,comboOfferDecision:null,repeatVisitPriceReply:null,isBusinessLocationQuestion:()=>false,
    naturalAppointmentReplyConflict:()=>null,unsupportedSlotLimitClaim:()=>false,validatedOrdinaryQuote:null,
    verifiedUnquotedPricingReply:null,originalModelReply:null,wasFirstMessage:false,
-   contactsRepo:{setAiReviewAttention:async()=>{reviews++;return {ai_review_id:1};}}};
+   contactsRepo:{setAiReviewAttention:async()=>{reviews++;return recorded?{ai_review_id:1}:null;}}};
   const result=await vm.runInNewContext("(async()=>{"+src.slice(start,end)+"\nreturn {reply};})()",ctx);
-  return {result,calls,reviews};
+  return {result,calls,reviews,ctx};
  }
  const unchanged=await run({authored:true});
  assert.equal(unchanged.result.reply,reply);assert.equal(unchanged.calls,0);assert.equal(unchanged.reviews,0);
@@ -1069,4 +1075,24 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.equal(failed.reviews,1);assert.equal(failed.result.reply,undefined);
  const regenerated=await run({regenerate:{structured:true,outcome:"normal",text:reply,details:{}}});
  assert.equal(regenerated.result.reply,reply);assert.equal(regenerated.calls,1);assert.equal(regenerated.reviews,0);
+ const pending="I’ll check the current price for Pulse Wave treatment with the clinic.".replace("’","'");
+ const stale=await run({authored:true,stale:true,regenerate:{structured:true,outcome:"normal",text:pending,details:{}}});
+ assert.equal(stale.result.reply,pending);assert.equal(stale.calls,1);assert.equal(stale.reviews,1);
+ assert.equal(stale.ctx.reviewContinuationTextOnly,true);assert.equal(stale.ctx.priceQuery,false);assert.equal(stale.ctx.packageQuery,false);assert.equal(stale.ctx.serviceQuery,false);
+ const invalid=await run({authored:true,stale:true,regenerate:{structured:true,outcome:"normal",text:"Pulse Wave treatment RM388",details:{}}});
+ assert.equal(invalid.result.reply,undefined);assert.equal(invalid.reviews,1);
+ const notRecorded=await run({stale:true,recorded:false,regenerate:{structured:true,outcome:"normal",text:pending,details:{}}});
+ assert.equal(notRecorded.result.reply,undefined);assert.equal(notRecorded.reviews,1);
+});
+
+ test("an accepted draft cannot bypass final factual validation",async()=>{
+ const {finalizeModelOwnedWording}=require("../src/utils/neutroAiReplyAuthority");
+ const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"};
+ const audit=createReplyOverrideAudit(()=>{});const wrong="The price is RM999.";const right="The price is RM388.";
+ audit.modelText(wrong);let calls=0;
+ const result=await finalizeModelOwnedWording({config,audit,reply:wrong,candidate:wrong,language:"en",customerText:"How much?",
+  validate:value=>value===right,canSend:()=>true,parseReply:x=>x,getReply:async()=>{calls++;return {structured:true,outcome:"normal",text:right,details:{}};}});
+ assert.equal(result.reply,right);assert.equal(calls,1);
+ const held=await finalizeModelOwnedWording({config,audit,reply:right,language:"en",validate:()=>false,canSend:()=>true});
+ assert.equal(held.reply,null);
 });
