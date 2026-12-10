@@ -175,7 +175,29 @@ async function shouldSendImmediateAlert(
   query = pool.query.bind(pool)
 ) {
   if (alert?.alert_type === "booking_ready") {
-    return isLatestBookingReadyAlert(alert, query);
+    if(!await isLatestBookingReadyAlert(alert, query))return false;
+    // A newer explicit CRM resolution supersedes the exact booking request.
+    // No assumption from mode, ad source or an already booked older slot:
+    // a genuine reschedule request must still reach staff.
+    const anchor=/^booking-ready:(\d+):(\d+)$/.exec(String(alert.event_key||""));
+    if(isNeutroAttentionScope({},clinicConfig,process.env) &&
+       anchor && Number(anchor[1])===Number(alert.contact_id) && alert.lead_id){
+      const result=await query(`SELECT NOT EXISTS (
+        SELECT 1 FROM leads l JOIN lead_activities request ON request.lead_id=l.id
+        WHERE l.id=$2 AND l.contact_id=$1
+          AND ((request.metadata->>'outcome'='booking_ready' AND request.metadata->>'messageId'=$3::text)
+            OR (request.metadata->>'outcome'='staff_time_accepted' AND request.metadata->>'inboundMessageId'=$3::text))
+          AND (l.is_closed IS TRUE OR EXISTS (
+            SELECT 1 FROM lead_activities reset WHERE reset.lead_id=l.id AND reset.id>request.id
+              AND (reset.metadata->>'outcome'='booking_hold_resolved'
+                OR (reset.metadata ? 'previousAppointmentStatus'
+                  AND reset.metadata->>'appointmentStatus' IN ('none','cancelled','reschedule','set','visited')
+                  AND reset.metadata->>'previousAppointmentStatus' IS DISTINCT FROM reset.metadata->>'appointmentStatus'))
+          ))
+      ) AS allowed`,[alert.contact_id,alert.lead_id,Number(anchor[2])]);
+      return result.rows?.[0]?.allowed===true;
+    }
+    return true;
   }
   if (alert?.alert_type === "ai_review") {
     const reference = aiReviewReference(alert);
