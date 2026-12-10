@@ -368,7 +368,8 @@ test("screening uses actual review persistence and guarded acknowledgement, neve
   const text="Any ultrasound screening";
   for(const allowed of [true,false]){
     const actions=[];
-    const context={selectVerifiedRoutineReply: require("../src/utils/neutroAiReplyAuthority").selectVerifiedRoutineReply, resolveAiReplyAuthorityMode: require("../src/utils/neutroAiReplyAuthority").resolveAiReplyAuthorityMode, routineReviewTextOnlyState: require("../src/utils/neutroAiReplyAuthority").routineReviewTextOnlyState, routineReviewRecoveryEligible: require("../src/utils/neutroAiReplyAuthority").routineReviewRecoveryEligible, replyOverrideAudit: require("../src/utils/neutroAiReplyAuthority").createReplyOverrideAudit(()=>{}), naturalReplyAuthority:false, modelPricingIntent:null, originalModelReply:null, knownPriceReview:false,
+    const context={selectVerifiedRoutineReply: require("../src/utils/neutroAiReplyAuthority").selectVerifiedRoutineReply, resolveAiReplyAuthorityMode: require("../src/utils/neutroAiReplyAuthority").resolveAiReplyAuthorityMode, routineReviewTextOnlyState: require("../src/utils/neutroAiReplyAuthority").routineReviewTextOnlyState, routineReviewRecoveryEligible: require("../src/utils/neutroAiReplyAuthority").routineReviewRecoveryEligible, replyOverrideAudit: require("../src/utils/neutroAiReplyAuthority").createReplyOverrideAudit(()=>{}), naturalReplyAuthority:false, modelOwnedWording:false, modelPricingIntent:null, originalModelReply:null, knownPriceReview:false,
+      isNeutroAttentionScope:require("../src/utils/neutroAttentionPolicy").isNeutroAttentionScope,process:{env:{}},
       flagged:false,reviewRequired:false,reviewType:null,bookingReady:true,priceQuery:true,packageQuery:true,
       serviceQuery:true,serviceQuerySource:"model",clinicalAcknowledgement:null,
       keywordReason:null,urgentSafety:false,marketingStopQuestion:false,mediaLanguage:"en",text,commercialHistory:[...history,{role:"user",content:text}],
