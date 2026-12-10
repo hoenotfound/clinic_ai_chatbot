@@ -124,7 +124,7 @@ const {
 } = require("./utils/chatLanguage");
 const { preserveOriginalIntroFacts, selectConfiguredIntroduction } = require("./utils/localizedIntroGuard");
 const { personalizeNeutralReply } = require("./utils/neutralConversationalReply");
-const {routineReviewTurnKind,routineReviewFactPlan,resolveRoutineReviewReply,routinePricingCandidate}=require("./utils/neutroRoutineReviewTurn");
+const {independentRoutinePriceQuestion,routineReviewTurnKind,routineReviewFactPlan,resolveRoutineReviewReply,routinePricingCandidate}=require("./utils/neutroRoutineReviewTurn");
 const {personalizeVerifiedCopy}=require("./utils/verifiedCopyPersonalization");
 const { guardFutureOfferIntroductionReply, guardAssessmentFirstPricingReply, ensureFirstAssessmentInvitation, safeServiceFromCustomer, hasCommercialReplyContent, safeIntroReply } = require("./utils/initialOfferReplyGuard");
 const { isStandalonePriceQuestion } = require("./utils/customerEnquiryEvidence");
@@ -3714,14 +3714,34 @@ async function processIncomingMessage(
       const kind=routineReviewTurnKind({customerText:text,history:commercialHistory,
         now:Date.parse(savedInbound.created_at)||Date.now()});
       if(kind && (await readRoutineReviewEvidence())?.pendingClinicalReview===true){
+        const independentPriceReview=kind==="price"&&independentRoutinePriceQuestion({customerText:text,
+          history:commercialHistory,now:Date.parse(savedInbound.created_at)||Date.now()});
+        // Verified quotes have already had the shared approval path above.
+        // An unresolved commercial fact is not a second medical review.
         const plan=routineReviewFactPlan({kind,config:clinicConfig,customerText:text,
-          history:commercialHistory,language:mediaLanguage,
+          history:commercialHistory,language:mediaLanguage,independentPriceReview,
           now:Date.parse(savedInbound.created_at)||Date.now()});
         const recovered=await resolveRoutineReviewReply({plan,parsed:acceptedSalesDecision,language:mediaLanguage,
+          modelWordingOnly:independentPriceReview,
           regenerate:reviewCorrectionInput ? async(facts)=>parseAiReplyResult(await ai.getReply(
             reviewCorrectionInput.history,{...reviewCorrectionInput.options,routineReviewCorrection:kind,
               routineReviewFacts:facts.reply})) : null});
-        if(recovered?.veto){
+        if(independentPriceReview && recovered &&
+            (!recovered.veto || recovered.parsed?.outcome!=="needs_human")){
+          // Keep the earlier clinical item pending. No price, booking, or
+          // media is authorized by this classification. If the correction
+          // cannot produce a validated answer, staff owns the missing fact.
+          reply=recovered.veto ? null : recovered.reply;
+          clinicalAcknowledgement=reply;
+          flagged=true;reviewRequired=true;reviewType="information";
+          modelPricingIntent={structured:true,outcome:"review_required",reviewType:"information",currentRoutinePriceReview:true};
+          languageCheckedModelReply=reply;
+          reviewCorrectionInput=null;acceptedSalesDecision=null;
+          bookingReady=false;priceQuery=false;packageQuery=false;
+          serviceQuery=false;serviceQuerySource=null;details=null;
+          reviewContinuationTextOnly=true;
+          replyOverrideAudit.note("routine_price_information_review_"+(recovered.veto?"held":recovered.source));
+        }else if(recovered?.veto){
           // A fresh clinical/handoff decision must not fall through to a
           // preselected routine answer. Keep the usual staff review path.
           const corrected=recovered.parsed;
@@ -3786,7 +3806,7 @@ async function processIncomingMessage(
       );
       // A verified pending-price acknowledgment needs no second rewrite.
       // The durable review and fresh ownership check still precede delivery.
-      if(!knownPriceReview && naturalReplyAuthority && recordedReview?.ai_review_id && !keywordReason && !urgentSafety &&
+      if(!knownPriceReview && !modelPricingIntent?.currentRoutinePriceReview && naturalReplyAuthority && recordedReview?.ai_review_id && !keywordReason && !urgentSafety &&
          !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text) &&
          !marketingStopQuestion && !isDefiniteAppointmentCancellation(text)){
         const structuredReview=modelPricingIntent?.structured===true &&
@@ -3799,7 +3819,7 @@ async function processIncomingMessage(
         const requiredSafetyText=clinicalAcknowledgement &&
           (specialtySafety || category==="information") ? clinicalAcknowledgement : null;
         const selected=await resolveReviewAcknowledgement({
-          category,language:mediaLanguage,requireContext:true,allowGenericFallback:false,preferNaturalWording:true,
+          category,language:mediaLanguage,requireContext:false,allowGenericFallback:false,preferNaturalWording:true,modelWordingOnly:true,
           context:{structuredReview,persisted:true,draft:languageCheckedModelReply,
             modelNormalDraft:acceptedSalesDecision?.structured===true&&acceptedSalesDecision.outcome==="normal"&&
               !acceptedSalesDecision.bookingReady&&!acceptedSalesDecision.priceQuery&&!acceptedSalesDecision.packageQuery&&
@@ -3819,7 +3839,7 @@ async function processIncomingMessage(
         clinicalAcknowledgement=selected.reply;
         replyOverrideAudit.note("review_acknowledgement_"+selected.source);
       }
-      if(knownPriceReview && !recordedReview?.ai_review_id)
+      if((knownPriceReview || modelPricingIntent?.currentRoutinePriceReview) && !recordedReview?.ai_review_id)
         clinicalAcknowledgement=null;
       replyOverrideAudit.note("staff_review_"+category);
       if (clinicalAcknowledgement) {
