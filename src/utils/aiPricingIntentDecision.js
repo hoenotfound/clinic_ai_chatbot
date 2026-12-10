@@ -902,8 +902,11 @@ function resolveEngagedSingleServiceContext({customerText,conversationHistory=[]
   return null;
 }
 
-function resolveEngagedSingleServicePrice({now=Date.now(),...input}={}){
+function resolveEngagedSingleServicePrice({now=Date.now(),onContext,...input}={}){
   const context=resolveEngagedSingleServiceContext({...input,now});
+  // Internal caller may retain the exact context for a missing-price review.
+  // It is never supplied back as authority to approve amounts or media.
+  if(typeof onContext==="function")onContext(context);
   if(!context?.packageCount)return null;
   const current=String(input.customerText||"").trim();
   const turns=Array.isArray(input.conversationHistory)?input.conversationHistory:[];
