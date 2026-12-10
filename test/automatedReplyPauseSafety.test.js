@@ -37,7 +37,7 @@ test("global reply pause preserves deterministic human handoff before returning"
 
 test("global reply pause happens before customer-facing AI generation", () => {
   const pauseIndex = serverSource.indexOf("if (!automatedRepliesEnabled()) {");
-  const aiIndex = serverSource.indexOf("await ai.getReply(");
+  const aiIndex = serverSource.indexOf("await modelGetReply(");
   assert.ok(pauseIndex >= 0 && aiIndex > pauseIndex);
 });
 
