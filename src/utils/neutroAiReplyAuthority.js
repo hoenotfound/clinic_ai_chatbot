@@ -615,8 +615,8 @@ function normalizeReplyCorrectionContext(input){
       sessionsIncluded:Number.isSafeInteger(p?.sessionsIncluded)?p.sessionsIncluded:null
     }))
   }:null;
-  const location=input.location?.verifiedAddress?{
-    address:clean(input.location.verifiedAddress,500),name:clean(input.location.verifiedName)
+  const location=(input.location?.verifiedAddress||input.location?.address)?{
+    address:clean(input.location.verifiedAddress||input.location.address,500),name:clean(input.location.verifiedName||input.location.name)
   }:null;
   const rawRoutine=input.routine;
   const routine=rawRoutine&&typeof rawRoutine==="object"?{
