@@ -1055,6 +1055,7 @@ test("actual server final wording boundary holds backend output and never bypass
    finalApprovedQuoteStatus:()=> "safe_unquoted",approvedPackagePricesCurrent:()=>false,bookingReady:false,twoTreatmentQuote:null,
    hasClinicalMediaRisk:()=>false,isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,
    verifiedPendingPriceAcknowledgment:require("../src/utils/verifiedPriceReply").verifiedPendingPriceAcknowledgment,
+   guardUnfulfilledPriceQuote:require("../src/utils/verifiedPriceReply").guardUnfulfilledPriceQuote,
    priceQuery:true,packageQuery:true,serviceQuery:true,serviceQuerySource:"model",
    verifiedAdOpeningUnavailable:false,canSendAutomatedReply:()=>true,modelGetReply:audit.wrapModel(async()=>{calls++;return regenerate;},x=>x),
    parseAiReplyResult:x=>x,finalizeModelOwnedWording:authority.finalizeModelOwnedWording,
@@ -1095,4 +1096,18 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.equal(result.reply,right);assert.equal(calls,1);
  const held=await finalizeModelOwnedWording({config,audit,reply:right,language:"en",validate:()=>false,canSend:()=>true});
  assert.equal(held.reply,null);
+});
+
+test("special offer correction inputs preserve facts without scripted reference text",()=>{
+ const {normalizeReplyCorrectionContext}=require("../src/utils/neutroAiReplyAuthority");
+ const input={special:{kind:"pelvic",reply:"Scripted replacement",verifiedPackages:[{name:"Package A",price:388,title:"2h30m",includedItems:["Posture assessment"],money:{offer:388,normal:488,voucher:100,afterVoucher:true}}]}};
+ const context=normalizeReplyCorrectionContext(input);
+ assert.equal(context.special.verifiedPackages[0].money.afterVoucher,true);
+ assert.equal(context.special.verifiedPackages[0].money.offer,388);
+ assert.deepEqual(context.special.verifiedPackages[0].includedItems,["Posture assessment"]);
+ assert.equal(JSON.stringify(context).includes("Scripted replacement"),false);
+ assert.deepEqual(normalizeReplyCorrectionContext(context),context);
+ const combo=normalizeReplyCorrectionContext({special:{kind:"combo",price:"RM488",durationMinutes:150,durationRequired:true,individualPrices:[{name:"3D",price:"RM488",firstTrial:true}]}});
+ assert.equal(combo.special.durationMinutes,150);
+ assert.equal(combo.special.individualPrices[0].firstTrial,true);
 });
