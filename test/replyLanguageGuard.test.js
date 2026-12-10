@@ -320,7 +320,7 @@ test("actual reply correction runs ahead of downstream pricing, booking and outb
   assert.ok(optionsStart > 0 && optionsStart < draft);
   const options = src.slice(optionsStart, draft);
   assert.match(options, /replyLanguage:\s*mediaLanguage\s*,/);
-  assert.match(src.slice(draft, guard), /ai\.getReply\(modelReplyHistory, replyOptions\)/);
+  assert.match(src.slice(draft, guard), /modelGetReply\(modelReplyHistory, replyOptions\)/);
   assert.match(src.slice(guard, assembled), /parsedReply, modelReplyHistory, \{\.\.\.replyOptions,preserveNaturalReply:naturalReplyAuthority\}/);
 });
 
