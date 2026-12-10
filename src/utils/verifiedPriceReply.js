@@ -761,14 +761,32 @@ function ensureVerifiedPriceReply({
     // The numbered menu itself verifies a treatment, but a missing or
     // conflicting active price must never leave a placeholder unfulfilled or
     // ask which treatment the customer chose again.
-    if (verifiedNumberedSelection && verifiedNumberedSelection === treatment) {
+    const knownContext=aiFirstReplyAuthority && allowContinuedPriceContext &&
+      priceRequested && !pricingDecision
+      ? require("./aiPricingIntentDecision").resolveEngagedSingleServiceContext({
+        customerText,conversationHistory,services,serviceAliases,promotions,
+        complimentaryAssessmentExperienceEnabled,now,
+      }) : null;
+    const knownTreatment=verifiedNumberedSelection && verifiedNumberedSelection===treatment
+      ? treatment : knownContext && !knownContext.clinicalHistory ? knownContext.treatment : null;
+    if (knownTreatment) {
       const locale = String(language || "").toLowerCase();
+      const display=localizedPriceServiceName(knownTreatment,locale);
+      // Preserve a relevant, safe model acknowledgment when the topic is
+      // known but there is no authority for an amount. Reuse the existing
+      // verified-topic fallback only if the draft cannot be sent as-is.
+      if(knownContext?.treatment===knownTreatment && preserveNaturalReply &&
+        isSafeUnquotedReply(original) && (original.includes(knownTreatment)||original.includes(display)) &&
+        /(?:价格|價格|价钱|價錢|收费|收費|\b(?:price|cost|harga)\b)/iu.test(original) &&
+        /(?:确认|確認|核实|核實|核对|核對|\b(?:check|confirm|verify|semak|sahkan)\b)/iu.test(original) &&
+        !/[?？]/u.test(original))
+        return {reply:original,restored:false};
       return {
         reply: locale.startsWith("ms")
-          ? `Harga terkini untuk ${localizedPriceServiceName(treatment,locale)} perlu disahkan oleh pihak pusat dahulu ya 😊`
+          ? `Harga terkini untuk ${display} perlu disahkan oleh pihak pusat dahulu ya 😊`
           : locale.startsWith("en")
-            ? `Our centre needs to confirm the current price for ${localizedPriceServiceName(treatment,locale)} 😊`
-            : `${treatment} 的最新价格需要由门店帮你确认哦 😊`,
+            ? `Our centre needs to confirm the current price for ${display} 😊`
+            : `${knownTreatment} 的最新价格需要由门店帮你确认哦 😊`,
         restored: true,
       };
     }
