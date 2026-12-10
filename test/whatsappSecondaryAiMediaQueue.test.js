@@ -878,7 +878,7 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
    Object.assign(context,{engagedPriceHistory:commercialHistory,staffPriceConflict:false,rejectedModelPricing:false,
     unresolvedAssessmentPrice:false,recoveryOther:false,serviceQuery:true,serviceQuerySource:"customer_message",
     isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,hasClinicalMediaRisk:()=>false,
-    clearReplyLanguageMismatch:()=>false,ensureVerifiedPriceReply,preserveVerifiedModelQuote,revalidateEngagedPriceDecision,
+    clearReplyLanguageMismatch:()=>false,ensureVerifiedPriceReply,preserveVerifiedModelQuote,revalidateEngagedPriceDecision,verifiedEngagedPricingReply:null,
     replyOverrideAudit:{change(){}}});
    if(wrongAmount)context.reply="骨盆调理 Package A RM388, Package B RM268, RM999";
    const changePrice=()=>{clinicConfig.promotions=promotions.map(p=>({...p,packages:p.packages.map((v,i)=>

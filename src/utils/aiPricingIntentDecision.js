@@ -757,7 +757,7 @@ function isolatedVerifiedAmountQuestion(text) {
   return Boolean(value && value.length<=70 && hasExplicitPriceRequest(value) &&
     (isGenericChineseFeeQuestion(value) || (isStandalonePriceQuestion(value) && hasCurrentPriceAmountRequest(value))));
 }
-function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],services=[],serviceAliases=[],promotions=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}) {
+function resolveEngagedSingleServiceContext({customerText,conversationHistory=[],services=[],serviceAliases=[],promotions=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}) {
   const current=String(customerText||"").trim();
   if(!isolatedVerifiedAmountQuestion(current) || hasClinicalMediaRisk(current) ||
      isPurePriceObjection(current) || REFUSAL.test(current) || RESET.test(current) ||
@@ -833,8 +833,7 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
         if(competing.length && assistantIntroducesCompetingPaidService({...reply,content:descriptiveCopy},selected.name,candidates))return null;
       }
       const active=getActivePromotions(promotions,new Date(now)).filter(p=>p.linkedService===selected.name && p.sendOnPriceQuery===true);
-      if(active.length!==1)return null;
-      const options=promotionPackages(active[0]);
+      const options=active.length===1?promotionPackages(active[0]):[];
       // A generic amount question may show all packages of ONE established
       // treatment. Do not widen a previous specific package selection or
       // substitute another offer for a later-session price.
@@ -842,10 +841,9 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
         findMentionedPromotionPackages(options,pricingMessageText(t)).length>0))return null;
       if(between.some(t=>t.role==="user" &&
         /(?:下次|之后每次|之後每次|第二次|后续疗程|後續療程|subsequent|next session|second session|sesi seterusnya|sesi kedua)/iu.test(pricingMessageText(t))))return null;
-      const prices=verifiedPricesForService(selected.name,promotions,current,turns,{allowTextOnlyOffers:true,now});
-      if(!prices?.length || prices.length!==options.length)return null;
-      return Object.freeze({type:"price",treatment:selected.name,source:"customer_engaged_single_offer",
-        prices,servicePrice:null,clinicalHistory,clarifiedPriceService:selected.name});
+      // A verified customer topic is still useful if its offer is missing or
+      // ambiguous. It is NOT authorization to quote or send promotion media.
+      return Object.freeze({treatment:selected.name,clinicalHistory,packageCount:options.length});
     }
     if(hasFuturePromotionPermissionWithoutPrice(value))return null;
     if(hasClinicalMediaRisk(value)||PERIOD_HISTORY.test(value)){clinicalHistory=true;continue;}
@@ -854,9 +852,29 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
     // context without enumerating each possible answer. Independent questions
     // about another topic, commercial terms, refusal and unknown attachments
     // cannot establish continuity. Current clinical and staff gates remain.
-    const previous=turns[i-1];
+    // Result photos are sent independently of the text reply. A customer
+    // can answer the last real question after one or more delivered photos.
+    // Look through only a short, verified, same-treatment result sequence;
+    // a new service, unknown artwork, staff turn or actual text stops it.
+    let promptIndex=i-1;
+    let resultService=null;
+    while(promptIndex>=floor && i-promptIndex<=4){
+      const media=turns[promptIndex];
+      if(media?.role!=="assistant" || media.pricingDeliveredBotMessage!==true ||
+         !media.verifiedOutboundImageUrl || isVerifiedStaffTurn(media))break;
+      const caption=pricingMessageText(media);
+      const names=[...new Set(findServicesInText(caption,candidates))];
+      if(names.length!==1 || (resultService && names[0]!==resultService) ||
+         !/(?:before\s*&\s*after|before\s+and\s+after|参考图|參考圖|护理后|護理後|案例)/iu.test(caption))break;
+      resultService=names[0];
+      promptIndex--;
+    }
+    const previous=turns[promptIndex];
     const prompt=pricingMessageText(previous);
-    const promptedAnswer=typeof turn.content==="string" && value.length<=100 &&
+    const matchesResultPrompt=!resultService ||
+      (findServicesInText(prompt,candidates).includes(resultService) &&
+       !assistantIntroducesCompetingPaidService(previous,resultService,candidates));
+    const promptedAnswer=matchesResultPrompt && typeof turn.content==="string" && value.length<=100 &&
       previous?.role==="assistant" && previous.pricingDeliveredBotMessage===true &&
       !previous.verifiedOutboundImageUrl && !isVerifiedStaffTurn(previous) &&
       /[?？]/u.test(prompt) &&
@@ -877,11 +895,25 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
     if(!ENGAGED_BRIDGE.test(value) && !isBriefLocationHoursQuestion(value) && !promptedAnswer && !verifiedResultBridge)return null;
     // A bare "all" describes concerns only after a real delivered question.
     if(/^(?:全部|都有|全部都有)/u.test(value) &&
-       !(turns[i-1]?.role==="assistant" && turns[i-1].pricingDeliveredBotMessage===true &&
-         /[?？]/u.test(pricingMessageText(turns[i-1]))))return null;
+       !(matchesResultPrompt && previous?.role==="assistant" && previous.pricingDeliveredBotMessage===true &&
+         !previous.verifiedOutboundImageUrl && /[?？]/u.test(prompt)))return null;
     engaged=true;
   }
   return null;
+}
+
+function resolveEngagedSingleServicePrice({now=Date.now(),onContext,...input}={}){
+  const context=resolveEngagedSingleServiceContext({...input,now});
+  // Internal caller may retain the exact context for a missing-price review.
+  // It is never supplied back as authority to approve amounts or media.
+  if(typeof onContext==="function")onContext(context);
+  if(!context?.packageCount)return null;
+  const current=String(input.customerText||"").trim();
+  const turns=Array.isArray(input.conversationHistory)?input.conversationHistory:[];
+  const prices=verifiedPricesForService(context.treatment,input.promotions||[],current,turns,{allowTextOnlyOffers:true,now});
+  if(!prices?.length || prices.length!==context.packageCount)return null;
+  return Object.freeze({type:"price",treatment:context.treatment,source:"customer_engaged_single_offer",
+    prices,servicePrice:null,clinicalHistory:context.clinicalHistory,clarifiedPriceService:context.treatment});
 }
 
 function directDeliveredPriceReference({customerText,conversationHistory=[],services=[],serviceAliases=[],resultMedia=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}) {
@@ -1551,4 +1583,4 @@ function shouldRewriteRejectedPricingReply({reply,customerText,services=[],servi
 }
 
 // Compatibility alias for existing imports in downstream tests.
-module.exports = { isDeliveredResultAmountQuestion, resolveDeliveredResultPrice, resolveEngagedSingleServicePrice, isolatedVerifiedAmountQuestion, shouldRewriteRejectedPricingReply, staleCommercialIntent, shouldBlockRejectedModelPricing, hasConflictingStaffPrice, shouldApplyModelLedPricing, resolveModelLedPricingDecision, resolveAiPricingDecision, verifiedServiceAnchor, verifiedMetaAdPriceAnchor, isPurePriceObjection, hasCurrentPriceAmountRequest, hasCustomerRequestedPriceReply };
+module.exports = { isDeliveredResultAmountQuestion, resolveDeliveredResultPrice, resolveEngagedSingleServiceContext, resolveEngagedSingleServicePrice, isolatedVerifiedAmountQuestion, shouldRewriteRejectedPricingReply, staleCommercialIntent, shouldBlockRejectedModelPricing, hasConflictingStaffPrice, shouldApplyModelLedPricing, resolveModelLedPricingDecision, resolveAiPricingDecision, verifiedServiceAnchor, verifiedMetaAdPriceAnchor, isPurePriceObjection, hasCurrentPriceAmountRequest, hasCustomerRequestedPriceReply };

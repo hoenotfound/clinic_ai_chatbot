@@ -718,6 +718,25 @@ function localizedPricePackageTitle(title,locale){
     .replace(/(\d+)小时/g,(_,h)=>ms?h+" jam":h+"h")
     .replace(/(\d+)分钟/g,(_,m)=>ms?m+" minit":m+"min");
 }
+function verifiedPendingPriceAcknowledgment(reply,treatment,language="zh"){
+  const text=String(reply||"").trim();
+  if(!treatment||!isSafeUnquotedReply(text)||text.length>240||/[?？]/u.test(text))return false;
+  const display=localizedPriceServiceName(treatment,language);
+  const service=[treatment,display].find(name=>text.includes(name));
+  if(!service)return false;
+  const rest=text.replace(service," ").replace(/[😊🙂🙏☺️]/gu,"").trim();
+  // Only a bounded pending-price acknowledgment, not an arbitrary draft
+  // containing the words "price" and "confirm".
+  const patterns=[
+    /^(?:的)?(?:最新|目前的|当前的)?(?:价格|價格|价钱|價錢|收费|收費)(?:我(?:会|會|可以|先)?帮你(?:跟|向)?门店|需要(?:由)?门店(?:帮你)?|还需要(?:跟|由)?门店)(?:再)?(?:确认|確認|核实|核實|核对|核對)(?:一下)?(?:哦|呀|呢|喔|的)?[。！!]?$/u,
+    /^(?:the\s+)?(?:current\s+)?(?:price|cost)\s+(?:for\s+)?(?:still\s+)?(?:needs?\s+to\s+be\s+(?:checked|confirmed)|(?:will|must)\s+be\s+(?:checked|confirmed))(?:\s+(?:with|by)\s+(?:our\s+|the\s+)?(?:clinic|centre|center|team))?[.!]?$/iu,
+    /^(?:harga\s+(?:terkini\s+)?(?:untuk\s+)?)?(?:perlu|masih perlu)\s+(?:disemak|disahkan)\s+(?:oleh|dengan)\s+pihak\s+pusat(?:\s+dahulu)?(?:\s+ya)?[.!]?$/iu,
+    /^(?:i|we)\s*(?:'ll|will|can|need to|would need to)\s+(?:check|confirm|verify)\s+(?:the\s+)?(?:current\s+)?(?:price|cost)\s*(?:for|of)?\s*(?:with\s+(?:our\s+|the\s+)?(?:clinic|centre|center|team))?(?:\s+(?:first|for you))?[.!]?$/iu,
+    /^(?:saya|kami)\s+(?:akan|boleh|perlu)\s+(?:semak|sahkan)\s+(?:harga|kos)(?:\s+terkini)?(?:\s+untuk)?\s*(?:dengan\s+pihak\s+pusat)?(?:\s+(?:dahulu|ya))?[.!]?$/iu
+  ];
+  return patterns.some(pattern=>pattern.test(rest.replace(/\s+/gu," ").trim()));
+}
+
 function ensureVerifiedPriceReply({
   customerText, reply, treatment, clarifiedPriceService = null,
   verifiedNumberedSelection = null, verifiedShadowPriceService = null,
@@ -728,7 +747,7 @@ function ensureVerifiedPriceReply({
   allowContinuedPriceContext = false, preserveNaturalReply = false,
   verifiedTwoTreatmentQuote = null, aiFirstReplyAuthority = false, now = Date.now(),
   complimentaryAssessmentExperienceEnabled = clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled === true,
-  allowOfferEnquiries = false,
+  allowOfferEnquiries = false, establishedPricingContext = undefined,
 } = {}) {
   const original = String(reply || "").trim();
   // The clinic explicitly offers the introductory assessment + experience
@@ -761,16 +780,31 @@ function ensureVerifiedPriceReply({
     // The numbered menu itself verifies a treatment, but a missing or
     // conflicting active price must never leave a placeholder unfulfilled or
     // ask which treatment the customer chose again.
-    if (verifiedNumberedSelection && verifiedNumberedSelection === treatment) {
+    const knownContext=aiFirstReplyAuthority && allowContinuedPriceContext &&
+      priceRequested && !pricingDecision
+      ? establishedPricingContext===undefined
+        ? require("./aiPricingIntentDecision").resolveEngagedSingleServiceContext({
+          customerText,conversationHistory,services,serviceAliases,promotions,
+          complimentaryAssessmentExperienceEnabled,now,
+        }) : establishedPricingContext
+      : null;
+    const numbered=verifiedNumberedSelection && verifiedNumberedSelection===treatment;
+    const knownTreatment=numbered ? treatment
+      : knownContext && !knownContext.clinicalHistory ? knownContext.treatment : null;
+    if (knownTreatment) {
       const locale = String(language || "").toLowerCase();
-      return {
-        reply: locale.startsWith("ms")
-          ? `Harga terkini untuk ${localizedPriceServiceName(treatment,locale)} perlu disahkan oleh pihak pusat dahulu ya 😊`
+      const display=localizedPriceServiceName(knownTreatment,locale);
+      const fallback=locale.startsWith("ms")
+          ? `Harga terkini untuk ${display} perlu disahkan oleh pihak pusat dahulu ya 😊`
           : locale.startsWith("en")
-            ? `Our centre needs to confirm the current price for ${localizedPriceServiceName(treatment,locale)} 😊`
-            : `${treatment} 的最新价格需要由门店帮你确认哦 😊`,
-        restored: true,
-      };
+            ? `Our centre needs to confirm the current price for ${display} 😊`
+            : `${knownTreatment} 的最新价格需要由门店帮你确认哦 😊`;
+      // Acknowledgment of missing information is not evidence staff already
+      // checked it. Preserve only an explicitly pending, safe acknowledgment.
+      const pending=!numbered && preserveNaturalReply &&
+        verifiedPendingPriceAcknowledgment(original,knownTreatment,locale);
+      return {reply:pending?original:fallback,restored:!pending,
+        ...(!numbered?{unresolvedPriceTreatment:knownTreatment}:{})};
     }
     // Non-price service replies must remain intact. Only remove a genuinely
     // unsolicited numeric price or a promise of promotional media that may
@@ -1025,14 +1059,16 @@ function ensureVerifiedPriceReply({
   // A numbered menu must retain the package descriptions and conditions
   // that the configured formatter presents. Do not approve a bare amount
   // as equivalent when any of those facts cannot be independently parsed.
-  const completeNumberedTerms=pricingDecision?.source!=="numbered_price_menu" ||
-    prices.every(p=>!p.title&&!p.afterVoucher&&p.sessionsIncluded==null);
+  const completeNumberedTerms=!["numbered_price_menu","customer_engaged_single_offer"].includes(pricingDecision?.source) ||
+    prices.every(p=>(!p.title || (pricingDecision.source==="customer_engaged_single_offer" && p.name==="Main offer"))&&
+      !p.afterVoucher&&p.sessionsIncluded==null);
   const preservedModelQuote = aiLed && canPreserveCompleteQuote && completeNumberedTerms &&
     (pricingDecision.source === "model_led_customer_context" ||
       (preserveNaturalReply && ["customer_current_offer","current_customer",
         "recent_customer","continued_customer","customer_established_treatment",
-        "customer_price_clarification","numbered_price_menu"].includes(pricingDecision.source)))
-    ? preserveVerifiedModelQuote({reply:original,treatment,prices,firstTrialQuote})
+        "customer_price_clarification","numbered_price_menu","customer_engaged_single_offer"].includes(pricingDecision.source)))
+    ? preserveVerifiedModelQuote({reply:pricingDecision.source==="customer_engaged_single_offer" && displayTreatment!==treatment
+        ? original.replaceAll(displayTreatment,treatment):original,treatment,prices,firstTrialQuote})
     : null;
   const separateAssessmentNote=aiLed && preserveNaturalReply && pricingDecision.type==="price" &&
     verifiedRoutineAssessmentPriceService({customerText,conversationHistory,services,serviceAliases,
@@ -1199,4 +1235,4 @@ function guardUnfulfilledPriceQuote(reply,language="zh",{validateMediaPromise=fa
   return {...quote,mediaChanged:media.changed,afterMediaReply};
 }
 
-module.exports = { verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
+module.exports = { verifiedPendingPriceAcknowledgment, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
