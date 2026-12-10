@@ -958,7 +958,7 @@ test("AI-owned appointment facts detect real conflicts without generating replac
 
 test("appointment correction is bounded and happens before accepting model intent",()=>{
  const source=require("node:fs").readFileSync(require.resolve("../src/server.js"),"utf8");
- const before=source.indexOf("const rawAiReply = await ai.getReply");
+ const before=source.indexOf("const rawAiReply = await modelGetReply");
  const correction=source.indexOf("appointmentReplyCorrection:true",before);
  const accepted=source.indexOf("const salesState = salesFollowUpIntent",before);
  assert.ok(before>0&&before<correction&&correction<accepted);
