@@ -1131,3 +1131,25 @@ test("wording correction can repeat verified action metadata but cannot add acti
   assert.equal(result.reply,expected);
  }
 });
+
+
+test("booking action survives a final wording hold without a new booking authority",()=>{
+ const source=require("node:fs").readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=source.indexOf("if(!chosen.reply){");
+ const end=source.indexOf("if(staleOrdinaryQuote){",start);
+ const hold=source.slice(start,end);
+ assert.match(hold,/getAiOwnedContact/);
+ assert.match(hold,/applyValidatedBookingReady\(\)/);
+ assert.ok(hold.indexOf("applyValidatedBookingReady")<hold.indexOf("setAiReviewAttention"));
+ assert.match(source,/maxCalls:modelOwnedWording\?2:Infinity/);
+});
+test("equivalent money and line wrapping preserves wording but not changed facts",()=>{
+ const {verifiedRoutineEquivalent}=require("../src/utils/verifiedSpecialReply");
+ assert.equal(verifiedRoutineEquivalent("The price is RM 388.\nPlease check with the clinic.","The price is RM388. Please check with the clinic.","en"),true);
+ assert.equal(verifiedRoutineEquivalent("The price is RM 399.\nPlease check with the clinic.","The price is RM388. Please check with the clinic.","en"),false);
+});
+test("secondary generation exhaustion remains proven unsent, not a terminal sequence block",()=>{
+ const source=require("node:fs").readFileSync(require.resolve("../src/services/whatsappSecondaryFollowUpService.js"),"utf8");
+ assert.match(source,/earlier_attempt\.error_code IN \('pre_provider_billing_deferred','secondary_ai_generation_deferred'\)/);
+ assert.match(source,/WHEN defer_count>=8 THEN NOW\(\)\+INTERVAL '24 hours'/);
+});

@@ -208,6 +208,9 @@ function verifiedRoutineEquivalent(draft,reference,language){
   const norm=v=>String(v||"").normalize("NFKC").replace(/[😊☺️🙂💕]/gu,"").replace(/\s+/gu," ").trim().toLowerCase();
   const expected=norm(reference), value=norm(draft);
   if(expected && value===expected)return true;
+  const flatMoney=v=>canonicalMoney(String(v||"").replace(/\r?\n/gu," "));
+  const expectedMoney=flatMoney(reference), actualMoney=flatMoney(draft);
+  if(expectedMoney && actualMoney===expectedMoney)return true;
   const index=value.indexOf(expected);
   if(!expected || index<0 || value.indexOf(expected,index+expected.length)>=0)return false;
   const clean=v=>v.replace(/[,.!！。:：，]+/gu," ").replace(/\s+/gu," ").trim();

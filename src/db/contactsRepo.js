@@ -1332,7 +1332,7 @@ async function setAttention(
   id,
   needsAttention,
   reason = null,
-  { notifyWebPush: shouldNotifyWebPush = true, unansweredInboundId = null } = {}
+  { notifyWebPush: shouldNotifyWebPush = true, unansweredInboundId = null, adAttentionOnly = false } = {}
 ) {
   const guarded=unansweredInboundId!=null;
   if(guarded&&(!needsAttention||!Number.isSafeInteger(Number(unansweredInboundId))||Number(unansweredInboundId)<1))
@@ -1345,6 +1345,7 @@ async function setAttention(
          delivery_attention_message_id = NULL,
          updated_at = now()
      WHERE c.id = $3
+     ${needsAttention&&adAttentionOnly?`AND ${attentionAdEvidenceSql("c")}`:""}
      ${guarded?`AND c.needs_attention IS NOT TRUE AND EXISTS (
          SELECT 1 FROM messages inbound
          WHERE inbound.id=$4 AND inbound.contact_id=c.id AND inbound.role='user'

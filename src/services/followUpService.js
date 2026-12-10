@@ -1667,7 +1667,12 @@ async function sendCandidate(candidate) {
                   await contactsRepo.setAttention(
                     candidate.contact_id,
                     true,
-                    `AI follow-up requested human review: ${aiDecision.reason || "Staff should review this conversation before any follow-up."}`
+                    `AI follow-up requested human review: ${aiDecision.reason || "Staff should review this conversation before any follow-up."}`,
+                    {adAttentionOnly:isNeutroBusiness(clinicConfig)&&
+                      !((aiContext?.messages||[]).filter(m=>m.role==="user").slice(-1).some(m=>
+                        require("../utils/aiReviewPolicy").hasClinicalMediaRisk(m.content)||
+                        require("../utils/attentionTriggers").isActiveSafetyConcern(m.content)||
+                        require("../utils/attentionTriggers").isExplicitStaffRequest(m.content)))}
                   );
                 } catch (err) {
                   console.error(

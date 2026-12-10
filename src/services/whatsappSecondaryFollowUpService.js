@@ -293,7 +293,7 @@ const EXPIRED_UNSENT_PREDECESSORS_SQL=`(
             AND earlier_attempt.slot_hours=earlier_rule.slot_hours
             AND NOT (earlier_attempt.status='deferred'
               AND earlier_attempt.message_id IS NULL AND earlier_attempt.wamid IS NULL
-              AND earlier_attempt.error_code='pre_provider_billing_deferred'
+              AND earlier_attempt.error_code IN ('pre_provider_billing_deferred','secondary_ai_generation_deferred')
               AND earlier_attempt.defer_count>0)
         )
       )
@@ -1237,7 +1237,12 @@ async function runOnce({
                      reviewOwner.whatsapp_sender_key===env.WHATSAPP_SECONDARY_SENDER_KEY &&
                      String(reviewOwner.whatsapp_sender_id)===String(candidate.sender_id)){
                     await contacts.setAttention(candidate.contact_id,true,
-                      "Secondary WhatsApp AI follow-up needs staff review. Check the latest customer request before contacting them.");
+                      "Secondary WhatsApp AI follow-up needs staff review. Check the latest customer request before contacting them.",
+                       {adAttentionOnly:require("../utils/neutroAttentionPolicy").isNeutroAttentionScope(reviewOwner,clinicConfig,env)&&
+                         !(staffAndCustomerTurns.filter(m=>m.role==="user").slice(-1).some(m=>
+                           require("../utils/aiReviewPolicy").hasClinicalMediaRisk(m.content)||
+                           require("../utils/attentionTriggers").isActiveSafetyConcern(m.content)||
+                           require("../utils/attentionTriggers").isExplicitStaffRequest(m.content)))});
                   }
                 }
               } catch(error){
@@ -1255,11 +1260,12 @@ async function runOnce({
           if(!fallback){
             if(modelOwnedFollowup && messageId===null && ["secondary_20h_ai_unavailable","secondary_20h_context_unavailable","secondary_contextual_ai_unavailable"].includes(code)){
               const deferred=await database.query(`UPDATE whatsapp_sender_followup_attempts
-                SET status='deferred',error_code=$2,retry_after=NOW()+
-                  LEAST(900,30*POWER(2,LEAST(defer_count,5)))*INTERVAL '1 second',
-                  defer_count=defer_count+1,completed_at=NULL
-                WHERE id=$1 AND status='claimed' AND message_id IS NULL AND wamid IS NULL AND defer_count<8
-                RETURNING id`,[id,code]);
+                SET status='deferred',error_code='secondary_ai_generation_deferred',retry_after=CASE
+                  WHEN defer_count>=8 THEN NOW()+INTERVAL '24 hours'
+                  ELSE NOW()+LEAST(900,30*POWER(2,LEAST(defer_count,5)))*INTERVAL '1 second' END,
+                  defer_count=LEAST(8,defer_count+1),completed_at=NULL
+                WHERE id=$1 AND status='claimed' AND message_id IS NULL AND wamid IS NULL
+                RETURNING id`,[id]);
               if(deferred.rows?.length)continue;
             }
             await fail(code);continue;
