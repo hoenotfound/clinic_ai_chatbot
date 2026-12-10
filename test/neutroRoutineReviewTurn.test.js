@@ -152,7 +152,7 @@ test("pending clinical continuation changes state before shared final send inste
  assert.match(source,/pendingClinicalContinuation===true\)reviewContinuationTextOnly=true/u);
  async function run(text,prior,{pending=true,correction=null}={}){
    const ctx={...routine,Date,clinicConfig:config,text,commercialHistory:[...prior,user(text)],mediaLanguage:"zh",
-     naturalReplyAuthority:true,flagged:true,reviewRequired:true,reviewType:"clinical",clinicalAcknowledgement:null,keywordReason:null,
+     naturalReplyAuthority:true,unresolvedKnownPrice:null,flagged:true,reviewRequired:true,reviewType:"clinical",clinicalAcknowledgement:null,keywordReason:null,
      urgentSafety:false,marketingStopQuestion:null,isFirstMessage:false,acceptedStaffOffer:null,staffPriceConflict:false,rm68ClinicalConcern:false,
      needsUnverifiedPulseDepthReview:()=>false,canSendAutomatedReply:()=>true,savedInbound:{id:42,created_at:new Date(now).toISOString()},
      readRoutineReviewEvidence:async()=>({pendingClinicalReview:pending}),acceptedSalesDecision:{...normal,outcome:"review_required",reviewType:"clinical"},
