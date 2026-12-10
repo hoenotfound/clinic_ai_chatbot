@@ -209,7 +209,7 @@ const finalSendOpeningState={
 };
 const finalLocationSection = serverSection(
   "    // A location-only enquiry must never depend on the model's invented",
-  "    // Freeze the same final text/media authority before submission."
+  "    // One final authorship check, after existing factual/action guards."
 );
 test("real final-send guard replaces Puchong on both sender paths", async () => {
   for (const sender of [1, 2]) {
