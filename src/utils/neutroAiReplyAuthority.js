@@ -599,10 +599,17 @@ function modelOwnedOutgoingDecision({config,audit,reply,language,exception=false
   return audit?.modelAuthored?.(reply)===true?"model":"hold";
 }
 async function finalizeModelOwnedWording({config,audit,reply,language,exception=false,
-  canSend,getReply,parseReply,customerText,contactId,channel,validate}={}){
+  candidate,canSend,getReply,parseReply,customerText,contactId,channel,validate}={}){
   const source=modelOwnedOutgoingDecision({config,audit,reply,language,exception});
   if(source!=="hold")return {reply,source};
-  if(!usesNaturalReplyAuthority(config)||!String(reply||"").trim()||
+  // Restore only an actually generated candidate that independently passes
+  // the same final factual equivalence checks. Never restore arbitrary raw
+  // drafts after a guard has rejected their claims or actions.
+  if(candidate && audit?.modelAuthored?.(candidate)===true &&
+    typeof validate==="function" && !require("./replyLanguageGuard").clearReplyLanguageMismatch(candidate,language) &&
+    (!canSend||canSend()===true) && validate(candidate)===true)
+    return {reply:candidate,source:"model_equivalent"};
+  if(!usesNaturalReplyAuthority(config)||!String(reply||"").trim()||String(reply).length>1800||
     require("./replyLanguageGuard").clearReplyLanguageMismatch(reply,language)||
     audit?.modelCallCount?.()>=2||typeof getReply!=="function"||
     typeof parseReply!=="function"||typeof validate!=="function"||
