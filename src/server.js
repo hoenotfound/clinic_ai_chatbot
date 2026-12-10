@@ -135,6 +135,7 @@ const { secondaryUsesPrimaryClinicContent } = require("./services/whatsappSender
 const { isSecondaryAiReplyEligible } = require("./services/whatsappSecondaryAdsOnlyEligibility");
 const { isSecondarySupervisedAiTextTestEligible } = require("./services/whatsappSecondarySupervisedAiTextTest");
 const { manualOnlySecondaryAttention } = require("./utils/manualOnlySecondaryAttention");
+const {isNeutroAttentionScope,silentNeutro131060}=require("./utils/neutroAttentionPolicy");
 const { getOperationalLabels } = require("./utils/businessTerminology");
 const { formatUnsupportedReview } = require("./utils/unsupportedWhatsAppReview");
 const {
@@ -960,10 +961,7 @@ async function processIncomingMessage(
       // Unsupported provider payloads are already durable/unread in Inbox.
       // A manual-only secondary contact must not enter the AI-review pipeline:
       // that path also emits a Telegram AI-review notification.
-      const silent131060 = is131060Message(incoming) &&
-        (["neutro", "neutro_secondary"].includes(contact.whatsapp_sender_key) ||
-          (clinicConfig.businessType==="tcm_clinic" &&
-           /^neutro\s+sense\b/iu.test(String(clinicConfig.businessName||clinicConfig.clinicName||""))));
+      const silent131060 = silentNeutro131060(incoming,contact,clinicConfig,process.env);
       if (!secondaryInboxOnly && !silent131060) {
         const label = channelMessaging.labelForChannel(channel);
         await contactsRepo.setAiReviewAttention(
@@ -1313,6 +1311,13 @@ async function processIncomingMessage(
     contact = currentContact;
 
     if (contact.mode === "human") {
+      // Ordinary direct WhatsApp chats are already visible/unread for staff.
+      // Preserve safety and existing explicit staff tasks; never change mode.
+      if(channel==="whatsapp" && isNeutroAttentionScope(contact,clinicConfig,process.env) &&
+          !urgentSafety && !isActiveSafetyConcern(text) &&
+          !await contactsRepo.hasManualAttentionAdEvidence(contact.id)) {
+        return {wasFirstMessage,keywordReason};
+      }
       await contactsRepo.setAttention(
         contact.id,
         true,
@@ -5404,6 +5409,12 @@ async function processIncomingMessage(
     if (secondaryInboxOnly && persistingManualAttention && processingJobId) throw err;
     if (secondaryInboxOnly) return { wasFirstMessage, keywordReason };
 
+    // Retain durable retry behavior without creating a review from an
+    // unavailable message. Independent tracked outbound failures are unchanged.
+    if (unsupportedType && contact && silentNeutro131060(incoming,contact,clinicConfig,process.env)) {
+      if (processingJobId) throw err;
+      return {wasFirstMessage,keywordReason};
+    }
     if (contact && savedInbound) {
       try {
         // Save an internal review, not a customer-facing error message.
