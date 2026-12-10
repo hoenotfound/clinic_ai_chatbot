@@ -482,7 +482,7 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
  const clinicConfig={businessName:"Neutro Sense TCM",businessType:"tcm_clinic",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:"observe",
   automatedFollowUp:{assessmentFirstPricingEnabled:true,complimentaryAssessmentExperienceEnabled:true},services:fixture.services,
   serviceAliases:fixture.serviceAliases,promotions:fixture.promotions,resultMedia:[],branches:[],hours:{weekly:{monday:null,tuesday:{open:"10:00",close:"20:00"},wednesday:{open:"10:00",close:"20:00"},thursday:{open:"10:00",close:"20:00"},friday:{open:"10:00",close:"20:00"},saturday:{open:"10:00",close:"18:00"},sunday:{open:"10:00",close:"18:00"}}}};
- const run=async({text,reply,mediaLanguage="zh",rejectedModelPricing=false,owned=true})=>{
+ const run=async({text,reply,mediaLanguage="zh",rejectedModelPricing=false,owned=true,correctedReply=null})=>{
   const sends=[];
   const history=[...baseHistory,{role:"user",content:text,pricingCreatedAtMs:now}];
   const ctx={...util,clinicConfig,text,reply,mediaLanguage,history,commercialHistory:history,
@@ -507,7 +507,12 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
     console:{warn(){},info(){},log(){},error(){}},
   };
   ctx.replyOverrideAudit.modelText(reply);
-  ctx.modelGetReply=ctx.replyOverrideAudit.wrapModel(async(_history,options)=>({structured:true,outcome:"normal",text:options.verifiedCopyContext.reference,details:{}}),x=>x,{maxCalls:2});
+  ctx.reviewCorrectionInput=null;
+  ctx.modelGetReply=ctx.replyOverrideAudit.wrapModel(async(_history,options)=>{
+    assert.equal(options.verifiedCopyContext,null);
+    assert.ok(options.replyCorrectionContext);
+    return {structured:true,outcome:"normal",text:correctedReply||reply,details:{}};
+  },x=>x,{maxCalls:2});
   ctx.parseAiReplyResult=x=>x;
   ctx.require=path=>require(path.replace("./utils/","../src/utils/"));
   ctx.contactsRepo={setAiReviewAttention:async()=>({ai_review_id:1})};
@@ -521,12 +526,12 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
    ["Baik","Harga RM999","Baik 😊","ms"],
  ]){
    for(const rejectedModelPricing of [true,false]){
-     assert.deepEqual(await run({text,reply,mediaLanguage,rejectedModelPricing}),[expected],text);
+     assert.deepEqual(await run({text,reply,mediaLanguage,rejectedModelPricing,correctedReply:expected}),[expected],text);
    }
  }
  const items=fixture.promotions[0].packages[0].mediaTranslations.zh.caption.split("\n").filter(s=>s.startsWith("✅"));
  const valid=["Package A 包含：",...items].join("\n");
- assert.deepEqual(await run({text:"Package A 包含什么？",reply:valid+"\nRM999"}),[valid]);
+ assert.deepEqual(await run({text:"Package A 包含什么？",reply:valid+"\nRM999",correctedReply:valid}),[valid]);
  assert.deepEqual(await run({text:"哦",reply:"骨盆调理 RM999",owned:false}),[]);
 });
 
@@ -980,7 +985,7 @@ test("shared model-owned boundary sends authored wording, not backend replacemen
  const audit=createReplyOverrideAudit(()=>{});
  const parsed=text=>({structured:true,outcome:"normal",text,details:{}});
  let calls=0,answer=parsed(draft);
- const getReply=audit.wrapModel(async()=>{calls++;return answer;},x=>x,{maxCalls:2});
+ const getReply=audit.wrapModel(async(history,options)=>{calls++;if(calls===2){assert.equal(options.verifiedCopyContext,null);assert.ok(options.replyCorrectionContext);assert.equal(history.at(-1).content,"How much?");}return answer;},x=>x,{maxCalls:2});
  await getReply([],{}); // generation alone does not establish approval
  assert.equal(audit.modelAuthored(draft),false);
  audit.modelText(draft); // accepted by the calling validator
@@ -1048,7 +1053,8 @@ test("actual server final wording boundary holds backend output and never bypass
    verifiedAdOpeningUnavailable:false,canSendAutomatedReply:()=>true,modelGetReply:audit.wrapModel(async()=>{calls++;return regenerate;},x=>x),
    parseAiReplyResult:x=>x,finalizeModelOwnedWording:authority.finalizeModelOwnedWording,
    require:path=>require(path.replace("./utils/","../src/utils/")),replyOverrideAudit:audit,mediaLanguage:"en",channel:"whatsapp",
-   text:"How much?",contact:{id:5},savedInbound:{id:42},details:null,appointmentTurnContext:null,history:[],
+   text:"How much?",contact:{id:5},savedInbound:{id:42},details:null,appointmentTurnContext:null,history:[],commercialHistory:[{role:"user",content:"How much?"}],reviewCorrectionInput:null,
+   confirmedSingleBranchLocationAnswer:()=>null,
    naturalAppointmentReplyConflict:()=>null,unsupportedSlotLimitClaim:()=>false,validatedOrdinaryQuote:null,
    verifiedUnquotedPricingReply:null,originalModelReply:null,wasFirstMessage:false,
    contactsRepo:{setAiReviewAttention:async()=>{reviews++;return {ai_review_id:1};}}};
