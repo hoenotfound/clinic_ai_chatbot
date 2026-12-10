@@ -158,7 +158,7 @@ test("pending clinical continuation changes state before shared final send inste
      readRoutineReviewEvidence:async()=>({pendingClinicalReview:pending}),acceptedSalesDecision:{...normal,outcome:"review_required",reviewType:"clinical"},
      reviewCorrectionInput:correction?{history:[],options:{}}:null,modelGetReply:async()=>correction,parseAiReplyResult:x=>x,
      reply:"Staff review requested",languageCheckedModelReply:null,modelPricingIntent:null,bookingReady:false,priceQuery:false,packageQuery:false,serviceQuery:false,serviceQuerySource:null,details:null,reviewContinuationTextOnly:false,
-     fallbackHandoffReply:()=>"Staff will assist.",replyOverrideAudit:{note:()=>{},flush:()=>{}}};
+     fallbackHandoffReply:()=>"Staff will assist.",replyOverrideAudit:{note:()=>{},flush:()=>{},modelText:()=>{}}};
    await vm.runInNewContext("(async()=>{\n"+block+"\n})()",ctx);
    return ctx;
  }
@@ -210,7 +210,7 @@ test("Michelle replay: current standalone pricing does not repeat the earlier cl
      readRoutineReviewEvidence:async()=>({pendingClinicalReview:true}),acceptedSalesDecision:{...normal,outcome:"review_required",reviewType:"clinical"},
      reviewCorrectionInput:{history:[],options:{}},modelGetReply:async()=>{calls++;return correction;},parseAiReplyResult:x=>x,
      reply:"Staff review requested",languageCheckedModelReply:null,modelPricingIntent:null,bookingReady:false,priceQuery:false,packageQuery:false,serviceQuery:false,serviceQuerySource:null,details:null,reviewContinuationTextOnly:false,
-     fallbackHandoffReply:()=>"Staff will assist.",replyOverrideAudit:{note:()=>{},flush:()=>{}}};
+     fallbackHandoffReply:()=>"Staff will assist.",replyOverrideAudit:{note:()=>{},flush:()=>{},modelText:()=>{}}};
   await vm.runInNewContext("(async()=>{\n"+source.slice(start,end)+"\n})()",ctx);
   return {...ctx,calls};
  }
@@ -218,8 +218,7 @@ test("Michelle replay: current standalone pricing does not repeat the earlier cl
  assert.equal(pricing.reviewType,"information");assert.equal(pricing.clinicalAcknowledgement,draft.text);
  assert.equal(pricing.priceQuery,false);assert.equal(pricing.bookingReady,false);assert.equal(pricing.calls,1);
  const repeatedClinical=await run(current,{...normal,outcome:"review_required",reviewType:"clinical"});
- assert.equal(repeatedClinical.reviewType,"information");assert.equal(repeatedClinical.clinicalAcknowledgement,null);
- assert.equal(repeatedClinical.modelPricingIntent.currentRoutinePriceReview,true);
+ assert.equal(repeatedClinical.reviewType,"clinical");assert.equal(repeatedClinical.modelPricingIntent.currentRoutineClinicalVeto,true);
  const mixed=await run("我腰痛，多少钱？",{...normal,outcome:"review_required",reviewType:"clinical"});
  assert.equal(mixed.reviewType,"clinical");assert.equal(mixed.clinicalAcknowledgement,null);
 });
