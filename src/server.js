@@ -4590,7 +4590,7 @@ async function processIncomingMessage(
       const chosen=await finalizeModelOwnedWording({config:clinicConfig,audit:replyOverrideAudit,
         reply:reference,language:mediaLanguage,exception:Boolean(fixedAdFirstReply&&!verifiedAdOpeningUnavailable&&
           reference===fixedAdFirstReply.reply),
-        canSend:canSendAutomatedReply,getReply:modelGetReply,parseReply:parseAiReplyResult,
+        candidate:languageCheckedModelReply,canSend:canSendAutomatedReply,getReply:modelGetReply,parseReply:parseAiReplyResult,
         customerText:text,channel,contactId:contact.id,
         validate:draft=>{
           if(!require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(draft,reference,mediaLanguage))return false;
