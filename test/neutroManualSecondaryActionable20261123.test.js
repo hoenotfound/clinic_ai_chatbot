@@ -75,7 +75,7 @@ test("real server manual-only block persists reviews and generic attention witho
  const start=server.indexOf("    if (secondaryInboxOnly && !mediaType && !unsupportedType)");
  const end=server.indexOf("    if (unsupportedType)",start);
  const block=server.slice(start,end);
- const run=async(text,{alreadyAnswered=false,needsAttention=false,mode="ai",writeFailure=false,recoveryBlocked=false,recoveryWriteFailure=false}={})=>{
+ const run=async(text,{alreadyAnswered=false,needsAttention=false,mode="ai",writeFailure=false,recoveryBlocked=false,recoveryWriteFailure=false,adEvidence=true,evidenceFailure=false}={})=>{
   const calls=[];
   const ctx={
    secondaryInboxOnly:true,mediaType:null,unsupportedType:null,persistingManualAttention:false,
@@ -88,6 +88,7 @@ test("real server manual-only block persists reviews and generic attention witho
    savedInbound:{id:94,created_at:"2026-11-25T07:11:49Z"},wasFirstMessage:false,keywordReason:null,
    messagesRepo:{hasStaffReplyAfter:async(...args)=>{calls.push(["check",...args]);return alreadyAnswered;}},
    contactsRepo:{
+    hasManualAttentionAdEvidence:async()=>{if(evidenceFailure)throw Error("ad evidence unavailable");return adEvidence;},
     setAiReviewAttention:async(...args)=>{calls.push(["review",...args]);if(writeFailure)throw Error("DB unavailable");},
     setAttention:async(...args)=>{calls.push(["attention",...args]);if(writeFailure)throw Error("DB unavailable");return {id:17};},
    },
@@ -109,6 +110,16 @@ test("real server manual-only block persists reviews and generic attention witho
  assert.equal(blocked.calls[0][0],"recovery_review");
  assert.equal(blocked.calls[0][1],17);
  await assert.rejects(run("3D 多少钱",{recoveryWriteFailure:true}),/recovery review unavailable/);
+ const nonAd=await run("Confirm on 5/12?",{adEvidence:false});
+ assert.equal(nonAd.calls.length,1);
+ assert.match(nonAd.calls[0][1],/non_ad_attention_suppressed/);
+ const safety=await run("I am having side effects",{adEvidence:false});
+ assert.equal(safety.calls[1][0],"review");
+ assert.equal(safety.calls[1][4],"clinical");
+ const nonAdHealth=await run("我刚生完宝宝，还在坐月子，可以做吗？",{adEvidence:false});
+ assert.equal(nonAdHealth.calls.length,1);
+ assert.match(nonAdHealth.calls[0][1],/non_ad_attention_suppressed/);
+ await assert.rejects(run("Confirm on 5/12?",{evidenceFailure:true}),/ad evidence unavailable/);
  const confirmation=await run("Confirm on 5/12?");
  assert.equal(confirmation.calls[1][0],"attention");
  assert.equal(confirmation.calls[1][4].unansweredInboundId,94);

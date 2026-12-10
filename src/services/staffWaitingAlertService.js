@@ -3,6 +3,7 @@ const { staffWaitingOwnershipSql } = require("../db/staffWaitingEligibility");
 const { isSecondaryAiReplyEligible, secondaryAllContactReplyActivation } =
   require("./whatsappSecondaryAdsOnlyEligibility");
 const clinicConfig = require("../config/clinicConfig");
+const {isNeutroAttentionScope}=require("../utils/neutroAttentionPolicy");
 const realtimeEvents = require("../utils/realtimeEvents");
 const { createAdaptiveWorkerTimer } = require("../utils/adaptiveWorkerTimer");
 const { createCoalescedImmediateWake } = require("../utils/followUpWakePolicy");
@@ -69,6 +70,10 @@ function staffWaitingCandidateJoins() {
        FROM messages m
        WHERE m.contact_id = c.id
          AND m.role = 'user'
+         ${isNeutroAttentionScope({},clinicConfig,process.env) ? `AND (
+           c.channel <> 'whatsapp' OR COALESCE(m.content,'') NOT LIKE
+             '📎 [% sent a WhatsApp message that could not be displayed]'
+         )` : ""}
          AND (
            last_valid_staff_outbound.id IS NULL
            OR (m.created_at, m.id) >
@@ -82,7 +87,15 @@ function staffWaitingCandidateJoins() {
          SELECT 1
          FROM telegram_immediate_alerts a
          WHERE a.contact_id = c.id
-           AND a.alert_type = 'staff_waiting'
+           AND (a.alert_type = 'staff_waiting'
+             ${isNeutroAttentionScope({},clinicConfig,process.env) ? `OR (
+               a.alert_type IN ('human_intervention','ai_review','booking_ready')
+               AND a.event_key IN (
+                 'human:'||c.id||':'||latest_waiting.id,
+                 'ai-review:'||c.id||':'||latest_waiting.id,
+                 'booking-ready:'||c.id||':'||latest_waiting.id
+               )
+             )` : ""})
            AND a.status IN ('pending', 'sending', 'sent')
            AND (
              last_valid_staff_outbound.id IS NULL

@@ -1,4 +1,5 @@
 const { pool } = require("./db");
+const {unreadableOriginSql,attentionAdEvidenceSql}=require("../utils/neutroAttentionPolicy");
 const {verifiedStaffReplySql}=require("../utils/verifiedStaffReplySql");
 const {deliveryOnlyAttentionSql}=require("../utils/whatsappSecondaryDeliveryOnly");
 const { secondaryLegacyStaffCutoff } = require("../services/whatsappSecondaryLegacyStaffPolicy");
@@ -844,25 +845,7 @@ ${senderAwareInboxReadsEnabled() ? `
       CASE
         WHEN sa.sender_key='neutro_secondary'
           AND c.updated_at >= NOW()-INTERVAL '14 days'
-          AND EXISTS (
-            SELECT 1 FROM messages unsupported
-            JOIN whatsapp_sender_message_context source_context
-              ON source_context.message_id=unsupported.id
-            JOIN whatsapp_sender_conversations source_conversation
-              ON source_conversation.id=source_context.conversation_id
-             AND source_conversation.sender_id=c.whatsapp_sender_id
-             AND source_conversation.contact_id=c.id
-             AND source_conversation.customer_wa_id=c.whatsapp_number
-             AND source_conversation.state='bound'
-            WHERE unsupported.contact_id=c.id
-              AND unsupported.role='user'
-              AND unsupported.source_created_at >= NOW()-INTERVAL '14 days'
-              AND unsupported.content LIKE '📎 [% sent a WhatsApp message that could not be displayed]'
-              AND NOT EXISTS (
-                SELECT 1 FROM whatsapp_sender_coexistence_history_messages historical
-                WHERE historical.message_id=unsupported.id
-              )
-          )
+          AND ${recentUnreadableOriginSql()}
           AND NOT EXISTS (
             SELECT 1 FROM whatsapp_free_entry_referrals identified_ad
             WHERE identified_ad.contact_id=c.id
@@ -1330,6 +1313,19 @@ async function clearStaffAssistStateIfUnchanged(contact) {
   const updated = result.rows[0] || null;
   if (updated) publishContactChange(updated.id, { contact });
   return updated;
+}
+
+// Reuse the same sender-bound unreadable-origin evidence as the Inbox badge.
+function recentUnreadableOriginSql() { return unreadableOriginSql("c"); }
+
+// Independent of reply eligibility. Includes historical first-touch ad attribution.
+async function hasManualAttentionAdEvidence(contactId, { database = pool } = {}) {
+  const result = await database.query(
+    `SELECT ${attentionAdEvidenceSql("c")} AS retain_attention
+    FROM contacts c WHERE c.id=$1`, [contactId]);
+  if (typeof result.rows?.[0]?.retain_attention !== "boolean")
+    throw new Error("Manual attention ad evidence unavailable");
+  return result.rows[0].retain_attention;
 }
 
 async function setAttention(
@@ -1940,6 +1936,7 @@ module.exports = {
   returnToAi,
   approveSecondaryManualAi,
   clearStaffAssistStateIfUnchanged,
+  hasManualAttentionAdEvidence,
   setAttention,
   setAiReviewAttention,
   dismissAttentionAndReviews,

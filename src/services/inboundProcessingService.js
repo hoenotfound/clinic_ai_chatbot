@@ -1,5 +1,7 @@
 const inboundProcessingRepo = require("../db/inboundProcessingRepo");
 const contactsRepo = require("../db/contactsRepo");
+const clinicConfig = require("../config/clinicConfig");
+const {silentNeutro131060}=require("../utils/neutroAttentionPolicy");
 const realtimeEvents = require("../utils/realtimeEvents");
 const { createAdaptiveWorkerTimer } = require("../utils/adaptiveWorkerTimer");
 const metaMessaging = require("./metaMessagingService");
@@ -169,12 +171,17 @@ function replyQueueKeyForRecoveredItems(items) {
 // Use the persisted readable content as well as the original payload. This
 // also works after a crash on the last attempt erased a prior error string.
 async function recordUnansweredRecoveryReview(job,contacts,repository,summary){
+  // Keep recovery bookkeeping, not a review for the unreadable payload.
+  const payload={...job.incoming_payload,channel:job.channel||job.incoming_payload?.channel};
+  if(silentNeutro131060(payload,{},clinicConfig,process.env))return;
   const mid=Number(job.message_id);
   if(!Number.isSafeInteger(mid)||mid<1||typeof contacts.setAiReviewAttention!=="function"){
     await contacts.setAttention(job.contact_id,true,summary);return;
   }
   const context=typeof repository.getJobContext==="function"?await repository.getJobContext(job.id):null;
   if(typeof repository.getJobContext==="function"&&!context)throw new Error("Missing persisted recovery message");
+  const savedPayload={...context?.job?.incoming_payload,channel:context?.job?.channel||job.channel};
+  if(silentNeutro131060(savedPayload,{},clinicConfig,process.env))return;
   const text=[context?.savedInbound?.content,job.incoming_payload?.text].filter(Boolean).join("\n");
   const {hasClinicalMediaRisk}=require("../utils/aiReviewPolicy");
   const {isActiveSafetyConcern,isUrgentSafetyMessage}=require("../utils/attentionTriggers");
