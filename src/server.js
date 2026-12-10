@@ -4340,7 +4340,10 @@ async function processIncomingMessage(
           prices:approvedPricingDecision.prices,firstTrialQuote})) &&
         finalApprovedQuoteStatus(reply,approvedPricingDecision,{promotions:clinicConfig.promotions,
           services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases})==="quoted");
-      if (clinicalHistory || reviewContinuationTextOnly || !completeQuote) {
+      // Text-only delivery restricts media, not the wording of an already
+      // verified quote. Do not reconstruct that quote just because media
+      // was suppressed. Required clinical qualifications still take priority.
+      if (clinicalHistory || (!naturalReplyAuthority && reviewContinuationTextOnly) || !completeQuote) {
         const checked=ensureVerifiedPriceReply({customerText:text,reply:" "+approvedPricingDecision.treatment,
           treatment:approvedPricingDecision.treatment,pricingDecision:approvedPricingDecision,
           priceRequested:true,priceOnlyResponse:true,services:clinicConfig.services,
