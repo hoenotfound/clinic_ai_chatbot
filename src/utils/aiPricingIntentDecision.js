@@ -757,7 +757,7 @@ function isolatedVerifiedAmountQuestion(text) {
   return Boolean(value && value.length<=70 && hasExplicitPriceRequest(value) &&
     (isGenericChineseFeeQuestion(value) || (isStandalonePriceQuestion(value) && hasCurrentPriceAmountRequest(value))));
 }
-function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],services=[],serviceAliases=[],promotions=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}) {
+function resolveEngagedSingleServiceContext({customerText,conversationHistory=[],services=[],serviceAliases=[],promotions=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}) {
   const current=String(customerText||"").trim();
   if(!isolatedVerifiedAmountQuestion(current) || hasClinicalMediaRisk(current) ||
      isPurePriceObjection(current) || REFUSAL.test(current) || RESET.test(current) ||
@@ -833,8 +833,7 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
         if(competing.length && assistantIntroducesCompetingPaidService({...reply,content:descriptiveCopy},selected.name,candidates))return null;
       }
       const active=getActivePromotions(promotions,new Date(now)).filter(p=>p.linkedService===selected.name && p.sendOnPriceQuery===true);
-      if(active.length!==1)return null;
-      const options=promotionPackages(active[0]);
+      const options=active.length===1?promotionPackages(active[0]):[];
       // A generic amount question may show all packages of ONE established
       // treatment. Do not widen a previous specific package selection or
       // substitute another offer for a later-session price.
@@ -842,10 +841,9 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
         findMentionedPromotionPackages(options,pricingMessageText(t)).length>0))return null;
       if(between.some(t=>t.role==="user" &&
         /(?:下次|之后每次|之後每次|第二次|后续疗程|後續療程|subsequent|next session|second session|sesi seterusnya|sesi kedua)/iu.test(pricingMessageText(t))))return null;
-      const prices=verifiedPricesForService(selected.name,promotions,current,turns,{allowTextOnlyOffers:true,now});
-      if(!prices?.length || prices.length!==options.length)return null;
-      return Object.freeze({type:"price",treatment:selected.name,source:"customer_engaged_single_offer",
-        prices,servicePrice:null,clinicalHistory,clarifiedPriceService:selected.name});
+      // A verified customer topic is still useful if its offer is missing or
+      // ambiguous. It is NOT authorization to quote or send promotion media.
+      return Object.freeze({treatment:selected.name,clinicalHistory,packageCount:options.length});
     }
     if(hasFuturePromotionPermissionWithoutPrice(value))return null;
     if(hasClinicalMediaRisk(value)||PERIOD_HISTORY.test(value)){clinicalHistory=true;continue;}
@@ -902,6 +900,17 @@ function resolveEngagedSingleServicePrice({customerText,conversationHistory=[],s
     engaged=true;
   }
   return null;
+}
+
+function resolveEngagedSingleServicePrice({now=Date.now(),...input}={}){
+  const context=resolveEngagedSingleServiceContext({...input,now});
+  if(!context?.packageCount)return null;
+  const current=String(input.customerText||"").trim();
+  const turns=Array.isArray(input.conversationHistory)?input.conversationHistory:[];
+  const prices=verifiedPricesForService(context.treatment,input.promotions||[],current,turns,{allowTextOnlyOffers:true,now});
+  if(!prices?.length || prices.length!==context.packageCount)return null;
+  return Object.freeze({type:"price",treatment:context.treatment,source:"customer_engaged_single_offer",
+    prices,servicePrice:null,clinicalHistory:context.clinicalHistory,clarifiedPriceService:context.treatment});
 }
 
 function directDeliveredPriceReference({customerText,conversationHistory=[],services=[],serviceAliases=[],resultMedia=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}) {
@@ -1571,4 +1580,4 @@ function shouldRewriteRejectedPricingReply({reply,customerText,services=[],servi
 }
 
 // Compatibility alias for existing imports in downstream tests.
-module.exports = { isDeliveredResultAmountQuestion, resolveDeliveredResultPrice, resolveEngagedSingleServicePrice, isolatedVerifiedAmountQuestion, shouldRewriteRejectedPricingReply, staleCommercialIntent, shouldBlockRejectedModelPricing, hasConflictingStaffPrice, shouldApplyModelLedPricing, resolveModelLedPricingDecision, resolveAiPricingDecision, verifiedServiceAnchor, verifiedMetaAdPriceAnchor, isPurePriceObjection, hasCurrentPriceAmountRequest, hasCustomerRequestedPriceReply };
+module.exports = { isDeliveredResultAmountQuestion, resolveDeliveredResultPrice, resolveEngagedSingleServiceContext, resolveEngagedSingleServicePrice, isolatedVerifiedAmountQuestion, shouldRewriteRejectedPricingReply, staleCommercialIntent, shouldBlockRejectedModelPricing, hasConflictingStaffPrice, shouldApplyModelLedPricing, resolveModelLedPricingDecision, resolveAiPricingDecision, verifiedServiceAnchor, verifiedMetaAdPriceAnchor, isPurePriceObjection, hasCurrentPriceAmountRequest, hasCustomerRequestedPriceReply };
