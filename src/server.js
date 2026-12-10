@@ -3834,7 +3834,7 @@ async function processIncomingMessage(
           (isBreastLumpConcern(text) || rm68ClinicalConcern || isUrinaryLeakageConcern(text));
         // An ordinary information review is not mandatory safety copy.
         // Do not prepend a scripted acknowledgement to a valid model reply.
-        const requiredSafetyText=specialtySafety?clinicalAcknowledgement:null;
+        const requiredSafetyText=(specialtySafety||(!modelOwnedWording&&category==="information"))?clinicalAcknowledgement:null;
         const selected=await resolveReviewAcknowledgement({
           category,language:mediaLanguage,requireContext:!modelOwnedWording,allowGenericFallback:false,preferNaturalWording:true,modelWordingOnly:modelOwnedWording,
           context:{structuredReview,persisted:true,draft:languageCheckedModelReply,
@@ -4710,6 +4710,10 @@ async function processIncomingMessage(
         }});
       if(!chosen.reply){
         if(canSendAutomatedReply&& !canSendAutomatedReply())return {wasFirstMessage,keywordReason};
+        if(replyOverrideAudit.correctionReasons().includes("supersededOptionalAppointmentInvite")){
+          replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"no_reply"});
+          return {wasFirstMessage,keywordReason};
+        }
         if(bookingReady){
           const owner=await getAiOwnedContact(contact,{channel,from,reason:"validated booking after wording hold",inboundMessageId:savedInbound.id});
           if(!owner||(canSendAutomatedReply&&!canSendAutomatedReply()))return {wasFirstMessage,keywordReason};

@@ -177,7 +177,7 @@ test("identical full unresolved clinical disclosure creates review but suppresse
   pool.query = async (sql, params) => {
     assert.match(sql, /previous_same_concern AS MATERIALIZED/);
     assert.match(sql, /earlier\.status = 'pending'/);
-    assert.match(sql, /NOT previous_same_concern\.already_pending AS notify_ai_review/);
+    assert.match(sql, /updated\.retain_attention AND NOT previous_same_concern\.already_pending\) AS notify_ai_review/);
     assert.equal(params[2], "漏尿问题");
     assert.equal(params[3], "clinical");
     assert.equal(params.length, 4);

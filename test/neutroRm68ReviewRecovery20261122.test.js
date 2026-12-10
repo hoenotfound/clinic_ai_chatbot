@@ -505,13 +505,15 @@ test("final send boundary reopens sales only for an independently approved curre
   const question="How much?";
   const acceptedSalesDecision={structured:true,outcome:"normal",priceQuery:true,details:{
     salesFollowUpIntent:"reopened",salesFollowUpEvidence:question}};
-  for(const [approved,allowSend,review,expected,implicit=false,priorNonCustomer=false] of [
+  const reopeningSection=serverSection("    // Reopening sales is a positive action:","    // If this turn recovered from a temporary provider outage");
+  for(const [approved,allowSend,review,expected,implicit=false,priorNonCustomer=false,delivered=true] of [
     [true,true,false,1],[false,true,false,0],[true,false,false,0],[true,true,true,0],
+    [true,true,false,0,false,false,false],
     [true,true,false,1,true,true],[true,true,false,0,true,false],[false,true,false,0,true,true],[true,true,true,0,true,true],
   ]){
     const calls=[];
     const reply="The current price is RM388.";
-    const context={...finalSendOpeningState,pricingAuthorityRequired:false,unresolvedAssessmentPrice:false,
+    const context={...finalSendOpeningState,pricingAuthorityRequired:false,unresolvedAssessmentPrice:false,sendOutcome:{sendResult:{success:delivered}},
       naturalReplyAuthority:true,modelPricingIntent:null,acceptedSalesDecision:implicit?{...acceptedSalesDecision,details:{},priorNonCustomer}:acceptedSalesDecision,
       selectVerifiedRoutineReply: require("../src/utils/neutroAiReplyAuthority").selectVerifiedRoutineReply, resolveAiReplyAuthorityMode: require("../src/utils/neutroAiReplyAuthority").resolveAiReplyAuthorityMode, routineReviewTextOnlyState:require("../src/utils/neutroAiReplyAuthority").routineReviewTextOnlyState,
       routineReviewRecoveryEligible:require("../src/utils/neutroAiReplyAuthority").routineReviewRecoveryEligible,
@@ -533,7 +535,7 @@ test("final send boundary reopens sales only for an independently approved curre
       salesFollowUpIntent,safeServiceFromCustomer,containsApprovedPriceAmount,appendRequestedBusinessFacts,
       persistSalesFollowUpIntent:async decision=>{calls.push(decision);return true;},
     };
-    await vm.runInNewContext("(async()=>{\n"+finalLocationSection+"\n})()",context);
+    await vm.runInNewContext("(async()=>{\n"+reopeningSection+"\n})()",context);
     assert.equal(calls.length,expected);
     if(expected){assert.equal(calls[0].intent,"reopened");assert.equal(calls[0].onlyNonCustomer,implicit);}
   }
@@ -544,7 +546,7 @@ test("unsafe availability claims are held for staff and review persistence failu
  const {unsupportedSlotLimitClaim,naturalAppointmentReplyConflict}=require("../src/utils/appointmentHoursGuard");
  for(const outcome of ["error","no_row","human","persisted"]){
    let reviewCalls=0,flushes=0;
-   const context={naturalReplyAuthority:true,flagged:false,keywordReason:null,urgentSafety:false,marketingStopQuestion:false,
+   const context={naturalReplyAuthority:true,clinicConfig:{},resolveAiReplyAuthorityMode:require("../src/utils/neutroAiReplyAuthority").resolveAiReplyAuthorityMode,flagged:false,keywordReason:null,urgentSafety:false,marketingStopQuestion:false,
      unsupportedSlotLimitClaim,naturalAppointmentReplyConflict,appointmentTurnContext:null,reply:"明天可以2点过来。",text:"明天还有位置吗？",history:[],
      contact:{id:24},savedInbound:{id:999,created_at:"2026-12-05T09:04:00Z"},wasFirstMessage:false,originalModelReply:"明天可以2点过来。",
      details:{appointmentPreference:"2pm"},replyOverrideAudit:{note(){},flush(){flushes++;}},
