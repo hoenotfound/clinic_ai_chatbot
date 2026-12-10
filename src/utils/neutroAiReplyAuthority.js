@@ -558,14 +558,17 @@ function routineReviewTextOnlyState(evidence,reply){
     details:null,clinicalAcknowledgement:null,reviewContinuationTextOnly:true};
 }
 function createReplyOverrideAudit(log=console.info) {
-  const reasons=new Set(), suppressed=new Set(), modelReplies=new Set();
-  let modelCalls=0;
+  const reasons=new Set(), suppressed=new Set(), generatedReplies=new Set();
+  let modelCalls=0,acceptedModelReply=null;
   return {
     // Track actual provider-authored text for this inbound only, before
     // downstream formatters mutate it. No rejected draft is restored here.
-    modelText(value){if(typeof value==="string"&&value.trim())modelReplies.add(value.trim());},
-    modelAuthored(value){return typeof value==="string"&&modelReplies.has(value.trim());},
-    wrapModel(getReply,_parseReply,{maxCalls=Infinity}={}){
+    modelText(value){if(typeof value==="string"&&value.trim())acceptedModelReply=value.trim();},
+    acceptGeneratedText(value){
+      if(typeof value==="string"&&generatedReplies.has(value.trim()))acceptedModelReply=value.trim();
+    },
+    modelAuthored(value){return typeof value==="string"&&acceptedModelReply===value.trim();},
+    wrapModel(getReply,parseReply,{maxCalls=Infinity}={}){
       return async(...args)=>{
         if(modelCalls>=maxCalls){
           const error=new Error("Shared reply correction budget exhausted");
@@ -573,8 +576,13 @@ function createReplyOverrideAudit(log=console.info) {
           throw error;
         }
         modelCalls++;
-        // Only callers that accepted a draft may register its text.
-        return getReply(...args);
+        // Generation alone is not approval. Track provenance separately;
+        // only an explicitly accepted current candidate may be delivered.
+        const raw=await getReply(...args);
+        const parsed=parseReply(raw);
+        if(parsed?.structured===true&&typeof parsed.text==="string"&&parsed.text.trim())
+          generatedReplies.add(parsed.text.trim());
+        return raw;
       };
     },
     modelCallCount(){return modelCalls;},
