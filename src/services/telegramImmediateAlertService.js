@@ -14,6 +14,7 @@ const {
 } = require("./telegramAlertService");
 const { pool } = require("../db/db");
 const { staffWaitingOwnershipSql } = require("../db/staffWaitingEligibility");
+const {isNeutroAttentionScope}=require("../utils/neutroAttentionPolicy");
 
 const IMMEDIATE_MESSAGE_LIMIT = 4000;
 const LATEST_MESSAGE_LIMIT = 600;
@@ -185,6 +186,11 @@ async function shouldSendImmediateAlert(
          WHERE r.contact_id = $1 AND r.inbound_message_id = $2
            AND r.status = 'pending'
            AND c.mode = 'ai'
+           ${isNeutroAttentionScope({},clinicConfig,process.env) ? `AND NOT (
+             c.channel='whatsapp' AND r.category='information'
+             AND (r.summary LIKE 'WhatsApp message unavailable (Meta 131060).%'
+               OR r.summary LIKE 'Unsupported WhatsApp message%Meta 131060.%')
+           )` : ""}
          FOR SHARE OF c
        ) AS pending`,
       [reference.contactId, reference.inboundMessageId]
@@ -576,6 +582,8 @@ function createTelegramImmediateAlertService({
       }
       eventKey = `ai-review:${contactId}:${numericMessageId}`;
       if (isMeta131060Review(reason, context.channel || "whatsapp")) {
+        if(isNeutroAttentionScope(context,config,env))
+          return {status:"skipped",reason:"neutro-unavailable-inbound"};
         cooldownMinutes = UNAVAILABLE_WHATSAPP_ALERT_COOLDOWN_MINUTES;
         cooldownScope = "meta_131060";
       }
