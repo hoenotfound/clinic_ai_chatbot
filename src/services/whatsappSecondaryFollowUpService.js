@@ -1209,12 +1209,16 @@ async function runOnce({
       let outboundText=videoWasQuarantined
         ?textWithoutVideo(replyLanguage,followupTreatment,{staffDiscussed:Boolean(staffTopic),slot}):safeText;
       let aiMode=null;
+      const modelOwnedFollowup=resolveAiReplyAuthorityMode(clinicConfig)!=="legacy";
       let appointmentConversation=[];
       phase="ai_generation";
       const contextualAiEnabled = !campaignReminder && !candidate.recovery_no_selection && (!generalOnly || (aiTopicDrift && !safety.unsafe)) &&
         (slot===20
           ? env.WHATSAPP_SECONDARY_20H_AI_PERSONALIZATION_ENABLED==="true"
           : env.WHATSAPP_SECONDARY_EARLY_AI_FOLLOWUPS_ENABLED==="true");
+      if(modelOwnedFollowup && unsafeTopic && !contextualAiEnabled && !candidate.staff_question){
+        await fail("unsafe_followup_topic_no_model_copy");continue;
+      }
       if(contextualAiEnabled){
         const mediaTreatment=key ? configuredVideoTreatment(key,clinicConfig,followupTreatment) : null;
         const personalized=await personalize20h({candidate,database,env,mediaTreatment,mediaAttached:Boolean(key)});
@@ -1246,7 +1250,7 @@ async function runOnce({
           }
           // Preserve the pre-existing 20h neutral fallback for transient errors.
           // A failed early-stage review must not fall back to an unreviewed send.
-          const fallback=slot===20 && !unsafeTopic && SAFE_20H_FALLBACK_CODES.has(code)
+          const fallback=!modelOwnedFollowup && slot===20 && !unsafeTopic && SAFE_20H_FALLBACK_CODES.has(code)
             ? neutral20hFallbackText(replyLanguage):null;
           if(!fallback){await fail(code);continue;}
           outboundText=fallback;
