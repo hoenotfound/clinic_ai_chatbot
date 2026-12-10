@@ -730,7 +730,9 @@ function verifiedPendingPriceAcknowledgment(reply,treatment,language="zh"){
   const patterns=[
     /^(?:的)?(?:最新|目前的|当前的)?(?:价格|價格|价钱|價錢|收费|收費)(?:我(?:会|會|可以|先)?帮你(?:跟|向)?门店|需要(?:由)?门店(?:帮你)?|还需要(?:跟|由)?门店)(?:再)?(?:确认|確認|核实|核實|核对|核對)(?:一下)?(?:哦|呀|呢|喔|的)?[。！!]?$/u,
     /^(?:the\s+)?(?:current\s+)?(?:price|cost)\s+(?:for\s+)?(?:still\s+)?(?:needs?\s+to\s+be\s+(?:checked|confirmed)|(?:will|must)\s+be\s+(?:checked|confirmed))(?:\s+(?:with|by)\s+(?:our\s+|the\s+)?(?:clinic|centre|center|team))?[.!]?$/iu,
-    /^(?:harga\s+(?:terkini\s+)?(?:untuk\s+)?)?(?:perlu|masih perlu)\s+(?:disemak|disahkan)\s+(?:oleh|dengan)\s+pihak\s+pusat(?:\s+dahulu)?(?:\s+ya)?[.!]?$/iu
+    /^(?:harga\s+(?:terkini\s+)?(?:untuk\s+)?)?(?:perlu|masih perlu)\s+(?:disemak|disahkan)\s+(?:oleh|dengan)\s+pihak\s+pusat(?:\s+dahulu)?(?:\s+ya)?[.!]?$/iu,
+    /^(?:i|we)\s*(?:'ll|will|can|need to|would need to)\s+(?:check|confirm|verify)\s+(?:the\s+)?(?:current\s+)?(?:price|cost)\s*(?:for|of)?\s*(?:with\s+(?:our\s+|the\s+)?(?:clinic|centre|center|team))?(?:\s+(?:first|for you))?[.!]?$/iu,
+    /^(?:saya|kami)\s+(?:akan|boleh|perlu)\s+(?:semak|sahkan)\s+(?:harga|kos)(?:\s+terkini)?(?:\s+untuk)?\s*(?:dengan\s+pihak\s+pusat)?(?:\s+(?:dahulu|ya))?[.!]?$/iu
   ];
   return patterns.some(pattern=>pattern.test(rest.replace(/\s+/gu," ").trim()));
 }
@@ -1057,14 +1059,15 @@ function ensureVerifiedPriceReply({
   // A numbered menu must retain the package descriptions and conditions
   // that the configured formatter presents. Do not approve a bare amount
   // as equivalent when any of those facts cannot be independently parsed.
-  const completeNumberedTerms=pricingDecision?.source!=="numbered_price_menu" ||
+  const completeNumberedTerms=!["numbered_price_menu","customer_engaged_single_offer"].includes(pricingDecision?.source) ||
     prices.every(p=>!p.title&&!p.afterVoucher&&p.sessionsIncluded==null);
   const preservedModelQuote = aiLed && canPreserveCompleteQuote && completeNumberedTerms &&
     (pricingDecision.source === "model_led_customer_context" ||
       (preserveNaturalReply && ["customer_current_offer","current_customer",
         "recent_customer","continued_customer","customer_established_treatment",
-        "customer_price_clarification","numbered_price_menu"].includes(pricingDecision.source)))
-    ? preserveVerifiedModelQuote({reply:original,treatment,prices,firstTrialQuote})
+        "customer_price_clarification","numbered_price_menu","customer_engaged_single_offer"].includes(pricingDecision.source)))
+    ? preserveVerifiedModelQuote({reply:pricingDecision.source==="customer_engaged_single_offer" && displayTreatment!==treatment
+        ? original.replaceAll(displayTreatment,treatment):original,treatment,prices,firstTrialQuote})
     : null;
   const separateAssessmentNote=aiLed && preserveNaturalReply && pricingDecision.type==="price" &&
     verifiedRoutineAssessmentPriceService({customerText,conversationHistory,services,serviceAliases,
