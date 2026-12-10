@@ -188,6 +188,11 @@ function routineDraftMatches(parsed,plan,language){
  if(!plan||!acceptRoutineReviewCorrection(parsed,plan.kind)||clearReplyLanguageMismatch(parsed.text,language))return false;
  if(plan.factKind==="verified_location")return verifyLocationDraft(parsed.text,plan,{allowNeutralCourtesy:true})==="verified_address_only";
  if(plan.factKind==="verified_hours")return verifyBusinessHoursDraft(parsed.text,plan,{allowNeutralCourtesy:true});
+ // The established treatment has no verified current price. Accept a
+ // pending-check acknowledgement validated by the existing price authority,
+ // even when its wording differs from the legacy fact plan.
+ if(plan.verifiedFacts?.priceStatus==="unknown"&&plan.verifiedFacts.treatment&&
+    require("./verifiedPriceReply").verifiedPendingPriceAcknowledgment(parsed.text,plan.verifiedFacts.treatment,language))return true;
  return verifiedRoutineEquivalent(parsed.text,plan.reply,language);
 }
 // A second model is not independent factual authority. The same normal
