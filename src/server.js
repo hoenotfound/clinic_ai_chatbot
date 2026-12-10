@@ -2322,6 +2322,8 @@ async function processIncomingMessage(
         (!canSendAutomatedReply||canSendAutomatedReply())){
       const kind=routineReviewTurnKind({customerText:text,history:commercialHistory});
       if(["price","price_confirmation"].includes(kind) &&
+          (kind!=="price"||independentRoutinePriceQuestion({customerText:text,history:commercialHistory,
+            now:Date.parse(savedInbound.created_at)||Date.now()})) &&
           (await readRoutineReviewEvidence())?.pendingClinicalReview===true){
         const candidate=routinePricingCandidate({kind,config:clinicConfig,customerText:text,history:commercialHistory});
         const proof=candidate && resolveApprovedPricingAssessment({mode:"enabled",aiDecision:candidate,
@@ -3714,9 +3716,10 @@ async function processIncomingMessage(
         (!canSendAutomatedReply || canSendAutomatedReply())) {
       const kind=routineReviewTurnKind({customerText:text,history:commercialHistory,
         now:Date.parse(savedInbound.created_at)||Date.now()});
-      if(kind && (await readRoutineReviewEvidence())?.pendingClinicalReview===true){
-        const independentPriceReview=kind==="price"&&independentRoutinePriceQuestion({customerText:text,
-          history:commercialHistory,now:Date.parse(savedInbound.created_at)||Date.now()});
+      const independentPriceReview=kind==="price"&&independentRoutinePriceQuestion({customerText:text,
+        history:commercialHistory,now:Date.parse(savedInbound.created_at)||Date.now()});
+      if(kind && (kind!=="price"||independentPriceReview) &&
+          (await readRoutineReviewEvidence())?.pendingClinicalReview===true){
         // Verified quotes have already had the shared approval path above.
         // An unresolved commercial fact is not a second medical review.
         const plan=routineReviewFactPlan({kind,config:clinicConfig,customerText:text,
