@@ -911,9 +911,9 @@ async function processIncomingMessage(
     // pricing/media selection and assistant draft creation. The inbound
     // remains saved and unread for staff in the secondary Inbox.
     if (secondaryInboxOnly && !mediaType && !unsupportedType) {
-      // Keep the legacy/manual audience unchanged. Every actionable question
-      // gets a durable staff task or an existing attention episode, including
-      // questions expressed without a known treatment/appointment keyword.
+      // Non-ad staff-managed chats remain unread, but routine inbound text
+      // must not create Attention or Telegram review noise. Preserve verified
+      // and unverified ad origins, urgent safety and blocked recovery.
       persistingManualAttention=true;
       if(await preserveBlockedRecovery(contact)){
         persistingManualAttention=false;
@@ -921,7 +921,8 @@ async function processIncomingMessage(
       }
       const actionable=manualOnlySecondaryAttention(incoming.text,{receivedAt:savedInbound.created_at||Date.now()});
       let staffDisposition="no_actionable_enquiry";
-      if(actionable){
+      if(actionable && (actionable.kind==="urgent" ||
+          await contactsRepo.hasManualAttentionAdEvidence(contact.id))){
         if(await messagesRepo.hasStaffReplyAfter(contact.id,savedInbound.id)){
           staffDisposition="staff_already_replied";
         } else {
@@ -942,6 +943,8 @@ async function processIncomingMessage(
             staffDisposition="existing_attention";
           }
         }
+      } else if(actionable) {
+        staffDisposition="non_ad_attention_suppressed";
       }
       // Do not log customer content or phone numbers. A failed durable write
       // must propagate to inbound processing retry rather than silently mark
@@ -957,7 +960,11 @@ async function processIncomingMessage(
       // Unsupported provider payloads are already durable/unread in Inbox.
       // A manual-only secondary contact must not enter the AI-review pipeline:
       // that path also emits a Telegram AI-review notification.
-      if (!secondaryInboxOnly) {
+      const silent131060 = is131060Message(incoming) &&
+        (["neutro", "neutro_secondary"].includes(contact.whatsapp_sender_key) ||
+          (clinicConfig.businessType==="tcm_clinic" &&
+           /^neutro\s+sense\b/iu.test(String(clinicConfig.businessName||clinicConfig.clinicName||""))));
+      if (!secondaryInboxOnly && !silent131060) {
         const label = channelMessaging.labelForChannel(channel);
         await contactsRepo.setAiReviewAttention(
           contact.id,
@@ -1009,8 +1016,8 @@ async function processIncomingMessage(
           }
         } catch (recoveryErr) {
           if (processingJobId && ["AI_REPLY_ELIGIBILITY_UNAVAILABLE", "AI_REPLY_PENDING_STAFF_ECHO"].includes(recoveryErr?.code)) throw recoveryErr;
-          // Preserve the original Meta 131060 staff review. If Meta rejects
-          // the reply, the existing tracked-send delivery alert is retained.
+          // A real outbound delivery failure remains independently actionable;
+          // the unavailable inbound itself does not create a review.
           console.error("[Meta 131060 recovery] Treatment menu failed:", recoveryErr);
         }
       }
