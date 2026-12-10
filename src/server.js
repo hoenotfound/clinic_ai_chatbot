@@ -124,7 +124,7 @@ const {
 } = require("./utils/chatLanguage");
 const { preserveOriginalIntroFacts, selectConfiguredIntroduction } = require("./utils/localizedIntroGuard");
 const { personalizeNeutralReply } = require("./utils/neutralConversationalReply");
-const {independentRoutinePriceQuestion,routineReviewTurnKind,routineReviewFactPlan,resolveRoutineReviewReply,routinePricingCandidate}=require("./utils/neutroRoutineReviewTurn");
+const {independentRoutinePriceQuestion,routineReviewTurnKind,routineReviewFactPlan,resolveRoutineReviewReply,routinePricingCandidate,acceptRoutineReviewCorrection}=require("./utils/neutroRoutineReviewTurn");
 const {personalizeVerifiedCopy}=require("./utils/verifiedCopyPersonalization");
 const { guardFutureOfferIntroductionReply, guardAssessmentFirstPricingReply, ensureFirstAssessmentInvitation, safeServiceFromCustomer, hasCommercialReplyContent, safeIntroReply } = require("./utils/initialOfferReplyGuard");
 const { isStandalonePriceQuestion } = require("./utils/customerEnquiryEvidence");
@@ -3802,8 +3802,25 @@ async function processIncomingMessage(
       );
       // A verified pending-price acknowledgment needs no second rewrite.
       // Register the accepted provider draft only after the review is recorded.
-      if(knownPriceReview && naturalReplyAuthority && recordedReview?.ai_review_id && clinicalAcknowledgement)
-        replyOverrideAudit.acceptGeneratedText(clinicalAcknowledgement);
+      if(knownPriceReview && naturalReplyAuthority && recordedReview?.ai_review_id){
+        if(!clinicalAcknowledgement && reviewCorrectionInput && replyOverrideAudit.modelCallCount()<2 &&
+          (!canSendAutomatedReply||canSendAutomatedReply())){
+          // The review is durable. Give the model its remaining correction
+          // opportunity using only the known treatment and missing fee fact.
+          try{
+            const corrected=parseAiReplyResult(await modelGetReply(reviewCorrectionInput.history,{
+              ...reviewCorrectionInput.options,routineReviewCorrection:"price",
+              replyCorrectionContext:{reasons:["unknown_current_price"],
+                routine:{priceStatus:"unknown",treatment:unresolvedKnownPrice.treatment},
+                requiresInformationReview:true}
+            }));
+            if(acceptRoutineReviewCorrection(corrected,"price")&&
+              verifiedPendingPriceAcknowledgment(corrected.text,unresolvedKnownPrice.treatment,mediaLanguage))
+              clinicalAcknowledgement=corrected.text;
+          }catch(error){/* No scripted fallback. The durable task stays open. */}
+        }
+        if(clinicalAcknowledgement)replyOverrideAudit.acceptGeneratedText(clinicalAcknowledgement);
+      }
       // The durable review and fresh ownership check still precede delivery.
       if(!knownPriceReview && !modelPricingIntent?.currentRoutinePriceReview && naturalReplyAuthority && recordedReview?.ai_review_id && !keywordReason && !urgentSafety &&
          !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text) &&
