@@ -311,7 +311,7 @@ test("actual reply correction runs ahead of downstream pricing, booking and outb
   const src = fs.readFileSync(path.join(__dirname, "../src/server.js"), "utf8");
   const draft = src.indexOf("const rawAiReply = await modelGetReply(modelReplyHistory");
   const guard = src.indexOf("const languageCheckedReply = await correctReplyLanguage(");
-  const assembled = src.indexOf("let reply = isFirstMessage && !flagged");
+  const assembled = src.indexOf("let reply = !naturalReplyAuthority && isFirstMessage && !flagged");
   const sent = src.indexOf("const sendOutcome = await sendTrackedText(");
   assert.ok(draft > 0 && guard > draft && assembled > guard && sent > assembled);
   // Locate the actual options object rather than relying on its length.
