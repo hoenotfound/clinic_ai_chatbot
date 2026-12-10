@@ -1542,7 +1542,7 @@ async function processIncomingMessage(
     let aiReply;
     const naturalReplyAuthority=usesNaturalReplyAuthority(clinicConfig);
     const replyOverrideAudit=createReplyOverrideAudit();
-    const modelGetReply=replyOverrideAudit.wrapModel(ai.getReply,parseAiReplyResult);
+    const modelGetReply=replyOverrideAudit.wrapModel(ai.getReply,parseAiReplyResult,{maxCalls:naturalReplyAuthority?2:Infinity});
     const readRoutineReviewEvidence=createClinicalReviewEvidenceReader(
       ()=>contactsRepo.getTcmReviewEvidence(contact.id,savedInbound.id),
       {reuseVeto:naturalReplyAuthority}
@@ -1690,7 +1690,7 @@ async function processIncomingMessage(
         }) : {reply:recoveryFallback,source:"fallback"};
         aiReply=selected.reply;
         if(selected.source==="model"){
-          originalModelReply=aiReply;languageCheckedModelReply=aiReply;
+          originalModelReply=aiReply;languageCheckedModelReply=aiReply;replyOverrideAudit.modelText(aiReply);
           replyOverrideAudit.note("model_recovery_other");
         }
       } else if (numberedPricingSelection) {
@@ -1735,7 +1735,7 @@ async function processIncomingMessage(
               // The later independent approval and live formatter still run.
               if(selected.source==="model"){
                 aiReply=selected.reply;
-                originalModelReply=aiReply;languageCheckedModelReply=aiReply;
+                originalModelReply=aiReply;languageCheckedModelReply=aiReply;replyOverrideAudit.modelText(aiReply);
                 replyOverrideAudit.note("model_numbered_price_wording");
               }else if(selected.source==="unchanged")replyOverrideAudit.note("numbered_price_wording_unchanged");
             }
@@ -1755,7 +1755,7 @@ async function processIncomingMessage(
               services:clinicConfig.services,language:mediaLanguage}).status==="unchanged"});
           if(selected.source==="model"){
             aiReply=selected.reply;
-            originalModelReply=aiReply;languageCheckedModelReply=aiReply;
+            originalModelReply=aiReply;languageCheckedModelReply=aiReply;replyOverrideAudit.modelText(aiReply);
             replyOverrideAudit.note("model_verified_ad_wording");
           }else if(selected.source==="unchanged")replyOverrideAudit.note("verified_ad_wording_unchanged");
         }
@@ -1801,7 +1801,7 @@ async function processIncomingMessage(
           });
           aiReply=selected.reply;
           if(selected.source==="model"){
-            originalModelReply=aiReply;languageCheckedModelReply=aiReply;
+            originalModelReply=aiReply;languageCheckedModelReply=aiReply;replyOverrideAudit.modelText(aiReply);
             replyOverrideAudit.note("model_language_preference");
           }
         }
@@ -1920,6 +1920,9 @@ async function processIncomingMessage(
           reviewCorrectionInput={history:modelReplyHistory,options:{...replyOptions,replyLanguage:mediaLanguage,languageRequestCandidate:null,generateFirstIntro:false,isFirstMessage:false}};
         }
         acceptedSalesDecision={...languageCheckedReply,priorNonCustomer};
+        if(languageCheckedReply.structured===true&&!languageCheckedReply.languageCorrectionFailed&&
+          ["normal","booking_ready"].includes(languageCheckedReply.outcome))
+          replyOverrideAudit.modelText(languageCheckedModelReply);
         // Use the existing model call to understand natural appointment
         // agreement. Only verified staff source messages can authorize a
         // hold; the model itself cannot mark a booking as confirmed.
@@ -2160,7 +2163,7 @@ async function processIncomingMessage(
         }) : {reply:greetingFallback,source:"fallback"};
         aiReply = replyOverrideAudit.change("safeGreetingReply",aiReply,greeting.reply);
         if(greeting.source==="model"){
-          languageCheckedModelReply=aiReply;
+          languageCheckedModelReply=aiReply;replyOverrideAudit.modelText(aiReply);
           replyOverrideAudit.note("model_greeting_recovery");
         }
         serviceQuery = false;
@@ -3020,12 +3023,12 @@ async function processIncomingMessage(
               services: clinicConfig.services, serviceAliases: clinicConfig.serviceAliases,
             }) : null);
 
-    let reply = isFirstMessage && !flagged && !generateFirstIntro && !fixedAdFirstReply
+    let reply = !naturalReplyAuthority && isFirstMessage && !flagged && !generateFirstIntro && !fixedAdFirstReply
       ? selectConfiguredIntroduction({configuredIntro:clinicConfig.introMessage,reply:aiReply,
           businessName:clinicConfig.businessName||clinicConfig.clinicName,preserveNaturalReply:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",allowOmitSimpleWelcome:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy"})
       : aiReply;
     replyOverrideAudit.change("configuredIntroduction",aiReply,reply);
-    if (isFirstMessage && !flagged && generateFirstIntro && !fixedAdFirstReply) {
+    if (!naturalReplyAuthority && isFirstMessage && !flagged && generateFirstIntro && !fixedAdFirstReply) {
       const guardedIntro = preserveOriginalIntroFacts(clinicConfig.introMessage, aiReply,
         naturalReplyAuthority ? {language:mediaLanguage} : {});
       replyOverrideAudit.change("preserveOriginalIntroFacts",reply,guardedIntro.reply);
@@ -3185,6 +3188,7 @@ async function processIncomingMessage(
           }});
         if(selected.source==="model"){
           priced={...priced,reply:selected.reply,verifiedQuote:true};
+          replyOverrideAudit.modelText(selected.reply);
           replyOverrideAudit.note("model_verified_engaged_price_wording");
         }
       }
@@ -3235,7 +3239,7 @@ async function processIncomingMessage(
       const approvedPriceQuoted = Boolean(approvedPricingDecision &&
         (priced.restored || (naturalReplyAuthority && priced.verifiedQuote === true)) &&
         containsApprovedPriceAmount(reply,approvedPricingDecision));
-      if (approvedPriceQuoted) {
+      if (approvedPriceQuoted && !naturalReplyAuthority) {
         const beforeBusinessFacts=reply;
         reply = appendRequestedBusinessFacts({
           customerText: text, reply, language: mediaLanguage,
@@ -3446,7 +3450,7 @@ async function processIncomingMessage(
     // treatment-clarification question repeatedly after the customer already
     // specified the service. This is a text-only acknowledgement, not
     // authorization for a price or optional graphic.
-    if (!flagged && !marketingStopQuestion && !twoTreatmentQuote && !repeatVisitPriceReply && !pelvicPackageComparison &&
+    if (!naturalReplyAuthority && !flagged && !marketingStopQuestion && !twoTreatmentQuote && !repeatVisitPriceReply && !pelvicPackageComparison &&
         (resolveAiReplyAuthorityMode(clinicConfig)==="legacy" || (!approvedPricingDecision && !bookingReady && !urgentSafety &&
           !keywordReason && !fixedAdFirstReply && !staffPriceConflict && !rejectedModelPricing &&
           !comboOfferDecision &&
@@ -3731,11 +3735,12 @@ async function processIncomingMessage(
             reviewCorrectionInput.history,{...reviewCorrectionInput.options,routineReviewCorrection:kind,
               routineReviewFacts:facts.reply})) : null});
         if(independentPriceReview && recovered &&
-            (!recovered.veto || recovered.parsed?.outcome!=="needs_human")){
+            !recovered.veto){
           // Keep the earlier clinical item pending. No price, booking, or
           // media is authorized by this classification. If the correction
           // cannot produce a validated answer, staff owns the missing fact.
-          reply=recovered.veto ? null : recovered.reply;
+          reply=recovered.reply;
+          if(["model","corrected_model"].includes(recovered.source))replyOverrideAudit.modelText(reply);
           clinicalAcknowledgement=reply;
           flagged=true;reviewRequired=true;reviewType="information";
           modelPricingIntent={structured:true,outcome:"review_required",reviewType:"information",currentRoutinePriceReview:true};
@@ -3763,6 +3768,7 @@ async function processIncomingMessage(
           // non-commercial answers proceed to the existing final send.
           reply=recovered.reply;
           replyOverrideAudit.note("routine_pending_clinical_"+kind+"_"+recovered.source);
+          if(["model","corrected_model"].includes(recovered.source))replyOverrideAudit.modelText(recovered.reply);
           flagged=recovered.needsInformationReview===true;
           reviewRequired=flagged;reviewType=flagged?"information":null;
           clinicalAcknowledgement=flagged?reply:null;
@@ -3787,8 +3793,8 @@ async function processIncomingMessage(
       flagged=true;reviewRequired=true;reviewType="information";
       // Review the unresolved question even when an intermediate formatter
       // altered its wording. Never send a later unchecked price/booking claim.
-      clinicalAcknowledgement=verifiedPendingPriceAcknowledgment(reply,unresolvedKnownPrice.treatment,mediaLanguage)
-        ? reply : unresolvedKnownPrice.reply;
+      clinicalAcknowledgement=verifiedPendingPriceAcknowledgment(languageCheckedModelReply,unresolvedKnownPrice.treatment,mediaLanguage)
+        ? languageCheckedModelReply : naturalReplyAuthority ? null : unresolvedKnownPrice.reply;
       modelPricingIntent={structured:true,outcome:"review_required",reviewType:"information"};
       reviewContinuationTextOnly=true;
       priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
@@ -3841,6 +3847,7 @@ async function processIncomingMessage(
             } : null,
         });
         clinicalAcknowledgement=selected.reply;
+        if(["model","verified_model","corrected_model","corrected_neutral_model","neutral_model"].includes(selected.source))replyOverrideAudit.modelText(selected.reply);
         replyOverrideAudit.note("review_acknowledgement_"+selected.source);
       }
       if((knownPriceReview || modelPricingIntent?.currentRoutinePriceReview) && !recordedReview?.ai_review_id)
@@ -4400,7 +4407,7 @@ async function processIncomingMessage(
     // Final append-only recovery: a later verified price formatter may have
     // discarded an earlier address or hours answer. Do not alter commercial
     // authorization, clinical review, exact campaign openings or bookings.
-    if(naturalReplyAuthority&&approvedPricingDecision&&containsApprovedPriceAmount(reply,approvedPricingDecision)&&
+    if(!naturalReplyAuthority&&approvedPricingDecision&&containsApprovedPriceAmount(reply,approvedPricingDecision)&&
       !flagged&&!bookingReady&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
       !isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)&&
       !staffPriceConflict&&!rejectedModelPricing&&!rm68CampaignContinuationTextOnly&&!reviewContinuationTextOnly&&!fixedAdFirstReply){
@@ -4596,7 +4603,8 @@ async function processIncomingMessage(
         candidate:languageCheckedModelReply,canSend:canSendAutomatedReply,getReply:modelGetReply,parseReply:parseAiReplyResult,
         customerText:text,channel,contactId:contact.id,
         validate:draft=>{
-          if(!require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(draft,reference,mediaLanguage))return false;
+          const equivalent=require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(draft,reference,mediaLanguage);
+          if(!equivalent)return false;
           if(naturalAppointmentReplyConflict(draft,appointmentTurnContext,details||{})||
             unsupportedSlotLimitClaim(draft,text,(Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),new Date(savedInbound.created_at||Date.now())))return false;
           if(priceDecision && (!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now())||
