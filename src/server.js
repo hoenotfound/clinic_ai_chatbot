@@ -49,13 +49,13 @@ const { resolveNeutroComboOfferReply, resolveContextualNeutroComboQuestion, reso
 const { resolveApprovedPricingAssessment } = require("./utils/approvedPricingDecision");
 const {finalizePricingMediaAuthority,approvedPackagePricesCurrent,finalApprovedQuoteStatus}=require("./utils/finalPricingMediaAuthority");
 const { resolveVerifiedPriceFollowUpService } = require("./utils/priceFollowUpContext");
-const { ensureVerifiedPriceReply, verifiedPricesForService, guardUnfulfilledPriceQuote, containsApprovedPriceAmount, revalidateEngagedPriceDecision, preserveVerifiedModelQuote, isSafeUnquotedReply, verifiedPendingPriceAcknowledgment } = require("./utils/verifiedPriceReply");
+const { ensureVerifiedPriceReply, verifiedPricesForService, guardUnfulfilledPriceQuote, containsApprovedPriceAmount, revalidateEngagedPriceDecision, preserveVerifiedModelQuote, isSafeUnquotedReply, verifiedPendingPriceAcknowledgment, verifiedComplimentaryAssessmentDraft, localizedPriceServiceName } = require("./utils/verifiedPriceReply");
 const { guardUnconfirmedMediaPromise } = require("./utils/unconfirmedMediaPromiseGuard");
 const { needsUnverifiedPulseDepthReview } = require("./utils/neutroUnverifiedPulseDepth");
 const { improveRepeatedPriceClarification } = require("./utils/repeatedPriceClarification");
 const { resolveNeutroPelvicPackageComparison } = require("./utils/neutroPelvicPackageComparison");
 const { resolveNeutroSubsequentPricing } = require("./services/neutroSubsequentPricingService");
-const {selectVerifiedSpecialReply}=require("./utils/verifiedSpecialReply");
+const {selectVerifiedSpecialReply,packageComparisonMatches,comboDraftMatches,subsequentDraftMatches}=require("./utils/verifiedSpecialReply");
 const { resolveRepeatVisitPriceReply, resolveRegularPriceReply } = require("./utils/repeatVisitPriceReply");
 const { appendRequestedBusinessFacts,correctUnsupportedBranchReply,
   confirmedSingleBranchLocationAnswer, verifyLocationDraft, isBusinessLocationQuestion, confirmedBusinessHoursAnswer, verifyBusinessHoursDraft } =
@@ -4603,26 +4603,39 @@ async function processIncomingMessage(
           location:locationFacts,routine:hoursFacts?{weeklyHours:clinicConfig.hours?.weekly}:null,requiresInformationReview:false},
         validate:draft=>{
           const equivalent=require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(draft,reference,mediaLanguage);
-          const simpleQuote=priceDecision?.prices?.length===1 &&
-            priceDecision.prices[0].name==="Main offer"&&!priceDecision.prices[0].afterVoucher&&
-            priceDecision.prices[0].sessionsIncluded==null&&expectedQuote==="quoted"&&
+          const simpleQuote=priceDecision?.prices?.length &&
+            priceDecision.prices.every(p=>!p.afterVoucher&&p.sessionsIncluded==null&&(!p.title||p.name==="Main offer"))&&
+            expectedQuote==="quoted"&&
             !verifiedPricingNonPriceGuidance&&
             !require("./utils/verifiedPricingBusinessFacts").isBusinessLocationQuestion(text)&&
             !require("./utils/verifiedPricingBusinessFacts").standaloneBusinessHoursQuestion(text);
           // Both texts must independently pass the price-only validator.
           // It checks amounts, service, trial scope and unsupported claims.
-          const claimEquivalent=Boolean(simpleQuote&&
-            preserveVerifiedModelQuote({reply:reference,treatment:priceDecision.treatment,
-              prices:priceDecision.prices,firstTrialQuote:/(?:first\s*trial|首次体验|首次體驗|初次体验|初次體驗|体验优惠价|體驗優惠價|percubaan pertama)/iu.test(reference)})&&
-            preserveVerifiedModelQuote({reply:draft,treatment:priceDecision.treatment,
-              prices:priceDecision.prices,firstTrialQuote:/(?:first\s*trial|首次体验|首次體驗|初次体验|初次體驗|体验优惠价|體驗優惠價|percubaan pertama)/iu.test(reference)}));
+          const trial=/(?:first\s*trial|首次体验|首次體驗|初次体验|初次體驗|体验优惠价|體驗優惠價|percubaan pertama)/iu.test(reference);
+          const canonicalQuote=value=>{
+            const name=localizedPriceServiceName(priceDecision?.treatment,mediaLanguage);
+            return preserveVerifiedModelQuote({reply:name&&name!==priceDecision.treatment?value.replace(name,priceDecision.treatment):value,
+              treatment:priceDecision.treatment,prices:priceDecision.prices,firstTrialQuote:trial});
+          };
+          const claimEquivalent=Boolean(simpleQuote&&canonicalQuote(reference)&&canonicalQuote(draft));
+          // Reuse the existing domain validators for independently approved
+          // special offers. Both texts must pass; no missing clinical
+          // qualification or extra administrative fact may be discarded.
+          const specialMatch=(value)=>pelvicPackageComparison?packageComparisonMatches(value,pelvicPackageComparison):
+            comboOfferDecision?comboDraftMatches(value,comboOfferDecision):
+            repeatVisitPriceReply?subsequentDraftMatches(value,repeatVisitPriceReply):false;
+          const specialEquivalent=Boolean(!reviewContinuationTextOnly&&!verifiedPricingNonPriceGuidance&&
+            !isBusinessLocationQuestion(text)&&!hoursFacts&&specialMatch(reference)&&specialMatch(draft));
+          const assessmentEquivalent=Boolean(!priceDecision&&!reviewContinuationTextOnly&&
+            clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true&&
+            verifiedComplimentaryAssessmentDraft(reference,mediaLanguage)&&verifiedComplimentaryAssessmentDraft(draft,mediaLanguage));
           const locationEquivalent=Boolean(locationFacts&&!priceDecision&&
             verifyLocationDraft(draft,locationFacts,{allowNeutralCourtesy:true})==="verified_address_only"&&
             verifyLocationDraft(reference,locationFacts,{allowNeutralCourtesy:true})==="verified_address_only");
           const hoursEquivalent=Boolean(hoursFacts&&!priceDecision&&
             verifyBusinessHoursDraft(draft,hoursFacts,{allowNeutralCourtesy:true})&&
             verifyBusinessHoursDraft(reference,hoursFacts,{allowNeutralCourtesy:true}));
-          if(!equivalent&&!claimEquivalent&&!locationEquivalent&&!hoursEquivalent)return false;
+          if(!equivalent&&!claimEquivalent&&!locationEquivalent&&!hoursEquivalent&&!specialEquivalent&&!assessmentEquivalent)return false;
           if(naturalAppointmentReplyConflict(draft,appointmentTurnContext,details||{})||
             unsupportedSlotLimitClaim(draft,text,(Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),new Date(savedInbound.created_at||Date.now())))return false;
           if(priceDecision && (!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now())||
