@@ -159,28 +159,28 @@ function routineReviewFactPlan({kind,config,customerText,history,language="zh",n
  if(!kind)return null;
  const service=selectedRoutineService(config,history,customerText,now);
  const later=wording(language,"后续单次收费或配套价格需要门店确认，不能直接按刚才的优惠价格计算哦。","Our clinic needs to confirm the subsequent-session or package rate rather than assume the earlier promotional rate applies.","Pihak pusat perlu mengesahkan harga sesi susulan atau pakej, bukan mengandaikan harga promosi tadi masih terpakai.");
- if(kind==="subsequent_price")return {kind,reply:later,needsInformationReview:true};
+ if(kind==="subsequent_price")return {kind,reply:later,needsInformationReview:true,verifiedFacts:{priceStatus:"unknown_subsequent_price",treatment:service?.name||null}};
  if(kind==="frequency"){
    const cadence=configuredRoutineCadence(service);
    const caution=wording(language,"具体护理频率仍需根据个人情况由专业人员评估后确认。","Your individual treatment frequency still needs to be assessed by a healthcare professional.","Kekerapan rawatan individu masih perlu dinilai oleh profesional kesihatan.");
-   if(!cadence)return {kind,reply:caution,needsInformationReview:false};
+   if(!cadence)return {kind,reply:caution,needsInformationReview:false,verifiedFacts:{treatment:service?.name||null,individualAssessmentRequired:true}};
    const {count,unit,stage}=cadence;
    const zh=unit==="week"?"每周":"每月";
    const en=unit==="week"?"week":"month";
    const ms=unit==="week"?"seminggu":"sebulan";
    const frequency=wording(language,(stage==="initial"?"一般初期护理频率为":"一般护理频率为")+zh+count+"次。",(stage==="initial"?"The general initial schedule is ":"The general clinic schedule is ")+count+" session"+(count===1?"":"s")+" per "+en+".",(stage==="initial"?"Kekerapan umum pada peringkat awal ialah ":"Kekerapan umum rawatan ialah ")+count+" kali "+ms+".");
-   return {kind,reply:frequency+" "+caution,needsInformationReview:false};
+   return {kind,reply:frequency+" "+caution,needsInformationReview:false,verifiedFacts:{treatment:service?.name||null,cadence,individualAssessmentRequired:true}};
  }
  if(kind==="administrative"){
    const answer=confirmedSingleBranchLocationAnswer({customerText,branches:config?.branches,language,resolvedLanguage:language,omitInvitation:true})||
      confirmedBusinessHoursAnswer({customerText,hours:config?.hours,language});
-   return answer?{...answer,factKind:answer.kind,kind,needsInformationReview:false}:null;
+   return answer?{...answer,factKind:answer.kind,kind,needsInformationReview:false,verifiedFacts:answer.kind==="verified_location"?{address:answer.verifiedAddress,branch:answer.verifiedName}:{weeklyHours:config?.hours?.weekly}}:null;
  }
  if(kind==="price"||kind==="price_confirmation"){
-   if(independentPriceReview && kind==="price")return {kind,reply:wording(language,"刚才咨询的护理收费和配套内容需要门店确认哦。","Our clinic needs to confirm the prices and package details for the care you asked about.","Pihak pusat perlu mengesahkan harga dan butiran pakej rawatan yang anda tanyakan."),needsInformationReview:true};
+   if(independentPriceReview && kind==="price")return {kind,reply:wording(language,"刚才咨询的护理收费和配套内容需要门店确认哦。","Our clinic needs to confirm the prices and package details for the care you asked about.","Pihak pusat perlu mengesahkan harga dan butiran pakej rawatan yang anda tanyakan."),needsInformationReview:true,verifiedFacts:{priceStatus:"unknown",treatment:service?.name||null}};
    // No monetary amounts may originate here. The existing pricing authority
    // owns all quotes, including confirmation of a previously delivered offer.
-   return {kind,reply:service||kind==="price_confirmation"?wording(language,"这项护理的收费需要门店确认一下哦。","Our clinic needs to confirm the price for this treatment.","Pihak pusat perlu mengesahkan harga rawatan ini."):wording(language,"你想了解的是哪一项护理的收费呢？","Which treatment would you like the price for?","Rawatan yang mana ingin anda tahu harganya?"),needsInformationReview:Boolean(service||kind==="price_confirmation")};
+   return {kind,reply:service||kind==="price_confirmation"?wording(language,"这项护理的收费需要门店确认一下哦。","Our clinic needs to confirm the price for this treatment.","Pihak pusat perlu mengesahkan harga rawatan ini."):wording(language,"你想了解的是哪一项护理的收费呢？","Which treatment would you like the price for?","Rawatan yang mana ingin anda tahu harganya?"),needsInformationReview:Boolean(service||kind==="price_confirmation"),verifiedFacts:{priceStatus:service||kind==="price_confirmation"?"unknown":"ambiguous_treatment",treatment:service?.name||null}};
  }
  return null;
 }
