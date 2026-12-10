@@ -1,4 +1,6 @@
 "use strict";
+const {isNeutroAttentionScope,attentionAdEvidenceSql,unavailableInboundSql}=require("../utils/neutroAttentionPolicy");
+const clinicConfig=require("../config/clinicConfig");
 
 // Keep human-owned work eligible until a valid staff reply. In AI mode,
 // actionable needs_attention means staff still owes a resolution even if the
@@ -8,7 +10,22 @@ function staffWaitingOwnershipSql(waitingAlias) {
   if (!["latest_waiting", "waiting_message"].includes(waitingAlias)) {
     throw new TypeError("Invalid staff-waiting customer-message SQL alias");
   }
-  return `(
+  // The same condition is used both when selecting a waiting task and
+  // immediately before Telegram sends it. Unreadable placeholders alone
+  // do not establish a staff-waiting episode (including pruned Meta jobs).
+  const scoped=isNeutroAttentionScope({},clinicConfig,process.env);
+  const notificationFilter=scoped ? `
+    AND (c.channel <> 'whatsapp' OR (
+      NOT ${unavailableInboundSql("c",waitingAlias+".id")}
+      AND (${attentionAdEvidenceSql("c")}
+        OR (c.needs_attention=true AND (
+          c.attention_reason='Flagged by staff.'
+          OR c.attention_reason LIKE 'Urgent safety message%'
+          OR c.attention_reason LIKE 'Delivery failed:%'
+          OR c.attention_reason LIKE 'Delivery unconfirmed:%'
+        )))
+    ))` : "";
+  return `((
     c.mode = 'human'
     OR (
       c.mode = 'ai'
@@ -65,7 +82,7 @@ function staffWaitingOwnershipSql(waitingAlias) {
         )
       )
     )
-  )`;
+  ) ${notificationFilter})`;
 }
 
 module.exports = {
