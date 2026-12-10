@@ -2,6 +2,7 @@
 // Manual-only secondary chats stay manual. Classify only for staff routing,
 // never to authorize an AI response, a booking, a price or marketing media.
 const {hasClinicalMediaRisk}=require("./aiReviewPolicy");
+const {isUrgentSafetyMessage,isActiveSafetyConcern,URGENT_SAFETY_REASON,HANDOFF_REASON}=require("./attentionTriggers");
 const {isRm68ClinicalConcern}=require("./neutroRm68InterestEvidence");
 const {isGreetingOrLanguageOnly}=require("./chatLanguage");
 const {hasCustomerServiceEnquiry,stripFutureFollowUpPermission}=require("./customerEnquiryEvidence");
@@ -25,6 +26,8 @@ const generalReason="Manual-only secondary WhatsApp: unanswered customer enquiry
 function manualOnlySecondaryAttention(text,{receivedAt=Date.now()}={}){
  const value=String(text||"").normalize("NFKC").trim();
  if(!value || !/[\p{L}\p{N}]/u.test(value) || value.startsWith("📎 ["))return null;
+ if(isUrgentSafetyMessage(value))return {reason:URGENT_SAFETY_REASON,kind:"urgent"};
+ if(isActiveSafetyConcern(value))return {reason:HANDOFF_REASON,kind:"active_safety"};
  // Reuse the shared clinical policy, including recent childbirth, medical
  // history, contraindications and affirmative symptom evidence.
  const health=hasClinicalMediaRisk(value)||

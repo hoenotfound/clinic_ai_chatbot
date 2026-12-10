@@ -14,6 +14,8 @@ const {
 } = require("./telegramAlertService");
 const { pool } = require("../db/db");
 const { staffWaitingOwnershipSql } = require("../db/staffWaitingEligibility");
+const {isNeutroAttentionScope,attentionAdEvidenceSql,unavailableInboundSql}=require("../utils/neutroAttentionPolicy");
+const {unresolvedFailedOutboundSql}=require("../utils/deliveryReplyAttentionSql");
 
 const IMMEDIATE_MESSAGE_LIMIT = 4000;
 const LATEST_MESSAGE_LIMIT = 600;
@@ -173,7 +175,29 @@ async function shouldSendImmediateAlert(
   query = pool.query.bind(pool)
 ) {
   if (alert?.alert_type === "booking_ready") {
-    return isLatestBookingReadyAlert(alert, query);
+    if(!await isLatestBookingReadyAlert(alert, query))return false;
+    // A newer explicit CRM resolution supersedes the exact booking request.
+    // No assumption from mode, ad source or an already booked older slot:
+    // a genuine reschedule request must still reach staff.
+    const anchor=/^booking-ready:(\d+):(\d+)$/.exec(String(alert.event_key||""));
+    if(isNeutroAttentionScope({},clinicConfig,process.env) &&
+       anchor && Number(anchor[1])===Number(alert.contact_id) && alert.lead_id){
+      const result=await query(`SELECT NOT EXISTS (
+        SELECT 1 FROM leads l JOIN lead_activities request ON request.lead_id=l.id
+        WHERE l.id=$2 AND l.contact_id=$1
+          AND ((request.metadata->>'outcome'='booking_ready' AND request.metadata->>'messageId'=$3::text)
+            OR (request.metadata->>'outcome'='staff_time_accepted' AND request.metadata->>'inboundMessageId'=$3::text))
+          AND (l.is_closed IS TRUE OR EXISTS (
+            SELECT 1 FROM lead_activities reset WHERE reset.lead_id=l.id AND reset.id>request.id
+              AND (reset.metadata->>'outcome'='booking_hold_resolved'
+                OR (reset.metadata ? 'previousAppointmentStatus'
+                  AND reset.metadata->>'appointmentStatus' IN ('none','cancelled','reschedule','set','visited')
+                  AND reset.metadata->>'previousAppointmentStatus' IS DISTINCT FROM reset.metadata->>'appointmentStatus'))
+          ))
+      ) AS allowed`,[alert.contact_id,alert.lead_id,Number(anchor[2])]);
+      return result.rows?.[0]?.allowed===true;
+    }
+    return true;
   }
   if (alert?.alert_type === "ai_review") {
     const reference = aiReviewReference(alert);
@@ -185,11 +209,68 @@ async function shouldSendImmediateAlert(
          WHERE r.contact_id = $1 AND r.inbound_message_id = $2
            AND r.status = 'pending'
            AND c.mode = 'ai'
+           ${isNeutroAttentionScope({},clinicConfig,process.env) ? `AND NOT (
+             c.channel='whatsapp' AND r.category='information'
+             AND (r.summary LIKE 'WhatsApp message unavailable (Meta 131060).%'
+               OR r.summary LIKE 'Unsupported WhatsApp message%Meta 131060.%')
+           )` : ""}
          FOR SHARE OF c
        ) AS pending`,
       [reference.contactId, reference.inboundMessageId]
     );
     return Boolean(result.rows[0]?.pending);
+  }
+  // Do not send routine stale alerts after staff resolved the corresponding
+  // task. Keep actual delivery incidents and explicit staff flags separate.
+  if (isNeutroAttentionScope({},clinicConfig,process.env)) {
+    if(alert?.alert_type==="human_intervention") {
+      const anchor=/^human:(\d+):(\d+)$/.exec(String(alert.event_key||""));
+      const mid=anchor&&Number(anchor[1])===Number(alert.contact_id)?Number(anchor[2]):null;
+      const result=await query(`SELECT EXISTS (
+        SELECT 1 FROM contacts c WHERE c.id=$1 AND (
+          c.channel<>'whatsapp' OR (c.needs_attention IS TRUE AND (
+            c.attention_reason='Flagged by staff.'
+            OR c.attention_reason LIKE 'Urgent safety message%'
+            OR c.attention_reason='Message may need human attention (auto-detected safety/handoff phrase).'
+            OR (NOT ${unavailableInboundSql("c","$2")} AND (
+              ${attentionAdEvidenceSql("c")}
+              OR (COALESCE(c.attention_reason,'') NOT LIKE 'Manual-only secondary WhatsApp:%'
+                AND COALESCE(c.attention_reason,'')<>'New message — conversation is staff-owned.')
+            ))
+          ))
+        )
+      ) AS allowed`,[alert.contact_id,mid]);
+      return result.rows?.[0]?.allowed===true;
+    }
+    if(alert?.alert_type==="lead_reengaged"){
+      const anchor=/^lead-reengaged:(\d+):(\d+)$/.exec(String(alert.event_key||""));
+      if(anchor&&Number(anchor[1])===Number(alert.contact_id)){
+        const result=await query(`SELECT EXISTS (
+          SELECT 1 FROM contacts c WHERE c.id=$1 AND (
+            c.channel<>'whatsapp' OR (${attentionAdEvidenceSql("c")}
+              AND NOT ${unavailableInboundSql("c","$2")})
+          )
+        ) AS allowed`,[alert.contact_id,Number(anchor[2])]);
+        return result.rows?.[0]?.allowed===true;
+      }
+    }
+    if(alert?.alert_type==="delivery_failure"){
+      // Some staff-scheduled failures have no message row; retain their
+      // explicit attention state as independent evidence.
+      const result=await query(`SELECT EXISTS (
+        SELECT 1 FROM contacts c WHERE c.id=$1 AND (
+          c.channel<>'whatsapp' OR (
+            c.needs_attention IS TRUE AND (
+              COALESCE(c.attention_reason,'') LIKE 'Delivery failed:%'
+              OR COALESCE(c.attention_reason,'') LIKE 'Delivery unconfirmed:%'
+              OR COALESCE(c.attention_reason,'') LIKE 'Scheduled message%'
+            )
+          ) OR EXISTS(SELECT 1 FROM messages m WHERE m.contact_id=c.id
+            AND ${unresolvedFailedOutboundSql("m","c")})
+        )
+      ) AS allowed`,[alert.contact_id]);
+      return result.rows?.[0]?.allowed===true;
+    }
   }
   if (alert?.alert_type !== "staff_waiting") return true;
 
@@ -576,6 +657,8 @@ function createTelegramImmediateAlertService({
       }
       eventKey = `ai-review:${contactId}:${numericMessageId}`;
       if (isMeta131060Review(reason, context.channel || "whatsapp")) {
+        if(isNeutroAttentionScope(context,config,env))
+          return {status:"skipped",reason:"neutro-unavailable-inbound"};
         cooldownMinutes = UNAVAILABLE_WHATSAPP_ALERT_COOLDOWN_MINUTES;
         cooldownScope = "meta_131060";
       }

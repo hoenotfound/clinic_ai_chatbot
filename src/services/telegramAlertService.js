@@ -3,6 +3,7 @@ const { recordOutboundRequest } = require("../utils/outboundPayloadDiagnostics")
 const telegramAlertRepo = require("../db/telegramAlertRepo");
 const {isSecondaryAutomationEligible}=require("./whatsappSecondaryAdsOnlyEligibility");
 const {pool}=require("../db/db");
+const {isNeutroAttentionScope,attentionAdEvidenceSql,unavailableInboundSql}=require("../utils/neutroAttentionPolicy");
 const telegramImmediateAlertRepo = require("../db/telegramImmediateAlertRepo");
 const clinicConfig = require("../config/clinicConfig");
 const { getOperationalLabels } = require("../utils/businessTerminology");
@@ -376,6 +377,20 @@ function createTelegramAlertService({
                   })) {
                 await repository.markSuperseded(claim.alert_id);
                 return "superseded";
+              }
+              // Notification-only gate for both WhatsApp senders. Preserve
+              // the existing secondary automation restriction above.
+              if(isNeutroAttentionScope(claim,config,env)){
+                const evidence=await pool.query(
+                  `SELECT (c.channel<>'whatsapp' OR (
+                    ${attentionAdEvidenceSql("c")} AND
+                    NOT ${unavailableInboundSql("c","$2")}
+                  )) AS allowed FROM contacts c WHERE c.id=$1`,
+                  [claim.contact_id,claim.through_message_id]);
+                if(evidence.rows?.[0]?.allowed!==true){
+                  await repository.markSuperseded(claim.alert_id);
+                  return "superseded";
+                }
               }
               if (typeof repository.findActionableCoverage === "function") {
                 const coverage = await repository.findActionableCoverage(

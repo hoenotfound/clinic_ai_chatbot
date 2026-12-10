@@ -1,4 +1,6 @@
 const contactsRepo = require("../db/contactsRepo");
+const clinicConfig=require("../config/clinicConfig");
+const {isNeutroAttentionScope}=require("../utils/neutroAttentionPolicy");
 const messagesRepo = require("../db/messagesRepo");
 const pipelineRepo = require("../db/pipelineRepo");
 const scheduledRepo = require("../db/scheduledMessageRepo");
@@ -111,11 +113,12 @@ async function processScheduledMessage(item) {
     return;
   }
 
-  // Match normal staff-send behavior: once staff sends a reply, clear the
-  // current unread/attention state. A delivery failure below will immediately
-  // replace it with a delivery-specific attention reason.
-  await contactsRepo.setAttention(contact.id, false);
-  await contactsRepo.setUnread(contact.id, false);
+  // A scheduled message is not proof that staff reviewed the current
+  // conversation. Neutro keeps unread state and unrelated attention intact.
+  if(!isNeutroAttentionScope(contact,clinicConfig,process.env)){
+    await contactsRepo.setAttention(contact.id, false);
+    await contactsRepo.setUnread(contact.id, false);
+  }
 
   const saved = await conversationStore.appendMessageForContact(
     contact.id,

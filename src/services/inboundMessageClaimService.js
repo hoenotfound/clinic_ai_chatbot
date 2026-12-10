@@ -20,6 +20,7 @@ const clinicConfig = require("../config/clinicConfig");
 const { getOperationalLabels } = require("../utils/businessTerminology");
 const leadReengagementAlertService = require("./leadReengagementAlertService");
 const { isSecondaryAutomationEligible } = require("./whatsappSecondaryAdsOnlyEligibility");
+const {silentNeutro131060,isNeutroAttentionScope}=require("../utils/neutroAttentionPolicy");
 
 function initialInboundText(incoming, config = clinicConfig) {
   const { customerLabel } = getOperationalLabels(config);
@@ -273,9 +274,14 @@ function createInboundMessageClaimService({
       const secondary = channel === "whatsapp" &&
         process.env.WHATSAPP_SECONDARY_SENDER_KEY === "neutro_secondary" &&
         contact.whatsapp_sender_key === "neutro_secondary";
-      if (!secondary || await isSecondaryAutomationEligible(contact.id, {
+      const silentUnavailable=silentNeutro131060(incoming,contact,config,process.env);
+      const manualNonAd=channel==="whatsapp" && contact.mode==="human" &&
+        isNeutroAttentionScope(contact,config,process.env) &&
+        incoming.attribution?.source!=="meta_ads" &&
+        !await contacts.hasManualAttentionAdEvidence(contact.id,{database});
+      if (!silentUnavailable && !manualNonAd && (!secondary || await isSecondaryAutomationEligible(contact.id, {
         database, env: process.env,inboundMessageId:savedInbound.id,
-      })) {
+      }))) {
         await reengagement.notifyIfReengaged({
           contactId: contact.id,
           currentMessageId: savedInbound.id,

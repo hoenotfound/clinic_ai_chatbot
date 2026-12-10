@@ -191,7 +191,7 @@ test("manual secondary unsupported, failed image/video stay unread without AI-re
   const source=fs.readFileSync(path.join(__dirname,"../src/server.js"),"utf8");
   const block=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to));
   const unsupported=block("if (unsupportedType) {","let text = incoming.text");
-  assert.match(unsupported,/if \(!secondaryInboxOnly\) \{[\s\S]*?setAiReviewAttention/);
+  assert.match(unsupported,/if \(!secondaryInboxOnly && !silent131060\) \{[\s\S]*?setAiReviewAttention/);
   assert.match(unsupported,/return \{ wasFirstMessage, keywordReason \}/);
   for(const [from,to] of [
     ['if (mediaType === "image")','if (mediaType === "video")'],
