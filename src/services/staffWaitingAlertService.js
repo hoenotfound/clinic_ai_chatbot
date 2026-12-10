@@ -3,6 +3,7 @@ const { staffWaitingOwnershipSql } = require("../db/staffWaitingEligibility");
 const { isSecondaryAiReplyEligible, secondaryAllContactReplyActivation } =
   require("./whatsappSecondaryAdsOnlyEligibility");
 const clinicConfig = require("../config/clinicConfig");
+const {isNeutroAttentionScope}=require("../utils/neutroAttentionPolicy");
 const realtimeEvents = require("../utils/realtimeEvents");
 const { createAdaptiveWorkerTimer } = require("../utils/adaptiveWorkerTimer");
 const { createCoalescedImmediateWake } = require("../utils/followUpWakePolicy");
@@ -69,6 +70,10 @@ function staffWaitingCandidateJoins() {
        FROM messages m
        WHERE m.contact_id = c.id
          AND m.role = 'user'
+         ${isNeutroAttentionScope({},clinicConfig,process.env) ? `AND (
+           c.channel <> 'whatsapp' OR COALESCE(m.content,'') NOT LIKE
+             '📎 [% sent a WhatsApp message that could not be displayed]'
+         )` : ""}
          AND (
            last_valid_staff_outbound.id IS NULL
            OR (m.created_at, m.id) >
