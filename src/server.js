@@ -2634,6 +2634,7 @@ async function processIncomingMessage(
     // No extra model call, background scan or change to staff/clinical ownership.
     let engagedPriceHistory = commercialHistory;
     let engagedPriceCandidate = null;
+    let engagedPriceContext = null;
     const engagedInformationReview = flagged && reviewRequired && reviewType==="information" &&
       modelPricingIntent?.structured===true && modelPricingIntent.outcome==="review_required" &&
       modelPricingIntent.reviewType==="information" && !languageReviewRequired && !clinicalAcknowledgement;
@@ -2652,6 +2653,7 @@ async function processIncomingMessage(
         customerText:text,conversationHistory:history,services:clinicConfig.services,
         serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
         complimentaryAssessmentExperienceEnabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true,
+        onContext:context=>{if(context)engagedPriceContext=context;},
       });
       engagedPriceCandidate = recover(commercialHistory);
       if (!engagedPriceCandidate && commercialHistory.length>=18 && Array.isArray(returningPricingHistory)) {
@@ -3142,17 +3144,13 @@ async function processIncomingMessage(
         preserveNaturalReply: naturalReplyAuthority,
         aiFirstReplyAuthority: resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
       };
-      // Resolve the missing-price topic only once for this reply. It is
-      // independent of permission to quote and cannot authorize media.
+      // Reuse the context already established during price resolution.
+      // It is independent of permission to quote and cannot authorize media.
       if(naturalReplyAuthority && !approvedPricingDecision && priceReplyInput.priceRequested &&
          !bookingReady&&!urgentSafety&&!keywordReason&&!isActiveSafetyConcern(text)&&
          !isExplicitStaffRequest(text)&&!hasClinicalMediaRisk(text)&&!staffPriceConflict&&
          !unresolvedAssessmentPrice&&!fixedAdFirstReply&&!twoTreatmentQuote&&!regularPriceReply){
-        priceReplyInput.establishedPricingContext=require("./utils/aiPricingIntentDecision").resolveEngagedSingleServiceContext({
-          customerText:text,conversationHistory:engagedPriceHistory,services:clinicConfig.services,
-          serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
-          complimentaryAssessmentExperienceEnabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true,
-        });
+        priceReplyInput.establishedPricingContext=engagedPriceContext;
       }else priceReplyInput.establishedPricingContext=null;
       let priced = ensureVerifiedPriceReply(priceReplyInput);
       if(priced.unresolvedPriceTreatment)unresolvedKnownPrice={treatment:priced.unresolvedPriceTreatment,reply:priced.reply};
