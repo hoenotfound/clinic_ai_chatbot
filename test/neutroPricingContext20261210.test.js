@@ -152,8 +152,19 @@ test("Actual server unresolved-price review persists before acknowledgment and r
    wasFirstMessage:false,channel:"whatsapp",from:"test",getAiOwnedContact:async()=>{calls.push(["owner"]);return owner;},
    canSendAutomatedReply:()=>true,deferPendingCheck(){},responseAttempted:false,
    sendTrackedText:async(...args)=>{calls.push(["send",args[1]]);},processingJobId:null,
-   preserveBlockedRecovery(){},...overrides};
+   preserveBlockedRecovery(){},reviewCorrectionInput:null,
+   acceptRoutineReviewCorrection:require("../src/utils/neutroRoutineReviewTurn").acceptRoutineReviewCorrection,
+   parseAiReplyResult:x=>x,...overrides};
   if(overrides.modelAuthored===true){audit.modelText(ctx.reply);ctx.languageCheckedModelReply=ctx.reply;}
+  if(overrides.correction){
+    ctx.reviewCorrectionInput={history:input.conversationHistory,options:{}};
+    ctx.modelGetReply=audit.wrapModel(async(history,options)=>{
+      calls.push(["correction",options.replyCorrectionContext]);
+      assert.equal(options.replyCorrectionContext.routine.treatment,pulse);
+      assert.equal(options.replyCorrectionContext.routine.priceStatus,"unknown");
+      return overrides.correction;
+    },x=>x,{maxCalls:2});
+  }
   const result=await vm.runInNewContext("(async()=>{"+body+"})()",ctx);
   return {calls,result,ctx};
  }
@@ -177,6 +188,13 @@ test("Actual server unresolved-price review persists before acknowledgment and r
  assert.equal(unsafe.calls[2][1],priced.reply);
  const safe=await run({reply:"脉冲波调理的最新价格需要由门店帮你确认哦 😊",modelAuthored:true});
  assert.equal(safe.calls[2][1],"脉冲波调理的最新价格需要由门店帮你确认哦 😊");
+ const corrected=await run({languageCheckedModelReply:"请问您要查询哪个疗程？",correction:{
+   structured:true,outcome:"review_required",reviewType:"information",text:priced.reply}});
+ assert.deepEqual(corrected.calls.map(c=>c[0]),["review","correction","owner","send"]);
+ assert.equal(corrected.calls[3][1],priced.reply);
+ const invalid=await run({languageCheckedModelReply:"请问您要查询哪个疗程？",correction:{
+   structured:true,outcome:"normal",text:"脉冲波调理 RM999"}});
+ assert.deepEqual(invalid.calls.map(c=>c[0]),["review","correction"]);
 });
 
 test("Pending-price wording accepts natural English and Malay without accepting completed confirmation or other facts",()=>{
