@@ -718,6 +718,23 @@ function localizedPricePackageTitle(title,locale){
     .replace(/(\d+)小时/g,(_,h)=>ms?h+" jam":h+"h")
     .replace(/(\d+)分钟/g,(_,m)=>ms?m+" minit":m+"min");
 }
+function verifiedPendingPriceAcknowledgment(reply,treatment,language="zh"){
+  const text=String(reply||"").trim();
+  if(!treatment||!isSafeUnquotedReply(text)||text.length>240||/[?？]/u.test(text))return false;
+  const display=localizedPriceServiceName(treatment,language);
+  const service=[treatment,display].find(name=>text.includes(name));
+  if(!service)return false;
+  const rest=text.replace(service," ").replace(/[😊🙂🙏☺️]/gu,"").trim();
+  // Only a bounded pending-price acknowledgment, not an arbitrary draft
+  // containing the words "price" and "confirm".
+  const patterns=[
+    /^(?:的)?(?:最新|目前的|当前的)?(?:价格|價格|价钱|價錢|收费|收費)(?:我(?:会|會|可以|先)?帮你(?:跟|向)?门店|需要(?:由)?门店(?:帮你)?|还需要(?:跟|由)?门店)(?:再)?(?:确认|確認|核实|核實|核对|核對)(?:一下)?(?:哦|呀|呢|喔|的)?[。！!]?$/u,
+    /^(?:the\s+)?(?:current\s+)?(?:price|cost)\s+(?:for\s+)?(?:still\s+)?(?:needs?\s+to\s+be\s+(?:checked|confirmed)|(?:will|must)\s+be\s+(?:checked|confirmed))(?:\s+(?:with|by)\s+(?:our\s+|the\s+)?(?:clinic|centre|center|team))?[.!]?$/iu,
+    /^(?:harga\s+(?:terkini\s+)?(?:untuk\s+)?)?(?:perlu|masih perlu)\s+(?:disemak|disahkan)\s+(?:oleh|dengan)\s+pihak\s+pusat(?:\s+dahulu)?(?:\s+ya)?[.!]?$/iu
+  ];
+  return patterns.some(pattern=>pattern.test(rest.replace(/\s+/gu," ").trim()));
+}
+
 function ensureVerifiedPriceReply({
   customerText, reply, treatment, clarifiedPriceService = null,
   verifiedNumberedSelection = null, verifiedShadowPriceService = null,
@@ -728,7 +745,7 @@ function ensureVerifiedPriceReply({
   allowContinuedPriceContext = false, preserveNaturalReply = false,
   verifiedTwoTreatmentQuote = null, aiFirstReplyAuthority = false, now = Date.now(),
   complimentaryAssessmentExperienceEnabled = clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled === true,
-  allowOfferEnquiries = false,
+  allowOfferEnquiries = false, establishedPricingContext = undefined,
 } = {}) {
   const original = String(reply || "").trim();
   // The clinic explicitly offers the introductory assessment + experience
@@ -763,32 +780,29 @@ function ensureVerifiedPriceReply({
     // ask which treatment the customer chose again.
     const knownContext=aiFirstReplyAuthority && allowContinuedPriceContext &&
       priceRequested && !pricingDecision
-      ? require("./aiPricingIntentDecision").resolveEngagedSingleServiceContext({
-        customerText,conversationHistory,services,serviceAliases,promotions,
-        complimentaryAssessmentExperienceEnabled,now,
-      }) : null;
-    const knownTreatment=verifiedNumberedSelection && verifiedNumberedSelection===treatment
-      ? treatment : knownContext && !knownContext.clinicalHistory ? knownContext.treatment : null;
+      ? establishedPricingContext===undefined
+        ? require("./aiPricingIntentDecision").resolveEngagedSingleServiceContext({
+          customerText,conversationHistory,services,serviceAliases,promotions,
+          complimentaryAssessmentExperienceEnabled,now,
+        }) : establishedPricingContext
+      : null;
+    const numbered=verifiedNumberedSelection && verifiedNumberedSelection===treatment;
+    const knownTreatment=numbered ? treatment
+      : knownContext && !knownContext.clinicalHistory ? knownContext.treatment : null;
     if (knownTreatment) {
       const locale = String(language || "").toLowerCase();
       const display=localizedPriceServiceName(knownTreatment,locale);
-      // Preserve a relevant, safe model acknowledgment when the topic is
-      // known but there is no authority for an amount. Reuse the existing
-      // verified-topic fallback only if the draft cannot be sent as-is.
-      if(knownContext?.treatment===knownTreatment && preserveNaturalReply &&
-        isSafeUnquotedReply(original) && (original.includes(knownTreatment)||original.includes(display)) &&
-        /(?:价格|價格|价钱|價錢|收费|收費|\b(?:price|cost|harga)\b)/iu.test(original) &&
-        /(?:确认|確認|核实|核實|核对|核對|\b(?:check|confirm|verify|semak|sahkan)\b)/iu.test(original) &&
-        !/[?？]/u.test(original))
-        return {reply:original,restored:false};
-      return {
-        reply: locale.startsWith("ms")
+      const fallback=locale.startsWith("ms")
           ? `Harga terkini untuk ${display} perlu disahkan oleh pihak pusat dahulu ya 😊`
           : locale.startsWith("en")
             ? `Our centre needs to confirm the current price for ${display} 😊`
-            : `${knownTreatment} 的最新价格需要由门店帮你确认哦 😊`,
-        restored: true,
-      };
+            : `${knownTreatment} 的最新价格需要由门店帮你确认哦 😊`;
+      // Acknowledgment of missing information is not evidence staff already
+      // checked it. Preserve only an explicitly pending, safe acknowledgment.
+      const pending=!numbered && preserveNaturalReply &&
+        verifiedPendingPriceAcknowledgment(original,knownTreatment,locale);
+      return {reply:pending?original:fallback,restored:!pending,
+        ...(!numbered?{unresolvedPriceTreatment:knownTreatment}:{})};
     }
     // Non-price service replies must remain intact. Only remove a genuinely
     // unsolicited numeric price or a promise of promotional media that may
