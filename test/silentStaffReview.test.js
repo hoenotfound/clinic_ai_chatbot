@@ -87,7 +87,7 @@ test("non-urgent model and keyword review turns are silent and keep AI ownership
   // acknowledgement may use the guarded outbound path.
   assert.match(reviews, /if \(clinicalAcknowledgement\)/);
   assert.match(reviews, /await sendTrackedText\(/);
-  const keyword = section("A model can miss a clear complaint", "let reply = isFirstMessage");
+  const keyword = section("A model can miss a clear complaint", "let reply = !naturalReplyAuthority && isFirstMessage");
   assert.match(keyword, /reviewRequired = false/);
   assert.match(keyword, /fallbackHandoffReply/);
   assert.match(server, /if \(urgentSafety \|\| isActiveSafetyConcern\(text\)\) \{/);
@@ -136,7 +136,7 @@ test("burst selection prioritizes customer safety and keeps ordinary issues sepa
 });
 
 test("clinical and staff handoffs remain distinct from silent one-off questions", () => {
-  const handoff = section("if (urgentSafety || isActiveSafetyConcern(text)) {", "let reply = isFirstMessage");
+  const handoff = section("if (urgentSafety || isActiveSafetyConcern(text)) {", "let reply = !naturalReplyAuthority && isFirstMessage");
   assert.match(handoff, /isExplicitStaffRequest\(text\)/);
   assert.match(handoff, /fallbackHandoffReply/);
   assert.match(handoff, /isUnanswerableCustomerReply\(aiReply, text\)/);

@@ -152,13 +152,13 @@ test("pending clinical continuation changes state before shared final send inste
  assert.match(source,/pendingClinicalContinuation===true\)reviewContinuationTextOnly=true/u);
  async function run(text,prior,{pending=true,correction=null}={}){
    const ctx={...routine,Date,clinicConfig:config,text,commercialHistory:[...prior,user(text)],mediaLanguage:"zh",
-     naturalReplyAuthority:true,unresolvedKnownPrice:null,flagged:true,reviewRequired:true,reviewType:"clinical",clinicalAcknowledgement:null,keywordReason:null,
+     naturalReplyAuthority:true,modelOwnedWording:true,unresolvedKnownPrice:null,flagged:true,reviewRequired:true,reviewType:"clinical",clinicalAcknowledgement:null,keywordReason:null,
      urgentSafety:false,marketingStopQuestion:null,isFirstMessage:false,acceptedStaffOffer:null,staffPriceConflict:false,rm68ClinicalConcern:false,
      needsUnverifiedPulseDepthReview:()=>false,canSendAutomatedReply:()=>true,savedInbound:{id:42,created_at:new Date(now).toISOString()},
      readRoutineReviewEvidence:async()=>({pendingClinicalReview:pending}),acceptedSalesDecision:{...normal,outcome:"review_required",reviewType:"clinical"},
-     reviewCorrectionInput:correction?{history:[],options:{}}:null,ai:{getReply:async()=>correction},parseAiReplyResult:x=>x,
+     reviewCorrectionInput:correction?{history:[],options:{}}:null,modelGetReply:async()=>correction,parseAiReplyResult:x=>x,
      reply:"Staff review requested",languageCheckedModelReply:null,modelPricingIntent:null,bookingReady:false,priceQuery:false,packageQuery:false,serviceQuery:false,serviceQuerySource:null,details:null,reviewContinuationTextOnly:false,
-     fallbackHandoffReply:()=>"Staff will assist.",replyOverrideAudit:{note:()=>{},flush:()=>{}}};
+     fallbackHandoffReply:()=>"Staff will assist.",replyOverrideAudit:{note:()=>{},flush:()=>{},acceptGeneratedText:()=>{}}};
    await vm.runInNewContext("(async()=>{\n"+block+"\n})()",ctx);
    return ctx;
  }
@@ -174,4 +174,60 @@ test("pending clinical continuation changes state before shared final send inste
  for(const result of [await run("有肌瘤可以做吗？",history),await run("一次388",history,{pending:false})]){
    assert.equal(result.flagged,true);assert.equal(result.clinicalAcknowledgement,null);
  }
+});
+
+test("Michelle replay: current standalone pricing does not repeat the earlier clinical review",async()=>{
+ const earlier=[user("你好 想问问有做正骨吗"),bot("我们有徒手体态调理，请问你想调整哪里？"),user("整身正有吗"),bot("我们会先安排中医师帮你做1对1的体态评估+体验"),user("我现在是突然就感觉到腰不舒服 感觉跑位了"),bot("这项护理是否适合你，需要先由专业人员评估哦。")];
+ for(const current of ["所以想问问你们的价格","这样哪里可以看你们的配套价格呢","So what is the price?","Berapa harga pakej?"]){
+  assert.equal(routine.independentRoutinePriceQuestion({customerText:current,history:[...earlier,user(current)],now}),true,current);
+ }
+ for(const current of ["突然腰不舒服，价格多少？","我腰痛，多少钱？","有肌瘤可以做吗？多少钱？","Can I do this with back pain and what is the price?","I feel numb, how much?","我觉得腰跑位了，配套价格呢？","取消预约，多少钱？"]){
+  assert.equal(routine.independentRoutinePriceQuestion({customerText:current,history:earlier,now}),false,current);
+ }
+ const current="所以想问问你们的价格";
+ const plan=routineReviewFactPlan({kind:"price",config,customerText:current,history:earlier,language:"zh",now,independentPriceReview:true});
+ assert.equal(plan.needsInformationReview,true);
+ assert.doesNotMatch(plan.reply,/哪一项|RM\d+/u);
+ const draft={...normal,outcome:"review_required",reviewType:"information",text:plan.reply};
+ let calls=0;
+ const kept=await resolveRoutineReviewReply({plan,parsed:draft,language:"zh",modelWordingOnly:true,regenerate:async()=>{calls++;throw Error("unexpected");}});
+ assert.equal(kept.reply,draft.text);assert.equal(calls,0);
+ const failed=await resolveRoutineReviewReply({plan,parsed:null,language:"zh",modelWordingOnly:true,regenerate:async()=>({...normal,text:"骨盆调理 RM999"})});
+ assert.equal(failed.reply,null);assert.equal(failed.needsInformationReview,true);
+ const clinical=await resolveRoutineReviewReply({plan,language:"zh",modelWordingOnly:true,regenerate:async()=>({...normal,outcome:"review_required",reviewType:"clinical"})});
+ assert.equal(clinical.veto,true);
+ const fs=require("node:fs"),vm=require("node:vm");
+ const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=source.indexOf("    // Recover non-monetary answers through the existing review/normal send");
+ const end=source.indexOf("    if (flagged && reviewRequired) {",start);
+ assert.ok(start>=0&&end>start);
+ async function run(customerText,correction){
+  let calls=0;
+  const ctx={...routine,Date,clinicConfig:config,text:customerText,commercialHistory:[...earlier,user(customerText)],mediaLanguage:"zh",
+     naturalReplyAuthority:true,modelOwnedWording:true,unresolvedKnownPrice:null,flagged:true,reviewRequired:true,reviewType:"clinical",clinicalAcknowledgement:null,keywordReason:null,
+     urgentSafety:false,marketingStopQuestion:null,isFirstMessage:false,acceptedStaffOffer:null,staffPriceConflict:false,rm68ClinicalConcern:false,
+     needsUnverifiedPulseDepthReview:()=>false,canSendAutomatedReply:()=>true,savedInbound:{id:42,created_at:new Date(now).toISOString()},
+     readRoutineReviewEvidence:async()=>({pendingClinicalReview:true}),acceptedSalesDecision:{...normal,outcome:"review_required",reviewType:"clinical"},
+     reviewCorrectionInput:{history:[],options:{}},modelGetReply:async()=>{calls++;return correction;},parseAiReplyResult:x=>x,
+     reply:"Staff review requested",languageCheckedModelReply:null,modelPricingIntent:null,bookingReady:false,priceQuery:false,packageQuery:false,serviceQuery:false,serviceQuerySource:null,details:null,reviewContinuationTextOnly:false,
+     fallbackHandoffReply:()=>"Staff will assist.",replyOverrideAudit:{note:()=>{},flush:()=>{},acceptGeneratedText:()=>{}}};
+  await vm.runInNewContext("(async()=>{\n"+source.slice(start,end)+"\n})()",ctx);
+  return {...ctx,calls};
+ }
+ const pricing=await run(current,draft);
+ assert.equal(pricing.reviewType,"information");assert.equal(pricing.clinicalAcknowledgement,draft.text);
+ assert.equal(pricing.priceQuery,false);assert.equal(pricing.bookingReady,false);assert.equal(pricing.calls,1);
+ const repeatedClinical=await run(current,{...normal,outcome:"review_required",reviewType:"clinical"});
+ assert.equal(repeatedClinical.reviewType,"clinical");assert.equal(repeatedClinical.modelPricingIntent.currentRoutineClinicalVeto,true);
+ const mixed=await run("我腰痛，多少钱？",{...normal,outcome:"review_required",reviewType:"clinical"});
+ assert.equal(mixed.reviewType,"clinical");assert.equal(mixed.clinicalAcknowledgement,null);
+});
+test("model-owned ordinary reviews do not inject canned replies when both drafts fail",async()=>{
+ const context={structuredReview:true,persisted:true,draft:"unsafe",allowCorrection:true,customerText:"我有肌腺瘤"};
+ const result=await resolveReviewAcknowledgement({category:"clinical",language:"zh",context,allowGenericFallback:false,modelWordingOnly:true,regenerate:async()=>{throw Error("offline");}});
+ assert.equal(result.reply,null);assert.equal(result.source,"staff_review_no_safe_model");
+ const safe=await resolveReviewAcknowledgement({category:"clinical",language:"zh",context:{...context,draft:"中医师需要先评估您的情况"},allowGenericFallback:false,modelWordingOnly:true});
+ assert.equal(safe.reply,"中医师需要先评估您的情况");assert.equal(safe.source,"model");
+ const specialty=await resolveReviewAcknowledgement({category:"clinical",language:"en",context,allowGenericFallback:false,modelWordingOnly:true,requiredSafetyText:"Please seek medical assessment."});
+ assert.equal(specialty.reply,"Please seek medical assessment.");
 });

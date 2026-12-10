@@ -1475,6 +1475,8 @@ async function sendCandidate(candidate) {
     fallbackSelection.promotionPackageSelection || null;
 
   let followUpMessageMode = "fixed";
+  let acceptedAiFollowUpText = null;
+  let aiGenerationUnavailable = false;
   let aiLeaseToken = null;
   let appointmentConversation = [];
   const needsAiWork =
@@ -1580,6 +1582,7 @@ async function sendCandidate(candidate) {
     // was authored together with the service image/video.
     if (step.messageMode === "ai" && !promotionFollowUp) {
       if (!aiContext) {
+        aiGenerationUnavailable = true;
         followUpMessageMode = "ai_fallback";
       } else {
         try {
@@ -1664,7 +1667,12 @@ async function sendCandidate(candidate) {
                   await contactsRepo.setAttention(
                     candidate.contact_id,
                     true,
-                    `AI follow-up requested human review: ${aiDecision.reason || "Staff should review this conversation before any follow-up."}`
+                    `AI follow-up requested human review: ${aiDecision.reason || "Staff should review this conversation before any follow-up."}`,
+                    {adAttentionOnly:isNeutroBusiness(clinicConfig)&&
+                      !((aiContext?.messages||[]).filter(m=>m.role==="user").slice(-1).some(m=>
+                        require("../utils/aiReviewPolicy").hasClinicalMediaRisk(m.content)||
+                        require("../utils/attentionTriggers").isActiveSafetyConcern(m.content)||
+                        require("../utils/attentionTriggers").isExplicitStaffRequest(m.content)))}
                   );
                 } catch (err) {
                   console.error(
@@ -1682,9 +1690,11 @@ async function sendCandidate(candidate) {
             followUpMessageMode = "fixed";
           } else {
             followUpMessage = aiDecision.message;
+            acceptedAiFollowUpText = followUpMessage;
             followUpMessageMode = "ai_personalized";
           }
         } catch (err) {
+          aiGenerationUnavailable = true;
           followUpMessageMode = "ai_fallback";
           console.error(
             `AI follow-up generation failed for contact ${candidate.contact_id}; using fixed fallback:`,
@@ -1694,6 +1704,11 @@ async function sendCandidate(candidate) {
       }
     }
   }
+
+  // Provider/context outages are not a customer skip. Retain the existing
+  // generation lease until its bounded expiry; recheck eligibility before retry.
+  if(aiGenerationUnavailable && resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" &&
+    step.messageMode==="ai" && !rm68FollowUp && !promotionFollowUp)return;
 
   // AI generation can take several seconds. If quiet hours began meanwhile,
   // leave the conversation untouched so the normal worker wake can resume it
@@ -1895,7 +1910,12 @@ async function sendCandidate(candidate) {
     (followUpMessageMode === "ai_personalized" && copy === followUpMessage);
   // Trust staff-approved voice even when a different AI-generated text caption
   // is present; AI text must continue to pass clinical-copy scrutiny.
-  let copyViolation = outboundVariants.some(copy =>
+  // An optional AI reminder should be skipped, not rewritten into a sales
+  // script. Preserve explicitly configured fixed media/promotion captions.
+  const modelCopyReplaced = resolveAiReplyAuthorityMode(clinicConfig)!=="legacy" &&
+    step.messageMode==="ai" && !rm68FollowUp && !promotionFollowUp &&
+    (followUpMessageMode==="ai_fallback" || (acceptedAiFollowUpText!==null && acceptedAiFollowUpText!==followUpMessage));
+  let copyViolation = modelCopyReplaced ? "ai_followup_wording_not_validated" : outboundVariants.some(copy =>
     reviewClinicalCopy(copy) &&
     followUpAiService.hasUnsafeClinicalFollowUpClaim(copy))
     ? "unsafe_clinical_promise" : null;

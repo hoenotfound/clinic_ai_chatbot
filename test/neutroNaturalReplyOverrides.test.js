@@ -140,8 +140,10 @@ test("real repeated-price boundary runs after special price selection and disabl
  const now=Date.now(),generic="请问您想了解哪个护理配套的收费呢？";
  const history=[{role:"user",content:"多少钱？",pricingCreatedAtMs:now-30000},{role:"assistant",content:"请问你想了解哪一项疗程的价格呢？我可以帮你确认 😊",pricingCreatedAtMs:now-20000,pricingDeliveredBotMessage:true},{role:"user",content:"骨盆调理",pricingCreatedAtMs:now-1000}];
  for(const sender of ["primary","secondary"]){
-  for(const [extra,expected] of [[{},true],[{approvedPricingDecision:{type:"price"}},false],[{repeatVisitPriceReply:{mode:"before_promo"}},false],[{isContextualResultOutcomeQuestion:()=>true},false],[{hasIndependentResultRequest:()=>true},false],[{bookingReady:true},false]]){
-   const ctx={...require("../src/utils/neutroAiReplyAuthority"),improveRepeatedPriceClarification,console:{warn(){}},
+  for(const [extra,legacyExpected] of [[{},true],[{approvedPricingDecision:{type:"price"}},false],[{repeatVisitPriceReply:{mode:"before_promo"}},false],[{isContextualResultOutcomeQuestion:()=>true},false],[{hasIndependentResultRequest:()=>true},false],[{bookingReady:true},false]]){
+   for(const naturalReplyAuthority of [false,true]){
+   const expected=!naturalReplyAuthority&&legacyExpected;
+   const ctx={...require("../src/utils/neutroAiReplyAuthority"),improveRepeatedPriceClarification,console:{warn(){}},naturalReplyAuthority,
     replyOverrideAudit:{change(){}},clinicConfig:{...config,services:[{name:"骨盆调理"}],serviceAliases:[]},
     contact:{whatsapp_sender_key:sender},commercialHistory:history,text:"骨盆调理",reply:generic,mediaLanguage:"zh",
     flagged:false,marketingStopQuestion:null,twoTreatmentQuote:null,repeatVisitPriceReply:null,pelvicPackageComparison:null,
@@ -155,6 +157,7 @@ test("real repeated-price boundary runs after special price selection and disabl
    assert.equal(ctx.packageQuery,!expected);
    assert.equal(ctx.serviceQuery,!expected);
    assert.equal(ctx.reply===generic,!expected);
+   }
   }
  }
 });
@@ -198,7 +201,7 @@ test("actual final language boundary retains only independently verified existin
  const fs=require("node:fs"),vm=require("node:vm");
  const server=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
  const start=server.indexOf("    // Check the text after all transformations.");
- const end=server.indexOf("    // Reopening sales is a positive action:",start);
+ const end=server.indexOf("    if(!flagged&&!reviewRequired&&!bookingReady&&!urgentSafety&&!keywordReason&&!marketingStopQuestion){",start);
  assert.ok(start>0&&end>start);
  const promotions=[{name:"Pulse Wave",linkedService:"脉冲波调理",sendOnPriceQuery:true,validFrom:"2000-01-01",validUntil:"2999-12-31",
    imageUrl:"https://example.test/pulse.jpg",caption:"Offer price RM388",pricing:{currency:"MYR",offer:388}}];
@@ -211,6 +214,7 @@ test("actual final language boundary retains only independently verified existin
   for(const [priorTextOnly,approved,expected] of [[false,decision,true],[true,decision,false],[false,null,false]]){
    const reviews=[];
    const ctx={...require("../src/utils/neutroAiReplyAuthority"),...require("../src/utils/replyLanguageGuard"),...finalAuthority,
+    isNeutroAttentionScope:require("../src/utils/neutroAttentionPolicy").isNeutroAttentionScope,process:{env:{}},isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,
     clinicConfig:configured,customerText:"How much is pulse wave and location?",text:"How much is pulse wave and location?",mediaLanguage:"en",
     reply:"脉冲波护理优惠价是三百八十八令吉，我们的地址需要确认。",
     flagged:false,bookingReady:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:null,fixedAdFirstReply:null,

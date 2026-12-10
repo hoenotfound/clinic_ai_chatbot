@@ -1005,7 +1005,7 @@ test("expired never-claimed or proven-unsent predecessors permit later eligible 
   assert.match(sql,/earlier_attempt\.status='deferred'/);
   assert.match(sql,/earlier_attempt\.message_id IS NULL/);
   assert.match(sql,/earlier_attempt\.wamid IS NULL/);
-  assert.match(sql,/earlier_attempt\.error_code='pre_provider_billing_deferred'/);
+  assert.match(sql,/earlier_attempt\.error_code IN \('pre_provider_billing_deferred','secondary_ai_generation_deferred'\)/);
   assert.match(sql,/earlier_attempt\.defer_count>0/);
   assert.match(sql,/earlier_rule\.slot_hours<rule\.slot_hours/);
   assert.match(sql,/> NOW\(\)-INTERVAL '8 hours'/);

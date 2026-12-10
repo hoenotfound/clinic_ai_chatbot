@@ -363,7 +363,7 @@ function selectRoutineReviewWording(category,language,context={}){
 // Only one additional generation is requested by the caller; the correction
 // never changes outcome, review category, appointment, or media authority.
 async function resolveReviewAcknowledgement({category,language,context,fallback,
-  regenerate,requireContext=false,requiredSafetyText=null,allowGenericFallback=true,preferNaturalWording=false}={}){
+  regenerate,requireContext=false,requiredSafetyText=null,allowGenericFallback=true,preferNaturalWording=false,modelWordingOnly=false}={}){
   const proof={...context,requireContext};
   // Required specialty safety/factual text remains intact; only prepend
   // the model's validated acknowledgement of the customer's concern.
@@ -406,6 +406,11 @@ async function resolveReviewAcknowledgement({category,language,context,fallback,
   if(!allowGenericFallback){
     const neutral=selectReviewDraft(category,language,{...proof,requireContext:false});
     if(neutral&&!requiredSafetyText)return {reply:neutral,source:"neutral_model"};
+    // In model-owned mode, keep the durable review for staff rather than
+    // injecting an ordinary scripted acknowledgement after validation fails.
+    // Explicitly required clinical guidance and verified specialty facts stay.
+    if(modelWordingOnly && !requiredSafetyText && !fallback)
+      return {reply:null,source:"staff_review_no_safe_model"};
     return {reply:requiredSafetyText||fallback||safeReviewFailureReply(preferNaturalWording&&routineUnknownReview(category,proof)?"information":category,language,{customerText:proof.customerText,confirmedClinical:proof.confirmedClinical===true}),source:requiredSafetyText||fallback?"specialty_fallback":"safe_failure_fallback"};
   }
   return {reply:fallback||recordedReviewAcknowledgement(category,language),source:"fallback"};
@@ -553,8 +558,35 @@ function routineReviewTextOnlyState(evidence,reply){
     details:null,clinicalAcknowledgement:null,reviewContinuationTextOnly:true};
 }
 function createReplyOverrideAudit(log=console.info) {
-  const reasons=new Set(), suppressed=new Set();
+  const reasons=new Set(), suppressed=new Set(), generatedReplies=new Set();
+  let modelCalls=0,acceptedModelReply=null;
   return {
+    // Track actual provider-authored text for this inbound only, before
+    // downstream formatters mutate it. No rejected draft is restored here.
+    modelText(value){if(typeof value==="string"&&value.trim())acceptedModelReply=value.trim();},
+    acceptGeneratedText(value){
+      if(typeof value==="string"&&generatedReplies.has(value.trim()))acceptedModelReply=value.trim();
+    },
+    modelAuthored(value){return typeof value==="string"&&acceptedModelReply===value.trim();},
+    wrapModel(getReply,parseReply,{maxCalls=Infinity}={}){
+      return async(...args)=>{
+        if(modelCalls>=maxCalls){
+          const error=new Error("Shared reply correction budget exhausted");
+          error.code="AI_REPLY_CORRECTION_LIMIT";
+          throw error;
+        }
+        modelCalls++;
+        // Generation alone is not approval. Track provenance separately;
+        // only an explicitly accepted current candidate may be delivered.
+        const raw=await getReply(...args);
+        const parsed=parseReply(raw);
+        if(parsed?.structured===true&&typeof parsed.text==="string"&&parsed.text.trim())
+          generatedReplies.add(parsed.text.trim());
+        return raw;
+      };
+    },
+    modelCallCount(){return modelCalls;},
+    correctionReasons(){return [...reasons];},
     suppressed(reason){suppressed.add(reason);},
     change(reason,before,after){if(typeof before==="string"&&typeof after==="string"&&before!==after)reasons.add(reason);return after;},
     note(reason){reasons.add(reason);},
@@ -565,6 +597,130 @@ function createReplyOverrideAudit(log=console.info) {
       log("[Reply authority] "+JSON.stringify({contactId,inboundId,reasons:[...reasons],...(suppressed.size?{suppressed:[...suppressed]}:{}),changed,outcome}));
     }
   };
+}
+// One outbound wording boundary. The existing handlers validate facts,
+// review and actions; their references are not automatically sendable.
+// Operator-authored copy and mandatory safety messages are explicit
+// exceptions, not ordinary conversational overrides.
+// Machine-readable correction inputs, never a proposed customer reply.
+function normalizeReplyCorrectionContext(input){
+  if(!input||typeof input!=="object")return null;
+  const reasons=Array.isArray(input.reasons)?input.reasons.filter(x=>typeof x==="string"&&/^[A-Za-z0-9_]{1,100}$/u.test(x)).slice(0,24):[];
+  const clean=(v,n=200)=>typeof v==="string"?v.trim().slice(0,n):null;
+  const pricing=input.pricing && typeof input.pricing==="object"?{
+    treatment:clean(input.pricing.treatment),
+    status:["quoted","safe_unquoted","unquoted","unverified","stale"].includes(input.pricing.status)?input.pricing.status:null,
+    packages:(Array.isArray(input.pricing.packages)?input.pricing.packages:[]).slice(0,12).map(p=>({
+      name:clean(p?.name),title:clean(p?.title),price:clean(p?.price),afterVoucher:typeof p?.afterVoucher==="boolean"?p.afterVoucher:null,
+      sessionsIncluded:Number.isSafeInteger(p?.sessionsIncluded)?p.sessionsIncluded:null
+    }))
+  }:null;
+  const location=(input.location?.verifiedAddress||input.location?.address)?{
+    address:clean(input.location.verifiedAddress||input.location.address,500),name:clean(input.location.verifiedName||input.location.name)
+  }:null;
+  const rawRoutine=input.routine;
+  const routine=rawRoutine&&typeof rawRoutine==="object"?{
+    treatment:clean(rawRoutine.treatment),address:clean(rawRoutine.address,500),branch:clean(rawRoutine.branch),
+    priceStatus:["unknown","unknown_subsequent_price","ambiguous_treatment"].includes(rawRoutine.priceStatus)?rawRoutine.priceStatus:null,
+    individualAssessmentRequired:rawRoutine.individualAssessmentRequired===true,
+    cadence:rawRoutine.cadence&&Number.isSafeInteger(rawRoutine.cadence.count)?{
+      count:rawRoutine.cadence.count,unit:clean(rawRoutine.cadence.unit),stage:clean(rawRoutine.cadence.stage)
+    }:null,
+    weeklyHours:rawRoutine.weeklyHours&&typeof rawRoutine.weeklyHours==="object"?
+      Object.fromEntries(["monday","tuesday","wednesday","thursday","friday","saturday","sunday"].map(day=>{
+        const entry=rawRoutine.weeklyHours[day];
+        return [day,entry&&typeof entry==="object"?{open:clean(entry.open,12),close:clean(entry.close,12)}:null];
+      })):null
+  }:null;
+  // Only verified special-offer facts; never pass the composed reply.
+  const special=input.special;
+  const amount=v=>Number.isSafeInteger(v)&&v>=0?v:null;
+  const specialOffer=special&&["pelvic","combo","subsequent"].includes(special.kind)?{
+    kind:special.kind,treatment:clean(special.treatment),mode:clean(special.mode,40),
+    price:clean(special.price,40),durationMinutes:amount(special.durationMinutes),
+    durationRequired:special.durationRequired===true,
+    complimentaryMeridianHour:special.complimentaryMeridianHour===true,
+    individualPrices:(Array.isArray(special.individualPrices)?special.individualPrices:[]).slice(0,4).map(p=>({
+      name:clean(p?.name),price:clean(p?.price,40),firstTrial:p?.firstTrial===true
+    })),
+    verifiedPackages:(Array.isArray(special.verifiedPackages)?special.verifiedPackages:[]).slice(0,8).map(p=>({
+      name:clean(p?.name),price:typeof p?.price==="number"?amount(p.price):clean(p?.price,40),
+      title:clean(p?.title),includedItems:(Array.isArray(p?.includedItems)?p.includedItems:[]).slice(0,24).map(v=>clean(v,300)).filter(Boolean),
+      money:p?.money?{offer:amount(p.money.offer),normal:amount(p.money.normal),voucher:amount(p.money.voucher),afterVoucher:p.money.afterVoucher===true}:null
+    }))
+  }:null;
+  return {reasons,pricing,location,routine,special:specialOffer,requiresInformationReview:input.requiresInformationReview===true};
+}
+function modelOwnedOutgoingDecision({config,audit,reply,language,exception=false}={}){
+  if(resolveAiReplyAuthorityMode(config)==="legacy")return "legacy";
+  if(!String(reply||"").trim())return "hold";
+  if(require("./replyLanguageGuard").clearReplyLanguageMismatch(reply,language))return "hold";
+  if(exception)return "configured_or_required";
+  return audit?.modelAuthored?.(reply)===true?"model":"hold";
+}
+// A correction may repeat already authorized action metadata. It cannot
+// establish or modify an action; the caller ignores correction metadata.
+function validWordingCorrection(parsed,authorized){
+  if(require("./verifiedCopyPersonalization").validTextOnlyCopy(parsed))return true;
+  if(!authorized||parsed?.structured!==true||parsed.flagged||parsed.reviewRequired||
+    !["normal","booking_ready"].includes(parsed.outcome))return false;
+  if(parsed.outcome==="booking_ready"&&!authorized.bookingReady)return false;
+  for(const key of ["bookingReady","serviceQuery","priceQuery","packageQuery"]){
+    if(parsed[key]===true&&authorized[key]!==true)return false;
+  }
+  for(const key of ["serviceQuerySource","promotionOption","pricingStage"]){
+    if(parsed[key]!=null&&parsed[key]!==authorized[key])return false;
+  }
+  for(const [key,value] of Object.entries(parsed.details||{})){
+    if(value==null||value===false||value==="")continue;
+    if(["salesFollowUpIntent","salesFollowUpEvidence","staffSummary"].includes(key)||
+      JSON.stringify(value)!==JSON.stringify(authorized.details?.[key]))return false;
+  }
+  return true;
+}
+async function finalizeModelOwnedWording({config,audit,reply,language,exception=false,
+  candidate,canSend,getReply,parseReply,customerText,contactId,channel,validate,history,replyOptions,correctionContext,authorizedActions}={}){
+  const source=modelOwnedOutgoingDecision({config,audit,reply,language,exception});
+  if(source==="legacy")return {reply,source};
+  if(resolveAiReplyAuthorityMode(config)==="observe")audit?.note?.("final_model_authority_observed_"+source);
+  if(source==="configured_or_required"&&(!canSend||canSend()===true))return {reply,source};
+  // Authorship is provenance, not permission to send. Every ordinary
+  // candidate, including the unchanged first draft, uses the same validator.
+  const valid=value=>typeof validate==="function"&&
+    (!canSend||canSend()===true)&&validate(value)===true;
+  if(source==="model"&&valid(reply))return {reply,source};
+  // Restore only an actually generated candidate that independently passes
+  // the same final factual equivalence checks. Never restore arbitrary raw
+  // drafts after a guard has rejected their claims or actions.
+  if(candidate && audit?.modelAuthored?.(candidate)===true &&
+    typeof validate==="function" && !require("./replyLanguageGuard").clearReplyLanguageMismatch(candidate,language) &&
+    !isActiveSafetyConcern(customerText)&&!hasClinicalMediaRisk(customerText)&&!isExplicitStaffRequest(customerText)&&
+    valid(candidate))
+    return {reply:candidate,source:"model_equivalent"};
+  if(!usesNaturalReplyAuthority(config)||String(reply||"").length>1800||
+    audit?.modelCallCount?.()>=2||typeof getReply!=="function"||
+    typeof parseReply!=="function"||typeof validate!=="function"||
+    (canSend&&canSend()!==true)||isActiveSafetyConcern(customerText)||
+    isExplicitStaffRequest(customerText)||hasClinicalMediaRisk(customerText))
+    return {reply:null,source:"staff_review_no_safe_model"};
+  // Regenerate from the real conversation and verified factual inputs.
+  // The rejected backend wording is never supplied to the model.
+  try{
+    const context=normalizeReplyCorrectionContext(correctionContext||{reasons:audit?.correctionReasons?.()||[]});
+    const parsed=parseReply(await getReply(Array.isArray(history)&&history.length?history:[{role:"user",content:String(customerText||"")}],{
+      ...replyOptions,contactId,channel,replyLanguage:language,isFirstMessage:false,generateFirstIntro:false,
+      verifiedCopyContext:null,replyCorrectionContext:context
+    }));
+    const draft=String(parsed?.text||"").trim();
+    if((!canSend||canSend()===true)&&
+      validWordingCorrection(parsed,authorizedActions)&&
+      !require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language)&&
+      valid(draft)){
+      audit?.modelText?.(draft);
+      return {reply:draft,source:"model_regenerated"};
+    }
+  }catch(error){/* The persisted staff task owns an unsafe or unavailable answer. */}
+  return {reply:null,source:"staff_review_no_safe_model"};
 }
 // Reuse a confirmed clinical-review veto only for this inbound turn.
 // Never cache clearance or an unavailable read.
@@ -649,4 +805,4 @@ async function persistSalesFollowUpIntent({contactId,inboundId,customerText,inte
     throw error;
   }finally{client.release();}
 }
-module.exports={recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,routineUnknownReview,selectReviewDraft,resolveReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};
+module.exports = {normalizeReplyCorrectionContext,modelOwnedOutgoingDecision,finalizeModelOwnedWording,recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,routineUnknownReview,selectReviewDraft,resolveReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};

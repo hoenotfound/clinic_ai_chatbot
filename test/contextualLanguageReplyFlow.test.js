@@ -15,7 +15,7 @@ function section(start,end){
 }
 const choice=section("    const explicitReplyLanguage =","    const marketingStopQuestion =");
 const intro=section("    const continuingLanguageRequest =","    // High-confidence urgent safety phrases");
-const final=section("    // Check the text after all transformations.","    // Reopening sales is a positive action:");
+const final=section("    // Check the text after all transformations.","    if(!flagged&&!reviewRequired&&!bookingReady&&!urgentSafety&&!keywordReason&&!marketingStopQuestion){");
 const branch=source.match(/else if \((isGreetingOrLanguageOnly\(text\) && detectExplicitLanguagePreference\(text\) &&\s*!replyHistory\.some\(message => message\?\.role === "assistant"\))\) \{/u);
 test("shared live-handler language stages retain treatment and suppress late wrong-language media for either sender",async()=>{
  assert.ok(branch);
@@ -33,7 +33,8 @@ test("shared live-handler language stages retain treatment and suppress late wro
      contactsRepo:{saveReplyLanguagePreference:async(...args)=>writes.push(args),setAiReviewAttention:async(...args)=>reviews.push(args)},
      clinicConfig:{introMessage:"你好，欢迎来到 Neutro Sense"},
      forceFirstMessage:true,verifiedFirstReadableAd:false,wasFirstMessage:false,
-     flagged:false,bookingReady:false,urgentSafety:false,isActiveSafetyConcern:()=>false,
+     flagged:false,bookingReady:false,urgentSafety:false,isActiveSafetyConcern:()=>false,keywordReason:null,isExplicitStaffRequest:()=>false,
+     isNeutroAttentionScope:require("../src/utils/neutroAttentionPolicy").isNeutroAttentionScope,process:{env:{}},
      reply:"我们的骨盆调理是徒手体态护理，请问想改善哪个部位呢？",
      priceQuery:true,packageQuery:true,serviceQuery:true,serviceQuerySource:"conversation",
      reviewContinuationTextOnly:false,replyOverrideAudit:{change:(...args)=>audit.push(args)}};

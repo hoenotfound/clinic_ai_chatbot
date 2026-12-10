@@ -293,7 +293,7 @@ test("a simple language-only request bypasses the model while retaining safety g
   assert.match(src, /preference acknowledged without AI handoff/);
   const userStaff = src.indexOf("} else if (isExplicitStaffRequest(text))");
   const language = src.indexOf("} else if (isGreetingOrLanguageOnly(text)");
-  const model = src.indexOf("const rawAiReply = await ai.getReply(modelReplyHistory");
+  const model = src.indexOf("const rawAiReply = await modelGetReply(modelReplyHistory");
   assert.ok(userStaff > 0 && language > userStaff && language < model);
 });
 
@@ -309,9 +309,9 @@ test("already flagged clinical review does not request a second model response",
 
 test("actual reply correction runs ahead of downstream pricing, booking and outbound guards", () => {
   const src = fs.readFileSync(path.join(__dirname, "../src/server.js"), "utf8");
-  const draft = src.indexOf("const rawAiReply = await ai.getReply(modelReplyHistory");
+  const draft = src.indexOf("const rawAiReply = await modelGetReply(modelReplyHistory");
   const guard = src.indexOf("const languageCheckedReply = await correctReplyLanguage(");
-  const assembled = src.indexOf("let reply = isFirstMessage && !flagged");
+  const assembled = src.indexOf("let reply = !naturalReplyAuthority && isFirstMessage && !flagged");
   const sent = src.indexOf("const sendOutcome = await sendTrackedText(");
   assert.ok(draft > 0 && guard > draft && assembled > guard && sent > assembled);
   // Locate the actual options object rather than relying on its length.
@@ -320,7 +320,7 @@ test("actual reply correction runs ahead of downstream pricing, booking and outb
   assert.ok(optionsStart > 0 && optionsStart < draft);
   const options = src.slice(optionsStart, draft);
   assert.match(options, /replyLanguage:\s*mediaLanguage\s*,/);
-  assert.match(src.slice(draft, guard), /ai\.getReply\(modelReplyHistory, replyOptions\)/);
+  assert.match(src.slice(draft, guard), /modelGetReply\(modelReplyHistory, replyOptions\)/);
   assert.match(src.slice(guard, assembled), /parsedReply, modelReplyHistory, \{\.\.\.replyOptions,preserveNaturalReply:naturalReplyAuthority\}/);
 });
 

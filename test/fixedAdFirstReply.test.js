@@ -566,7 +566,7 @@ test("handler selects fixed reply before model and skips configured introductory
   const source = fs.readFileSync(path.join(__dirname, "../src/server.js"), "utf8");
   const first = source.indexOf("fixedAdFirstReply = !keywordReason");
   const bypass = source.indexOf("} else if (fixedAdFirstReply)");
-  const model = source.indexOf("const rawAiReply = await ai.getReply");
+  const model = source.indexOf("const rawAiReply = await modelGetReply");
   assert.ok(first > 0 && bypass > first && model > bypass);
   assert.match(source, /!generateFirstIntro && !fixedAdFirstReply/);
   assert.match(source, /generateFirstIntro && !fixedAdFirstReply/);
@@ -640,7 +640,7 @@ test("actual server decision branch skips Gemini for valid first ad message and 
     safeGreetingReply: require("../src/utils/simpleGreetingReviewRecovery").safeGreetingReply,
     clinicConfig: { adFirstReply: config, services, serviceAliases: aliases,
       businessName: "Neutro Sense TCM" },
-    ai: { getReply: async () => { aiCalls++; return { text: "MODEL ANSWER" }; } },
+    modelGetReply: async () => { aiCalls++; return { text: "MODEL ANSWER" }; },
     parseAiReplyResult: raw => raw,
     appointmentRecognitionEnabled: require("../src/utils/aiLedAppointmentEvidence").appointmentRecognitionEnabled,
     resolveModelAppointmentEvidence: require("../src/utils/aiLedAppointmentEvidence").resolveModelAppointmentEvidence,
