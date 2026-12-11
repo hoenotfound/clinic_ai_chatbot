@@ -100,6 +100,8 @@ test("Postgres free-entry candidate, claim/recheck, post-reply silence and billi
     await client.query(fs.readFileSync(path.join(__dirname,
       "../src/db/migrations/057_whatsapp_free_entry_referrals.sql"), "utf8"));
     await client.query(fs.readFileSync(path.join(__dirname,
+      "../src/db/migrations/145_whatsapp_referral_treatment_provenance.sql"), "utf8"));
+    await client.query(fs.readFileSync(path.join(__dirname,
       "../src/db/migrations/059_whatsapp_free_only_safety.sql"), "utf8"));
     await client.query(fs.readFileSync(path.join(__dirname,
       "../src/db/migrations/070_whatsapp_24h_service_reply_exceptions.sql"), "utf8"));
@@ -806,7 +808,7 @@ test("Postgres FEP wake query uses the verified epoch, consent and unclaimed slo
         );
         CREATE TABLE whatsapp_free_entry_referrals (
           origin_message_id INTEGER, contact_id INTEGER,
-          ctwa_clid TEXT, meta_ad_id TEXT, treatment_interest TEXT
+          ctwa_clid TEXT, meta_ad_id TEXT, treatment_interest TEXT, treatment_source TEXT
         );
         CREATE TABLE whatsapp_free_entry_pricing_evidence (
           wamid TEXT PRIMARY KEY, pricing_type TEXT, billable BOOLEAN,

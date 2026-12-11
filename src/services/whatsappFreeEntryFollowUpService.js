@@ -94,6 +94,7 @@ const candidateSql = `
          lead.started_message_id AS lead_started_message_id,
          origin.id AS epoch_origin_message_id,
          latest_ad.treatment_interest AS referral_treatment_interest,
+         latest_ad.treatment_source AS referral_treatment_source,
          COALESCE(NULLIF(latest_ad.ad_name,''),ad_insights.ad_name) AS referral_ad_name,
          latest_ad.origin_message_id AS latest_ad_message_id,
          (SELECT array_agg(text_content ORDER BY msg_time DESC) FROM (
@@ -152,7 +153,7 @@ const candidateSql = `
   JOIN whatsapp_free_entry_pricing_evidence evidence
        ON evidence.wamid = first_reply.whatsapp_message_id
   JOIN LATERAL (
-    SELECT e.origin_message_id, e.treatment_interest, e.ad_name, e.meta_ad_id,
+    SELECT e.origin_message_id, e.treatment_interest, e.treatment_source, e.ad_name, e.meta_ad_id,
       message.created_at AS origin_at
     FROM whatsapp_free_entry_referrals e
     JOIN messages message ON message.id=e.origin_message_id
@@ -848,6 +849,8 @@ async function selectEligibleTemplate(candidate, slotHours, active, catalog, {
 function selectiveSlotAllowed(candidate, slotHours) {
   if (slotHours < 48) return true;
   if (String(candidate.lead_temperature || "").toLowerCase() === "cold") return false;
+  if(candidate.referral_treatment_source==="conflict")
+    return (candidate.recent_inbound_messages || []).some(message=>inferConfiguredServiceFromText(message));
   return Boolean(candidate.treatment_interest || candidate.referral_treatment_interest ||
     inferConfiguredServiceFromText(candidate.referral_ad_name) ||
     (candidate.recent_inbound_messages || [])
