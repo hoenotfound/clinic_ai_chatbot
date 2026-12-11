@@ -4632,7 +4632,7 @@ async function processIncomingMessage(
         !hasClinicalMediaRisk(text)&&!isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text));
       // A standalone, approved single-offer price is a configured fact, not
       // a new conversational script. Reuse the existing verified formatter
-      // only when the final text is exactly its current price-only answer.
+      // when the final text independently matches its current price-only facts.
       // Mixed requests, clinical review, booking and special offers stay on
       // their existing stricter paths.
       const verifiedPriceFallback=()=>{
@@ -4651,7 +4651,17 @@ async function processIncomingMessage(
           reply:priceDecision.treatment,treatment:priceDecision.treatment,pricingDecision:priceDecision,
           priceRequested:true,priceOnlyResponse:true,resultMedia:clinicConfig.resultMedia,
           conversationHistory:commercialHistory,language:mediaLanguage,aiFirstReplyAuthority:true}).reply;
-        return configured===reference?reference:null;
+        if(finalApprovedQuoteStatus(configured,priceDecision,quoteContext)!=="quoted")return null;
+        // The configured formatter establishes the trial scope, not the
+        // wording of the rejected draft. Accept harmless layout/courtesy
+        // changes or a strictly validated equivalent price-only answer.
+        const trial=/(?:first\s*trial|首次体验|首次體驗|初次体验|初次體驗|体验优惠价|體驗優惠價|percubaan pertama)/iu.test(configured);
+        const name=localizedPriceServiceName(priceDecision.treatment,mediaLanguage);
+        const canonical=preserveVerifiedModelQuote({
+          reply:name&&name!==priceDecision.treatment?reference.replace(name,priceDecision.treatment):reference,
+          treatment:priceDecision.treatment,prices:priceDecision.prices,firstTrialQuote:trial});
+        return canonical||require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(reference,configured,mediaLanguage)
+          ?reference:null;
       };
       const chosen=await finalizeModelOwnedWording({config:clinicConfig,audit:replyOverrideAudit,
         verifiedFallback:verifiedPriceFallback,
