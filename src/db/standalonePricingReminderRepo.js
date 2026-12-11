@@ -499,24 +499,30 @@ async function deferUnsent(candidate,row,code,database=pool,timing=null){
 }
 
 // Only clear provably unsent timing deferrals. Never touch receipts or billing holds.
-async function cancelExpiredTiming(contactId=null,anchorId=null,database=pool){
+async function cancelExpiredTiming(contactIds,anchorId=null,database=pool){
+  const scope=normalizeContactIds(contactIds);
+  if(scope?.length===0)return [];
   const result=await database.query(`
     UPDATE messages m SET delivery_status='cancelled',
       delivery_error='Pricing reminder skipped: no safe send window.'
-    FROM messages inbound
+    FROM pricing_reminder_preflight_retries retry
+    JOIN messages inbound ON inbound.id=retry.anchor_id
     WHERE m.pricing_reminder_anchor_id=inbound.id
+      AND m.pricing_reminder_package_key=retry.package_key
+      AND m.contact_id=retry.contact_id
+      AND retry.attempts<3 AND retry.last_error='standalone:pricing_timing_wait'
       AND m.delivery_status='queued'
       AND m.delivery_error='Pricing reminder deferred until eligible send time.'
       AND m.whatsapp_message_id IS NULL AND m.whatsapp_accepted_at IS NULL
-      AND (($1::bigint IS NOT NULL AND $2::bigint IS NOT NULL
-        AND m.contact_id=$1 AND inbound.id=$2)
-        OR COALESCE(inbound.source_created_at,inbound.created_at)<=NOW()-INTERVAL '23 hours 30 minutes')
+      AND ($1::int[] IS NULL OR m.contact_id=ANY($1::int[]))
+      AND (($2::bigint IS NOT NULL AND inbound.id=$2)
+        OR ($2::bigint IS NULL AND COALESCE(inbound.source_created_at,inbound.created_at)<=NOW()-INTERVAL '23 hours 30 minutes'))
       AND NOT EXISTS(SELECT 1 FROM whatsapp_sender_billing_attempts a
         WHERE a.message_id=m.id AND a.state<>'rejected')
       AND NOT EXISTS(SELECT 1 FROM outbound_message_evidence e
         WHERE e.message_id=m.id AND (e.accepted OR e.provider_message_id IS NOT NULL))
     RETURNING m.id,m.contact_id,m.delivery_status
-  `,[contactId,anchorId]);
+  `,[scope??null,anchorId]);
   return result.rows||[];
 }
 
