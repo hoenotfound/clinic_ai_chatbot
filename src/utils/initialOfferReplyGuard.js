@@ -73,8 +73,13 @@ function hasBarePriceContent(value) {
   return false;
 }
 
+// "Feel free to message/contact us" is a courtesy, not a zero-cost offer.
+// Remove only the idiom, never the remaining content or a financial claim.
+function stripContactCourtesy(value){
+  return String(value||"").replace(/\bfeel\s+free\s+to\s+(?=(?:contact\b|message\b|reach\s+out\b|drop\s+(?:us|me)\s+a\s+(?:message|line)\b))/giu,"");
+}
 function hasCommercialReplyContent(value) {
-  const normalized = String(value || "").normalize("NFKC");
+  const normalized = stripContactCourtesy(String(value || "").normalize("NFKC"));
   return COMMERCIAL_REPLY_CONTENT.test(normalized) || hasBarePriceContent(normalized);
 }
 
@@ -606,5 +611,6 @@ module.exports = {
   hasTreatmentPriceContent,
   guardFutureOfferIntroductionReply,
   hasCommercialReplyContent,
+  stripContactCourtesy,
   safeIntroReply,
 };
