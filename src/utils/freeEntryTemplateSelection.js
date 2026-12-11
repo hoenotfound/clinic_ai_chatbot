@@ -70,13 +70,14 @@ function selectTemplateSpec(candidate, slotHours, settings) {
   const customerInterest = (candidate.recent_inbound_messages || [])
     .map((message) => inferConfiguredServiceFromText(message))
     .find(Boolean);
-  const adInterest = candidate.referral_treatment_interest ||
-    inferConfiguredServiceFromText(candidate.referral_ad_name);
+  const conflict = candidate.referral_treatment_source === "conflict";
+  const adInterest = conflict ? null : (candidate.referral_treatment_interest ||
+    inferConfiguredServiceFromText(candidate.referral_ad_name));
   const sameLeadJourney = candidate.latest_ad_message_id == null ||
     (candidate.lead_started_message_id != null &&
       String(candidate.lead_started_message_id) === String(candidate.latest_ad_message_id));
   const interest = normalizeServiceText(customerInterest || adInterest ||
-    (sameLeadJourney ? candidate.treatment_interest : null) || "");
+    (sameLeadJourney && !conflict ? candidate.treatment_interest : null) || "");
   const rules = settings.templateRules || [];
   const matching = rules.find((rule) =>
     rule.slotHours === slotHours &&
@@ -94,7 +95,7 @@ function selectTemplateSpec(candidate, slotHours, settings) {
     videoCodecVerified: matching?.videoCodecVerified === true,
     serviceName: matching?.serviceName || null,
     identifiedTreatment: customerInterest || adInterest ||
-      (sameLeadJourney ? candidate.treatment_interest : null) || null,
+      (sameLeadJourney && !conflict ? candidate.treatment_interest : null) || null,
     recentInboundMessages: candidate.recent_inbound_messages || [],
     slotHours,
   };
