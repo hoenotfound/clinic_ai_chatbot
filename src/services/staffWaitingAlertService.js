@@ -23,6 +23,8 @@ const STAFF_WAITING_MINUTES = 10;
 // Retained as the retry delay/export. Normal operation sleeps until the next
 // conversation can actually reach the waiting threshold instead of polling.
 const STAFF_WAITING_CHECK_INTERVAL_MS = 60 * 1000;
+// Rare recovery for missed eligibility events, not continuous polling.
+const STAFF_WAITING_RECOVERY_MS = 60 * 60 * 1000;
 const STAFF_WAITING_BATCH_SIZE = 10;
 const STAFF_WAITING_MESSAGE_LIMIT = 4000;
 const LATEST_MESSAGE_LIMIT = 600;
@@ -137,17 +139,30 @@ async function findWaitingStaffOwnedConversations(
  * polling Postgres every minute. Activity wakes it immediately to recalculate.
  */
 async function findNextStaffWaitingDueAt(
-  { waitMinutes = STAFF_WAITING_MINUTES } = {},
+  { waitMinutes = STAFF_WAITING_MINUTES, contactIds = null } = {},
   query = pool.query.bind(pool)
 ) {
+  // An explicit scope is a scheduling hint, never a send authorization.
+  // The complete ownership and duplicate-alert predicates remain identical.
+  if (contactIds !== null && (!Array.isArray(contactIds) || !contactIds.length ||
+      contactIds.some(id => !Number.isSafeInteger(id) || id < 1 || id > 2147483647))) {
+    throw new TypeError("Invalid staff waiting contact scope");
+  }
+  const scoped = contactIds !== null;
   const result = await query(
     `SELECT MIN(
        latest_waiting.created_at + ($1::integer * interval '1 minute')
      ) AS due_at
-     ${staffWaitingCandidateJoins()}`,
-    [waitMinutes]
+     ${staffWaitingCandidateJoins()}
+     ${scoped ? "AND c.id = ANY($2::integer[])" : ""}`,
+    scoped ? [waitMinutes, contactIds] : [waitMinutes]
   );
-  return result.rows[0]?.due_at || null;
+  const row = result.rows?.[0];
+  if (!row || !Object.prototype.hasOwnProperty.call(row, "due_at") ||
+      (row.due_at !== null && !Number.isFinite(Date.parse(row.due_at)))) {
+    throw new Error("Invalid staff waiting deadline result");
+  }
+  return row.due_at;
 }
 
 // One read for idle wakes: retain exactly the existing ownership, unanswered
@@ -389,14 +404,17 @@ function createStaffWaitingAlertRunner({
 }
 
 function wakeStaffWaitingAlerts(delayMs = 0) {
+  // Explicit/unknown wakes (including retry) still perform the full sweep.
+  staffWaitingScopedRunner.requireGlobal();
   return staffWaitingWorker?.wake(delayMs) || false;
 }
 
 function delayUntilNextStaffWaitingAlert(result) {
-  if (!result?.nextDueAt) return null;
-  const timestamp = Date.parse(result.nextDueAt);
-  if (Number.isNaN(timestamp)) return STAFF_WAITING_CHECK_INTERVAL_MS;
-  return Math.max(1000, timestamp - Date.now());
+  const deadlines = [result?.nextDueAt, result?.recoveryDueAt].filter(value => value != null);
+  if (!deadlines.length) return null;
+  const timestamps = deadlines.map(value => Date.parse(value));
+  if (timestamps.some(value => !Number.isFinite(value))) return STAFF_WAITING_CHECK_INTERVAL_MS;
+  return Math.max(1000, Math.min(...timestamps) - Date.now());
 }
 
 const runStaffWaitingAlerts = createStaffWaitingAlertRunner({
@@ -404,14 +422,82 @@ const runStaffWaitingAlerts = createStaffWaitingAlertRunner({
   scheduleRetry: wakeStaffWaitingAlerts,
 });
 
+// Maintain only the earliest conservative deadline, not a cached eligibility
+// decision. Normal known-contact changes need only a scoped deadline query.
+// Startup, actual deadlines, unknown/overflow events, and retries use the
+// existing complete sweep and its existing send-time authorization.
+function createStaffWaitingScopedRunner({
+  runGlobal = runStaffWaitingAlerts,
+  findScopedDue = findNextStaffWaitingDueAt,
+  now = Date.now,
+  recoveryMs = STAFF_WAITING_RECOVERY_MS,
+} = {}) {
+  let nextDueAt = null;
+  let recoveryDueAt = null;
+  let globalRequired = true;
+  const dirty = new Set();
+  function requireGlobal() {
+    globalRequired = true;
+    dirty.clear();
+  }
+  function record(contactId) {
+    if (typeof contactId !== "number" || !Number.isSafeInteger(contactId) ||
+        contactId < 1 || contactId > 2147483647) {
+      requireGlobal();
+      return;
+    }
+    if (!globalRequired) {
+      dirty.add(contactId);
+      if (dirty.size > 100) requireGlobal();
+    }
+  }
+  async function run() {
+    const ids = [...dirty];
+    const full = globalRequired || !ids.length ||
+      (recoveryDueAt !== null && Date.parse(recoveryDueAt) <= now()) ||
+      (nextDueAt !== null && Date.parse(nextDueAt) <= now());
+    // Consume only the changes received before this read. Events during
+    // either await remain queued for the adaptive timer's trailing wake.
+    globalRequired = false;
+    dirty.clear();
+    try {
+      if (!full) {
+        const due = await findScopedDue({ contactIds: ids });
+        if (due !== null && !Number.isFinite(Date.parse(due))) {
+          throw new Error("Invalid scoped staff waiting deadline");
+        }
+        // A resolved/moved deadline can cause one harmless early global
+        // sweep; it must never postpone another contact's earlier deadline.
+        if (due !== null && (nextDueAt === null ||
+            Date.parse(due) < Date.parse(nextDueAt))) nextDueAt = due;
+        if (nextDueAt === null || Date.parse(nextDueAt) > now()) {
+          return { candidateCount: 0, failedCount: 0, nextDueAt, recoveryDueAt };
+        }
+      }
+      const result = await runGlobal();
+      nextDueAt = result.nextDueAt;
+      if (result.failedCount > 0) requireGlobal();
+      recoveryDueAt = new Date(now() + (result.failedCount > 0 ? STAFF_WAITING_CHECK_INTERVAL_MS : recoveryMs));
+      return { ...result, recoveryDueAt };
+    } catch (error) {
+      requireGlobal();
+      throw error;
+    }
+  }
+  return { record, requireGlobal, run };
+}
+
+const staffWaitingScopedRunner = createStaffWaitingScopedRunner();
+
 function startStaffWaitingAlerts() {
   if (!isTelegramEnabled()) return () => {};
   if (staffWaitingWorker && !staffWaitingWorker.state().stopped) {
     return () => staffWaitingWorker.stop();
   }
 
+  staffWaitingScopedRunner.requireGlobal();
   staffWaitingWorker = createAdaptiveWorkerTimer({
-    run: runStaffWaitingAlerts,
+    run: staffWaitingScopedRunner.run,
     delayForResult: delayUntilNextStaffWaitingAlert,
     errorRetryDelayMs: STAFF_WAITING_CHECK_INTERVAL_MS,
     label: "Staff waiting alert worker",
@@ -427,7 +513,7 @@ function createStaffWaitingChangeSignal(wake, scheduleMicrotask = queueMicrotask
   return createCoalescedImmediateWake(wake,scheduleMicrotask);
 }
 const staffWaitingChangeSignal = createStaffWaitingChangeSignal(
-  () => wakeStaffWaitingAlerts(0)
+  () => staffWaitingWorker?.wake(0)
 );
 
 // A message or ownership change can start, resolve, or move the next waiting
@@ -450,11 +536,27 @@ function staffWaitingEventRequiresWake(payload) {
 }
 
 realtimeEvents.subscribe("conversation_changed", (payload) => {
-  if (staffWaitingEventRequiresWake(payload)) staffWaitingChangeSignal();
-  else recordPresentationWakeSkip("staff_waiting", payload);
+  if (staffWaitingEventRequiresWake(payload)) {
+    // Save all contact IDs before coalescing the wake itself.
+    staffWaitingScopedRunner.record(payload?.contactId);
+    staffWaitingChangeSignal();
+  } else recordPresentationWakeSkip("staff_waiting", payload);
+});
+
+// Verified ad evidence can make a previously excluded contact eligible.
+function staffWaitingEligibilityEventContactId(payload) {
+  const id = payload?.contactId;
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0 &&
+    id <= 2147483647 ? id : null;
+}
+realtimeEvents.subscribe("inbox_latest_ad_changed", (payload) => {
+  staffWaitingScopedRunner.record(staffWaitingEligibilityEventContactId(payload));
+  staffWaitingChangeSignal();
 });
 
 module.exports = {
+  STAFF_WAITING_RECOVERY_MS,
+  staffWaitingEligibilityEventContactId,
   STAFF_WAITING_BATCH_SIZE,
   STAFF_WAITING_CHECK_INTERVAL_MS,
   STAFF_WAITING_MINUTES,
@@ -462,6 +564,7 @@ module.exports = {
   createStaffWaitingAlertRunner,
   createStaffWaitingAlertService,
   createStaffWaitingChangeSignal,
+  createStaffWaitingScopedRunner,
   delayUntilNextStaffWaitingAlert,
   findNextStaffWaitingDueAt,
   findStaffWaitingAndNextDue,

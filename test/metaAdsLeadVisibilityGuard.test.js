@@ -88,5 +88,5 @@ test("new lead journeys publish their contact id so Inbox acquisition can refres
     inboxSource,
     /pipelineRefreshContactId\(payload,[\s\S]*Number\(id\) === Number\(currentId\)[\s\S]*scheduleRefresh\(id,[\s\S]*refreshAttribution/
   );
-  assert.match(inboxSource, /if \(currentId != null && refreshAttribution\)[\s\S]*refreshAcquisitionContext\(currentId\)/);
+  assert.match(inboxSource, /if \(!refreshStopped && currentId != null && refreshAttribution &&\s*selectedIdRef\.current === currentId\)[\s\S]*refreshAcquisitionContext\(currentId\)/);
 });

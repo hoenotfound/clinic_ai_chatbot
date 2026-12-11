@@ -4,6 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const { inboxPayloadEtag, matchesInboxPayloadEtag } =
   require("../src/utils/inboxConditionalResponse");
 
@@ -41,11 +42,11 @@ test("full Inbox route revalidates access before 304 and never persists sensitiv
 });
 
 test("volatile Inbox API only reuses snapshot after explicit server 304, resets on logout", async () => {
-  const source = fs.readFileSync(
-    path.join(__dirname, "../portal-frontend/src/api.js"), "utf8"
-  );
-  const { api } = await import("data:text/javascript;base64," +
-    Buffer.from(source).toString("base64"));
+  // Import the real ESM file so its relative timeout-helper import resolves.
+  // Keep a fresh module instance for the per-tab cache test.
+  const apiUrl = pathToFileURL(path.join(__dirname, "../portal-frontend/src/api.js"));
+  apiUrl.search = "inbox-conditional-test";
+  const { api } = await import(apiUrl.href);
   const oldFetch = globalThis.fetch;
   const calls = [];
   const responses = [
