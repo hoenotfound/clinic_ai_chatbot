@@ -1253,8 +1253,8 @@ test("contact courtesy is not a complimentary treatment offer but real claims st
 test("persisted clinical review accepts assessment plus one grounded missing fact across languages",async()=>{
   const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
   for(const [language,customerText,assessment,question,wrongTopic,unsafe,answered] of [
-    ["zh","子宫肌瘤的女士能做吗","需要先让中医师了解情况，再评估是否适合护理哦。","请问目前肌瘤大约有多大呢？","请问目前肿瘤有多大呢？","可以做脉冲波哦。","肌瘤3cm"],
-    ["en","Can women with uterine fibroids do pulse wave?","Individual suitability needs to be assessed by a doctor first.","What is the approximate size of the fibroids?","What is the approximate size of the tumour?","Yes, it is safe to proceed.","Fibroids are 3 cm"],
+    ["zh","子宫肌瘤的女士能做吗","需要先让中医师了解情况，再评估是否适合护理哦。","如果知道的话，肌瘤大约有多大呢？","请问目前肿瘤有多大呢？","可以做脉冲波哦。","肌瘤3cm"],
+    ["en","Can women with uterine fibroids do pulse wave?","Individual suitability needs to be assessed by a doctor first.","What is the approximate size of the fibroids, if known?","What is the approximate size of the tumour?","Yes, it is safe to proceed.","Fibroids are 3 cm"],
     ["ms","Ada fibroid rahim, boleh buat pulse wave?","Kesesuaian individu perlu dinilai oleh doktor terlebih dahulu.","Berapa anggaran saiz fibroid rahim?","Berapa anggaran saiz tumor?","Boleh teruskan.","Saiz fibroid 3 cm"]
   ]){
     const draft=assessment+" "+question;
@@ -1278,5 +1278,67 @@ test("persisted clinical review accepts assessment plus one grounded missing fac
       structured:true,outcome:"review_required",reviewType:"clinical",bookingReady:true,text:draft
     })});
     assert.notEqual(rejected.reply,draft);
+  }
+});
+
+
+test("clinical fact questions distinguish denials and hypothetical cases from actual disclosures",async()=>{
+  const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+  for(const [language,actual,denial,hypothetical,general,assessment,question,conditional] of [
+    ["zh","我有子宫肌瘤","我没有子宫肌瘤，只是问问","如果我有子宫肌瘤能做吗","子宫肌瘤的女士能做吗","是否适合护理仍需由中医师评估。","请问目前肌瘤大约有多大呢？","如果知道的话，肌瘤大约有多大呢？"],
+    ["en","I have uterine fibroids","I do not have fibroids. Just asking generally.","What if I had fibroids?","Can women with uterine fibroids do pulse wave?","Individual suitability needs to be assessed by a doctor first.","How big are the fibroids?","How big are the fibroids, if known?"],
+    ["ms","Saya ada fibroid rahim","Saya tiada fibroid rahim, cuma bertanya.","Kalau ada fibroid rahim?","Wanita dengan fibroid rahim boleh buat rawatan?","Kesesuaian individu perlu dinilai oleh doktor terlebih dahulu.","Berapa anggaran saiz fibroid rahim?","Berapa anggaran saiz fibroid rahim, jika diketahui?"]
+  ]){
+    const run=(customerText,draft)=>resolveReviewAcknowledgement({category:"clinical",language,
+      allowGenericFallback:false,modelWordingOnly:true,context:{structuredReview:true,persisted:true,customerText,draft}});
+    const reply=assessment+" "+question, qualified=assessment+" "+conditional;
+    assert.equal((await run(actual,reply)).reply,reply,language);
+    for(const current of [denial,hypothetical]){
+      assert.notEqual((await run(current,reply)).reply,reply,current);
+      assert.notEqual((await run(current,qualified)).reply,qualified,current);
+      assert.equal((await run(current,assessment)).reply,assessment,current);
+    }
+    assert.notEqual((await run(general,reply)).reply,reply,general);
+    assert.equal((await run(general,qualified)).reply,qualified,general);
+  }
+});
+
+test("clinical assessment may mention only a configured treatment grounded in the active conversation",async()=>{
+  const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+  const services=[{name:"脉冲波调理"},{name:"骨盆调理"}];
+  const serviceAliases=[{alias:"脉冲波护理",officialService:"脉冲波调理"},{alias:"黄金脉冲技术",officialService:"脉冲波调理"},{alias:"pulse wave treatment",officialService:"脉冲波调理"},{alias:"pulse wave",officialService:"脉冲波调理"},{alias:"rawatan pulse wave",officialService:"脉冲波调理"},{alias:"pelvic care",officialService:"骨盆调理"}];
+  for(const [language,customerText,prior,draft,wrong,unsafe] of [
+    ["zh","子宫肌瘤的女士能做吗","我对黄金脉冲技术有兴趣","需要先让中医师了解情况，再评估是否适合脉冲波护理哦。","需要先让中医师了解情况，再评估是否适合骨盆调理哦。","需要先让中医师了解情况，再评估是否适合脉冲波护理哦。可以进行。"],
+    ["en","I have fibroids. Can I do pulse wave?","I am interested in pulse wave","Our TCM practitioner needs to assess whether pulse wave treatment is suitable.","Our TCM practitioner needs to assess whether pelvic care is suitable.","Our TCM practitioner needs to assess whether pulse wave treatment is suitable. It is safe to proceed."],
+    ["ms","Saya ada fibroid rahim, boleh buat pulse wave?","Saya berminat dengan pulse wave","Kesesuaian rawatan pulse wave perlu dinilai oleh doktor terlebih dahulu.","Kesesuaian pelvic care perlu dinilai oleh doktor terlebih dahulu.","Kesesuaian rawatan pulse wave perlu dinilai oleh doktor terlebih dahulu. Boleh teruskan."]
+  ]){
+    const run=(value,history=[{role:"user",content:prior}],current=customerText)=>resolveReviewAcknowledgement({
+      category:"clinical",language,allowGenericFallback:false,modelWordingOnly:true,
+      context:{structuredReview:true,persisted:true,customerText:current,draft:value,history,services,serviceAliases}});
+    assert.equal((await run(draft)).reply,draft,language);
+    assert.notEqual((await run(wrong)).reply,wrong);
+    assert.notEqual((await run(unsafe)).reply,unsafe);
+    assert.notEqual((await run(draft,[],language==="zh"?"子宫肌瘤的女士能做吗":language==="en"?"I have fibroids":"Saya ada fibroid rahim")).reply,draft);
+  }
+});
+
+test("clinical missing facts use customer answers, not question wording or unrelated history",async()=>{
+  const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+  for(const [language,current,assessment,size,doctor,sizeKnown,doctorKnown,unknown,unrelated,doctorQuestion] of [
+    ["zh","我有子宫肌瘤","是否适合护理仍需由中医师评估。","请问目前肌瘤大约有多大呢？","请问之前有没有让医生检查过呢？","肌瘤3cm","还没看医生","不清楚","以前的伤口3cm","请问之前有没有让医生检查过呢？"],
+    ["en","I have fibroids","Individual suitability needs to be assessed by a doctor first.","How big are the fibroids?","Has a doctor assessed the condition yet?","Fibroids are 3 cm","I haven't seen a doctor","Not sure","My old scar is 3 cm","Has a doctor assessed the condition yet?"],
+    ["ms","Saya ada fibroid rahim","Kesesuaian individu perlu dinilai oleh doktor terlebih dahulu.","Berapa anggaran saiz fibroid rahim?","Adakah keadaan ini sudah dinilai oleh doktor?","Saiz fibroid rahim 3 cm","Belum jumpa doktor","Tak tahu","Parut lama 3 cm","Adakah keadaan ini sudah dinilai oleh doktor?"]
+  ]){
+    const user=content=>({role:"user",content}),bot=content=>({role:"assistant",content});
+    const run=(draft,history=[],customerText=current)=>resolveReviewAcknowledgement({category:"clinical",language,
+      allowGenericFallback:false,modelWordingOnly:true,context:{structuredReview:true,persisted:true,customerText,draft,history}});
+    const sizeReply=assessment+" "+size,doctorReply=assessment+" "+doctor;
+    assert.equal((await run(sizeReply,[user(unrelated),bot(size)])).reply,sizeReply);
+    assert.equal((await run(sizeReply,[bot(doctorQuestion),user(doctorKnown)])).reply,sizeReply);
+    assert.notEqual((await run(sizeReply,[user(sizeKnown)])).reply,sizeReply);
+    assert.notEqual((await run(sizeReply,[bot(size),user(unknown)])).reply,sizeReply);
+    assert.equal((await run(doctorReply,[bot(doctorQuestion)])).reply,doctorReply);
+    assert.notEqual((await run(doctorReply,[bot(doctorQuestion),user(doctorKnown)])).reply,doctorReply);
+    assert.notEqual((await run(doctorReply,[],current+" "+doctorKnown)).reply,doctorReply);
   }
 });
