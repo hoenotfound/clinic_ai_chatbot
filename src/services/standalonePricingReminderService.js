@@ -7,7 +7,7 @@ const repo=require("../db/standalonePricingReminderRepo");
 const contactsRepo=require("../db/contactsRepo");
 const messagesRepo=require("../db/messagesRepo");
 const channelMessaging=require("./channelMessagingService");
-const {sendSecondaryStaffText}=require("./whatsappSecondaryStaffDispatch");
+const secondaryDispatch=require("./whatsappSecondaryStaffDispatch");
 const clinicImage=require("./whatsappSecondaryClinicImage");
 const approval=require("./whatsappSecondaryClinicMediaAuthorization");
 const {getActivePromotions}=require("../utils/activePromotion");
@@ -215,7 +215,7 @@ async function dispatch(candidate,offer,options,row,allOffers){
 
   // Secondary MUST NOT call channelMessaging's legacy media path. It uses
   // its own sender-bound transport, billing reservations and verified WAMIDs.
-  const result=await sendSecondaryStaffText({
+  const result=await secondaryDispatch.sendSecondaryStaffText({
     contact,messageId:row.id,text:sendCaption,
     origin:"ai_media",anchorMessageId:candidate.inbound_id,preSendCheck,
     dispatchTransport:async transport=>{
@@ -366,8 +366,9 @@ async function runOnce(now=new Date(),{contactIds}={}){
   // customer sends. Failures here must not suppress the normal scheduler.
   try{await reviewUnknownSecondaryBillingHoldsOnce();}
   catch(error){console.warn("[Standalone pricing] Billing hold alert check failed:",error?.message);}
-  if(quietHoursStatus(now,options.quietHours).active)return null;
+  // Cleanup is not a customer send and must also run during quiet hours.
   for(const row of await repo.cancelExpiredTiming(contactIds))publish(row);
+  if(quietHoursStatus(now,options.quietHours).active)return null;
   const candidates=await repo.listCandidates({...options,contactIds});
   let sends=0,nextDue=null;
   const soon=(delayMs=90000)=>new Date(new Date(now).getTime()+delayMs);
