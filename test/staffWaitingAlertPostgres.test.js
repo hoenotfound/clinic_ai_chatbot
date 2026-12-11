@@ -133,6 +133,10 @@ test(
         assert.deepEqual(comparable(combined.candidates),comparable(legacy));
         assert.equal(Date.parse(combined.nextDueAt),Date.parse(due));
         assert.equal(legacy.length,1);
+        assert.equal(Date.parse(await findNextStaffWaitingDueAt({...options,contactIds:[12]},query)),
+          Date.parse(due));
+        assert.ok(Date.parse(await findNextStaffWaitingDueAt({...options,contactIds:[3001]},query))>Date.now());
+        assert.equal(await findNextStaffWaitingDueAt({...options,contactIds:[1500,1501]},query),null);
         // Compare real PostgreSQL plans, not timing-based assertions.
         const plans={};
         for(const [label,fn] of [["oldCandidates",findWaitingStaffOwnedConversations],
