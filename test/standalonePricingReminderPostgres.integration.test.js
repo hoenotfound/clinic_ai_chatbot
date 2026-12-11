@@ -46,7 +46,22 @@ test("standalone pricing uses migrated sender receipts, safe retry and captionle
     [msg,conversation]);
   const activatedAt=new Date(Date.now()-23*3600000).toISOString();
   const opts={senderKeys:["neutro_secondary"],activatedAt,quietHours:{enabled:false,start:"00:00",end:"07:00"}};
-  assert.equal((await repo.listCandidates({...opts,contactIds:[contact]},db)).length,1);
+  const scopedInitial=await repo.listCandidates({...opts,contactIds:[contact]},db);
+  assert.equal(scopedInitial.length,1);
+  const legacyScopedSql=repo.buildEligibleSql([contact])
+    .replace("AND m.contact_id = ANY($3::int[])","");
+  assert.doesNotMatch(legacyScopedSql,/m\.contact_id = ANY\(\$3::int\[\]\)/);
+  const legacyInitial=await db.query(legacyScopedSql,[opts.senderKeys,opts.activatedAt,[contact]]);
+  assert.deepEqual(scopedInitial,legacyInitial.rows,"seeded and previous scoped queries return identical rows");
+  // An ineligible newest inbound must not resurrect an older qualifying one.
+  // Scope applies only to contact ID, never message content or eligibility.
+  const forwarded=(await db.query(
+    "INSERT INTO messages(contact_id,role,content,created_at,source_created_at,whatsapp_message_id,is_forwarded) "+
+    "VALUES($1,'user','骨盆调理',NOW()-INTERVAL '21 hours',NOW()-INTERVAL '21 hours','wamid.synthetic.forwarded',true) RETURNING id",
+    [contact])).rows[0].id;
+  assert.deepEqual(await repo.listCandidates({...opts,contactIds:[contact]},db),[]);
+  assert.deepEqual((await db.query(legacyScopedSql,[opts.senderKeys,opts.activatedAt,[contact]])).rows,[]);
+  await db.query("DELETE FROM messages WHERE id=$1",[forwarded]);
   assert.equal((await repo.listCandidates({...opts,contactIds:[]},db)).length,0);
   assert.equal((await repo.listCandidates({...opts,contactIds:[2147483647]},db)).length,0);
 

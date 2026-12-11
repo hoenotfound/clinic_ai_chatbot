@@ -35,3 +35,13 @@ test('scoped discovery binds contact IDs in every candidate and next-due query',
    assert.match(sql,new RegExp('(?:contact_id|c.id) = ANY\\(\\$'+args.length+'::int\\[\\]\\)'));
  }
 });
+
+test('standalone pricing narrows the latest inbound seed before sorting without changing the global scan',()=>{
+ const {buildEligibleSql}=require('../src/db/standalonePricingReminderRepo');
+ const scoped=buildEligibleSql([21,22]);
+ const seed=scoped.slice(0,scoped.indexOf('SELECT c.id AS contact_id'));
+ assert.match(seed,/m\.contact_id = ANY\(\$3::int\[\]\)/);
+ assert.ok(seed.indexOf('m.contact_id = ANY')<seed.indexOf('ORDER BY m.contact_id'));
+ assert.match(scoped,/c\.id = ANY\(\$3::int\[\]\)/);
+ assert.doesNotMatch(buildEligibleSql(),/ANY\(\$3::int\[\]\)/);
+});
