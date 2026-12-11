@@ -679,7 +679,7 @@ function validWordingCorrection(parsed,authorized){
   return true;
 }
 async function finalizeModelOwnedWording({config,audit,reply,language,exception=false,
-  candidate,canSend,getReply,parseReply,customerText,contactId,channel,validate,history,replyOptions,correctionContext,authorizedActions}={}){
+  candidate,canSend,getReply,parseReply,customerText,contactId,channel,validate,history,replyOptions,correctionContext,authorizedActions,verifiedFallback}={}){
   const source=modelOwnedOutgoingDecision({config,audit,reply,language,exception});
   if(source==="legacy")return {reply,source};
   if(resolveAiReplyAuthorityMode(config)==="observe")audit?.note?.("final_model_authority_observed_"+source);
@@ -697,12 +697,24 @@ async function finalizeModelOwnedWording({config,audit,reply,language,exception=
     !isActiveSafetyConcern(customerText)&&!hasClinicalMediaRisk(customerText)&&!isExplicitStaffRequest(customerText)&&
     valid(candidate))
     return {reply:candidate,source:"model_equivalent"};
+  // Only the caller may supply independently verified, configured facts.
+  // Prefer authored wording; never release a rejected or unchecked draft.
+  const noSafeModel=()=>{
+    if(typeof verifiedFallback==="function"&&
+      (!canSend||canSend()===true)&&!isActiveSafetyConcern(customerText)&&
+      !hasClinicalMediaRisk(customerText)&&!isExplicitStaffRequest(customerText)){
+      const fallback=verifiedFallback();
+      if(fallback&&!require("./replyLanguageGuard").clearReplyLanguageMismatch(fallback,language)&&valid(fallback))
+        return {reply:fallback,source:"verified_configured_facts"};
+    }
+    return {reply:null,source:"staff_review_no_safe_model"};
+  };
   if(!usesNaturalReplyAuthority(config)||String(reply||"").length>1800||
     audit?.modelCallCount?.()>=2||typeof getReply!=="function"||
     typeof parseReply!=="function"||typeof validate!=="function"||
     (canSend&&canSend()!==true)||isActiveSafetyConcern(customerText)||
     isExplicitStaffRequest(customerText)||hasClinicalMediaRisk(customerText))
-    return {reply:null,source:"staff_review_no_safe_model"};
+    return noSafeModel();
   // Regenerate from the real conversation and verified factual inputs.
   // The rejected backend wording is never supplied to the model.
   try{
@@ -719,8 +731,8 @@ async function finalizeModelOwnedWording({config,audit,reply,language,exception=
       audit?.modelText?.(draft);
       return {reply:draft,source:"model_regenerated"};
     }
-  }catch(error){/* The persisted staff task owns an unsafe or unavailable answer. */}
-  return {reply:null,source:"staff_review_no_safe_model"};
+  }catch(error){/* A failed wording correction cannot invalidate independently verified facts. */}
+  return noSafeModel();
 }
 // Reuse a confirmed clinical-review veto only for this inbound turn.
 // Never cache clearance or an unavailable read.
