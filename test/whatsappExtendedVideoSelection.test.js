@@ -185,7 +185,7 @@ test("48h and 66h fallback proceeds through the guarded provider-send path as co
   let nextId = 710;
   const sent = [], saved = [];
   pool.query = async (sql) => {
-    if (sql.includes("FROM contacts c")) return { rows: [fresh] };
+    if (sql.includes("FROM recent_verified_contacts seed") && sql.includes("AS claimed_slots")) return { rows: [fresh] };
     if (sql.includes("INSERT INTO whatsapp_free_entry_followup_attempts")) {
       return { rows: [{ id: 555 }], rowCount: 1 };
     }

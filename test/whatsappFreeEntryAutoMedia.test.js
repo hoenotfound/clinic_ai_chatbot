@@ -88,7 +88,7 @@ test("extended follow-up builds and sends only approved treatment-matched image 
     whatsapp_number:"60123456788",first_reply_message_id:45 };
   pool.query = async (sql, params = []) => {
     dbCalls.push({ sql, params });
-    if (sql.includes("FROM contacts c")) return { rows: [params[1] === 18 ? secondCandidate : candidate] };
+    if (sql.includes("FROM recent_verified_contacts seed") && sql.includes("AS claimed_slots")) return { rows: [params[1] === 18 ? secondCandidate : candidate] };
     if (sql.includes("INSERT INTO whatsapp_free_entry_followup_attempts")) {
       return { rows: [{ id: 123 }], rowCount: 1 };
     }

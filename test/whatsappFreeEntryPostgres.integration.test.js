@@ -11,6 +11,26 @@ const deliveryRepo = require("../src/db/whatsappDeliveryStatusRepo");
 const freeEntryReport = require("../src/db/whatsappFreeEntryReportRepo");
 const billingAdvisory = require("../src/services/whatsappTemplateBillingAdvisory");
 const { sessionLateralSql } = require("../src/db/whatsappFreeEntrySessionSql");
+
+// Remove only the necessary-condition seed for a baseline comparison. All
+// original recursive billing-epoch and downstream guards stay byte-identical.
+function legacyUnseededFepSql(sql) {
+  const without = sql.replace(/^\s*WITH recent_verified_contacts AS MATERIALIZED \([\s\S]*?\n  \)\s*(?=SELECT c\.id AS contact_id)/,"")
+    .replace("FROM recent_verified_contacts seed\n  JOIN contacts c ON c.id=seed.contact_id","FROM contacts c");
+  assert.notEqual(without,sql,"baseline must remove the new seed");
+  assert.doesNotMatch(without,/recent_verified_contacts/);
+  return without;
+}
+
+async function assertSameFepRows(client,sql,params) {
+  const current=await client.query(sql,params);
+  const baseline=await client.query(legacyUnseededFepSql(sql),params);
+  // All production selectors have deterministic candidate/slot identity.
+  // Compare complete rows, not just counts; do not assume unspecified order.
+  const sorted=rows=>rows.map(row=>JSON.stringify(row)).sort();
+  assert.deepEqual(sorted(current.rows),sorted(baseline.rows));
+  return current;
+}
 const connectionString = process.env.TEST_DATABASE_URL;
 
 test("Postgres free-entry candidate, claim/recheck, post-reply silence and billing guards",
@@ -528,7 +548,14 @@ test("Postgres free-entry candidate, claim/recheck, post-reply silence and billi
       templateName:"ns_enquiry_reengagement", language:"auto",
       slots:[26,50,74], templateRules:[],
     };
-    const list = () => worker.listCandidates(settings, client);
+    // Execute both the seeded and original candidate query against every
+    // eligibility transition below, including the late-priced epoch.
+    const compareDatabase={query:async(sql,params)=>{
+      if(sql.includes("WITH recent_verified_contacts AS MATERIALIZED"))
+        return assertSameFepRows(client,sql,params);
+      return client.query(sql,params);
+    }};
+    const list = () => worker.listCandidates(settings, compareDatabase);
     const eligible = await list();
     assert.equal(eligible.length,1,"eligible CTWA lead appears in candidate queue");
     await client.query("INSERT INTO sales_follow_up_tasks (lead_id,status,updated_at) VALUES (1,'contacted',now())");
@@ -719,7 +746,7 @@ test("Postgres free-entry candidate, claim/recheck, post-reply silence and billi
     await client.query(`INSERT INTO meta_ad_insights_daily
       (ad_id,ad_name,insight_date,updated_at)
       VALUES('ad-2','3D 小颜术 Face','2026-10-08',now())`);
-    const repeatCandidate = (await worker.listCandidates(settings,client,1))[0];
+    const repeatCandidate = (await worker.listCandidates(settings,compareDatabase,1))[0];
     assert.equal(repeatCandidate.referral_ad_name,"3D 小颜术 Face",
       "ad name resolves from actual current ad ID, not stale CRM treatment");
     assert.equal(Number(repeatCandidate.first_reply_message_id),21,
@@ -825,7 +852,12 @@ test("Postgres FEP wake query uses the verified epoch, consent and unclaimed slo
         activatedAt: new Date(Date.now() - 3 * 86400000).toISOString(),
         slots: [36, 48, 66], sevenDayVerified: false,
       };
-      const next = async () => (await worker.nextPotentialDueAt(active, client)).nextDueAt;
+      const compareDatabase={query:async(sql,params)=>{
+        if(sql.includes("WITH recent_verified_contacts AS MATERIALIZED"))
+          return assertSameFepRows(client,sql,params);
+        return client.query(sql,params);
+      }};
+      const next = async () => (await worker.nextPotentialDueAt(active, compareDatabase)).nextDueAt;
       const within = (dueAt, hours, toleranceSeconds = 30) => {
         assert.ok(dueAt, "expected next wake deadline");
         assert.ok(Math.abs(new Date(dueAt).getTime() - (Date.now()+hours*3600000)) <
@@ -833,6 +865,40 @@ test("Postgres FEP wake query uses the verified epoch, consent and unclaimed slo
       };
 
       within(await next(), 2);
+
+      // Old, unpriced, billed and failed receipts cannot seed an unrelated
+      // contact, while duplicate valid proof must not duplicate candidate rows.
+      await client.query(`
+        INSERT INTO contacts(id,channel,whatsapp_number,mode,whatsapp_opt_in_at,whatsapp_opt_in_source)
+          SELECT i,'whatsapp','test-'||i,'ai',now()-interval '30 days','fixture'
+          FROM generate_series(100,104) i;
+        INSERT INTO leads
+          SELECT i,i,false,'none','opted_in',1,now()-interval '30 days'
+          FROM generate_series(100,104) i;
+        INSERT INTO messages(id,contact_id,role,created_at)
+          SELECT i*10,i,'user',CASE WHEN i=100 THEN now()-interval '9 days'
+            ELSE now()-interval '35 hours' END FROM generate_series(100,104) i;
+        INSERT INTO messages(id,contact_id,role,created_at,whatsapp_message_id,delivery_status)
+          SELECT i*10+1,i,'assistant',CASE WHEN i=100 THEN now()-interval '9 days'+interval '1 hour'
+            ELSE now()-interval '34 hours' END,'wamid.fixture-'||i,'delivered'
+          FROM generate_series(100,104) i;
+        INSERT INTO whatsapp_free_entry_referrals
+          SELECT i*10,i,'fixture-'||i,null,'fixture' FROM generate_series(100,104) i;
+        INSERT INTO whatsapp_free_entry_pricing_evidence VALUES
+          ('wamid.fixture-100','free_entry_point',false,'delivered'),
+          ('wamid.fixture-102','regular',true,'delivered'),
+          ('wamid.fixture-103','free_entry_point',false,'failed'),
+          ('wamid.fixture-104','regular',false,'delivered');
+        INSERT INTO messages VALUES(18,1,'assistant',now()-interval '30 hours','wamid.additional-proof','delivered',null);
+        INSERT INTO whatsapp_free_entry_pricing_evidence VALUES('wamid.additional-proof','free_entry_point',false,'read');
+      `);
+      const seeded=await assertSameFepRows(client,worker.potentialDueSql,
+        [active.activatedAt,active.slots,72]);
+      assert.ok(seeded.rows.length>0);
+      assert.ok(seeded.rows.every(row=>Number(row.contact_id)===1));
+      assert.equal(new Set(seeded.rows.map(row=>row.slot_hours)).size,seeded.rows.length);
+      await client.query("DELETE FROM messages WHERE id=18");
+      within(await next(),2);
 
       // New customer messages without a business response are not ready.
       await client.query(`INSERT INTO messages VALUES
