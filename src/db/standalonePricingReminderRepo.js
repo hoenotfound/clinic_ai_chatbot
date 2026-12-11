@@ -32,6 +32,27 @@ function latestAutomationSql(contact,inbound){return `
 // Push an already-required contact scope into the latest-inbound scan, before
 // DISTINCT ON. Do not push content, source-time, consent or delivery filters
 // into it: the latest inbound must still block older, otherwise eligible turns.
+function verifiedAdLateralSql(){return `LEFT JOIN LATERAL (
+  SELECT referral.origin_message_id, referral.ad_name, referral.treatment_interest, referral.treatment_source
+  FROM whatsapp_free_entry_referrals referral
+  JOIN messages ad_inbound ON ad_inbound.id=referral.origin_message_id
+    AND ad_inbound.contact_id=c.id AND ad_inbound.role='user'
+    AND ad_inbound.whatsapp_message_id LIKE 'wamid.%'
+  JOIN whatsapp_sender_message_context ad_context
+    ON ad_context.message_id=ad_inbound.id
+  JOIN whatsapp_sender_conversations ad_sender
+    ON ad_sender.id=ad_context.conversation_id
+    AND ad_sender.sender_id=sa.id AND ad_sender.contact_id=c.id
+    AND ad_sender.customer_wa_id=c.whatsapp_number
+    AND ad_sender.state='bound'
+  WHERE referral.contact_id=c.id
+    AND ad_inbound.created_at>=inbound.created_at-INTERVAL '24 hours'
+    AND (ad_inbound.created_at,ad_inbound.id)<=(inbound.created_at,inbound.id)
+    AND NOT EXISTS (SELECT 1
+      FROM whatsapp_sender_coexistence_history_messages historic
+      WHERE historic.message_id=ad_inbound.id)
+  ORDER BY ad_inbound.created_at DESC,ad_inbound.id DESC LIMIT 1
+) verified_ad ON TRUE`;}
 function buildEligibleSql(contactIds){return `
 WITH latest_inbound AS (
   SELECT DISTINCT ON (m.contact_id)
@@ -50,6 +71,8 @@ SELECT c.id AS contact_id,c.channel,c.whatsapp_number,c.reply_language_preferenc
        inbound.source_at,lead.id AS lead_id,lead.treatment_interest,
        verified_ad.ad_name AS ad_name,
        verified_ad.treatment_interest AS ad_treatment_interest,
+       verified_ad.origin_message_id AS ad_origin_message_id,
+       verified_ad.treatment_source AS ad_treatment_source,
        EXISTS (
          SELECT 1 FROM whatsapp_marketing_consent_events permission
          JOIN messages proof ON proof.id=permission.message_id
@@ -128,27 +151,7 @@ LEFT JOIN LATERAL (
 -- The fallback ad must be a genuine, recent customer entry on THIS exact
 -- WhatsApp sender. Never infer a price from old ads, CRM first-touch data,
 -- historical coexistence imports, or an unrelated sender's ad.
-LEFT JOIN LATERAL (
-  SELECT referral.ad_name, referral.treatment_interest
-  FROM whatsapp_free_entry_referrals referral
-  JOIN messages ad_inbound ON ad_inbound.id=referral.origin_message_id
-    AND ad_inbound.contact_id=c.id AND ad_inbound.role='user'
-    AND ad_inbound.whatsapp_message_id LIKE 'wamid.%'
-  JOIN whatsapp_sender_message_context ad_context
-    ON ad_context.message_id=ad_inbound.id
-  JOIN whatsapp_sender_conversations ad_sender
-    ON ad_sender.id=ad_context.conversation_id
-    AND ad_sender.sender_id=sa.id AND ad_sender.contact_id=c.id
-    AND ad_sender.customer_wa_id=c.whatsapp_number
-    AND ad_sender.state='bound'
-  WHERE referral.contact_id=c.id
-    AND ad_inbound.created_at>=inbound.created_at-INTERVAL '24 hours'
-    AND (ad_inbound.created_at,ad_inbound.id)<=(inbound.created_at,inbound.id)
-    AND NOT EXISTS (SELECT 1
-      FROM whatsapp_sender_coexistence_history_messages historic
-      WHERE historic.message_id=ad_inbound.id)
-  ORDER BY ad_inbound.created_at DESC,ad_inbound.id DESC LIMIT 1
-) verified_ad ON TRUE
+${verifiedAdLateralSql()}
 WHERE c.channel='whatsapp' AND c.whatsapp_number IS NOT NULL
   ${contactIds ? 'AND c.id = ANY($3::int[])' : ''}
   AND c.mode='ai' AND c.takeover_by IS NULL
@@ -267,6 +270,7 @@ async function stillEligible(candidate,messageId,{senderKeys,activatedAt,quietHo
       JOIN whatsapp_sender_accounts sa ON sa.id=c.whatsapp_sender_id
       JOIN messages inbound ON inbound.id=$2 AND inbound.contact_id=c.id
       LEFT JOIN LATERAL (${latestAutomationSql("c","inbound")}) automation ON TRUE
+      ${verifiedAdLateralSql()}
       WHERE outbound.id=$1 AND outbound.contact_id=$3
         AND outbound.pricing_reminder_anchor_id=inbound.id
         AND outbound.whatsapp_message_id IS NULL
@@ -312,6 +316,10 @@ async function stillEligible(candidate,messageId,{senderKeys,activatedAt,quietHo
                   AND u.created_at>=inbound.created_at-INTERVAL '24 hours'
                 ORDER BY u.created_at DESC,u.id DESC LIMIT 15) recent
         )=$11::jsonb
+        AND verified_ad.origin_message_id IS NOT DISTINCT FROM $12::integer
+        AND verified_ad.ad_name IS NOT DISTINCT FROM $13::text
+        AND verified_ad.treatment_interest IS NOT DISTINCT FROM $14::text
+        AND verified_ad.treatment_source IS NOT DISTINCT FROM $15::text
         AND (${followUpAttentionAllowedSql("c")} OR ${deliveryOnlyAttentionSql("c")})
    AND ${pendingAcceptedAppointmentAllowedSql("c")}
    AND ${pendingCancellationFollowupAllowedSql("c")}
@@ -356,7 +364,8 @@ async function stillEligible(candidate,messageId,{senderKeys,activatedAt,quietHo
   `,[messageId,candidate.inbound_id,candidate.contact_id,activatedAt,
       candidate.whatsapp_sender_id,senderKeys,offer?.identities||[],offer?.serviceName||"",
       candidate.lead_id??null,candidate.treatment_interest??null,
-      JSON.stringify(candidate.recent_customer_messages||[])]);
+      JSON.stringify(candidate.recent_customer_messages||[]),candidate.ad_origin_message_id??null,
+      candidate.ad_name??null,candidate.ad_treatment_interest??null,candidate.ad_treatment_source??null]);
   const fresh=result.rows?.[0];
   const decision=fresh?.allowed===true
     ? timingDecision(fresh,quietHours,new Date(fresh.checked_at))
