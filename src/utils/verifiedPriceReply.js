@@ -507,7 +507,11 @@ function hasSeparateNonPriceEnquiry(customerText){
 // recovery enquiry must also retain its independent answer requirements.
 function hasAdditionalPriceFallbackQuestion(customerText){
   const text=String(customerText||"");
-  return hasSeparateNonPriceEnquiry(text)||SESSION_OR_DURATION_QUESTION.test(text)||
+  // Reuse the existing clause classifier for comma-separated questions too.
+  // Leave the general explanation path unchanged and preserve commas inside
+  // monetary amounts (e.g. RM1,288). A courtesy prefix/suffix is not an enquiry.
+  const clauses=text.normalize("NFKC").replace(/(?<!\d),|,(?!\d)/gu,";");
+  return hasSeparateNonPriceEnquiry(clauses)||SESSION_OR_DURATION_QUESTION.test(text)||
     RECOVERY_OR_DOWNTIME_QUESTION.test(text);
 }
 
