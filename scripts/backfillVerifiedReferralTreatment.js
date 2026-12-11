@@ -11,25 +11,33 @@ async function backfill({database=pool,apply=false,limit=250,logger=console}={})
   if(!cfg||!repo.isNeutro(cfg))throw Error("Expected Neutro Sense clinic configuration");
   // The maximum customer follow-up window is shorter than eight days.
   // Recent referrals are deliberately excluded to avoid reopening live journeys.
+  const totals={examined:0,resolvable:0,updated:0,unresolved:0,changedOrIneligible:0,pages:0,complete:false};
+  let cursor=2147483648;
+  while(true){
   const rows=(await database.query(
     `SELECT r.origin_message_id,r.contact_id,r.meta_ad_id
      FROM whatsapp_free_entry_referrals r JOIN messages m ON m.id=r.origin_message_id
      WHERE r.source_type='ad' AND r.meta_ad_id ~ '^[0-9]+$'
-       AND NULLIF(BTRIM(r.treatment_interest),'') IS NULL
+       AND NULLIF(BTRIM(r.treatment_interest),'') IS NULL AND r.treatment_source IS NULL
+       AND r.origin_message_id < $2::bigint
        AND r.recorded_at < NOW()-INTERVAL '8 days'
        AND m.contact_id=r.contact_id AND m.role='user'
        AND COALESCE(m.source_created_at,m.created_at)<NOW()-INTERVAL '8 days'
-     ORDER BY r.origin_message_id DESC LIMIT $1`,[limit])).rows;
-  const totals={examined:rows.length,resolvable:0,updated:0,unresolved:0,changedOrIneligible:0};
+     ORDER BY r.origin_message_id DESC LIMIT $1`,[limit,cursor])).rows;
+  if(!rows.length){totals.complete=true;break;}
+  totals.pages++;totals.examined+=rows.length;
+  cursor=Number(rows.at(-1).origin_message_id);
   for(const row of rows){
     const evidence={originMessageId:row.origin_message_id,contactId:row.contact_id,adId:row.meta_ad_id};
-    const treatment=await repo.resolveVerifiedReferralTreatment(evidence,database,cfg);
-    if(!treatment){totals.unresolved++;continue;}
+    const verified=await repo.resolveVerifiedReferralEvidence(evidence,database,cfg);
+    if(!verified?.treatment){totals.unresolved++;continue;}
     totals.resolvable++;
     if(apply){
-      if(await repo.fillMissingReferralTreatment({...evidence,treatment,expiredOnly:true},database))totals.updated++;
+      if(await repo.fillMissingReferralTreatment({...evidence,...verified,expiredOnly:true},database))totals.updated++;
       else totals.changedOrIneligible++;
     }
+  }
+  if(rows.length<limit){totals.complete=true;break;}
   }
   logger.log(JSON.stringify({mode:apply?"apply":"dry-run",...totals}));
   return totals;
