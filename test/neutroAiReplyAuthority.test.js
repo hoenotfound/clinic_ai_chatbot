@@ -1045,24 +1045,33 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.ok(end<src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end));
  assert.ok(src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end)<src.indexOf("const sendOutcome = await sendTrackedText(",end));
  const reply="Please ask our centre about the current price.";
- async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false}={}){
+ async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false}={}){
   let calls=0,reviews=0;
   const audit=authority.createReplyOverrideAudit(()=>{});
   const treatment="脉冲波调理";
-  const decision={type:"price",treatment,source:"customer_delivered_result_price",directDeliveredPriceReference:true,prices:[{name:"Main offer",price:"RM388"}]};
-  const promotions=[{name:"Pulse First Trial",linkedService:treatment,sendOnPriceQuery:true,caption:"首次体验优惠价 RM388",imageUrl:"https://example.test/price"}];
+  const promotions=[{name:"脉冲波调理 First Trial",linkedService:treatment,sendOnPriceQuery:true,
+    caption:"你可以上门来做个简查，我们的资深中医师会根据你的身体状况提供护理建议喔！\n\n【脉冲能量波】\n首次体验只需 RM388❗\n全身护理❗️\n可咨询身体线条管理、肌肉紧绷放松及日常养生护理。\n\n第一次护理后有机会感到放松或留意到外观上的变化，实际效果因人而异💚\n\n🎁 线上预约再送\n【艾灸桶疗程】\n\n⏰ 整套体验约2小时15分钟（包含线上预约赠送的艾灸桶护理）～\n⭐️ 中医师会根据需求加强指定部位的护理\n\n请问你平日还是周末比较方便呢？😊\n\n我们可以先帮你查看预约日期和时间喔❤️",
+    pricing:{offer:388,normal:688,currency:"MYR"},packages:[],imageUrl:"https://example.test/price",
+    validUntil:expired?"2000-01-01":null}];
   const verifiedPrice=require("../src/utils/verifiedPriceReply");
+  const mediaAuthority=require("../src/utils/finalPricingMediaAuthority");
   const facts={promotions,services:[{name:treatment}],serviceAliases:[]};
+  // Capture approved terms before the simulated expiry, as production does.
+  const approvalPromotions=promotions.map(p=>({...p,validUntil:null}));
+  const prices=verifiedPrice.verifiedPricesForService(treatment,approvalPromotions);
+  assert.equal(prices?.[0]?.price,"RM388");
+  const decision={type:"price",treatment,source:"customer_delivered_result_price",directDeliveredPriceReference:true,clarifiedPriceService:treatment,prices};
+  decision.packageTermsSnapshot=mediaAuthority.approvedPackageTermsSnapshot(decision,approvalPromotions);
   const currentText=mixed?"一次多少？在哪里？":"一次多少";
-  const reference=verified?verifiedPrice.ensureVerifiedPriceReply({...facts,customerText:currentText,reply:treatment,treatment,pricingDecision:decision,priceRequested:true,priceOnlyResponse:true,language:"zh",aiFirstReplyAuthority:true}).reply:reply;
+  const reference=verified?verifiedPrice.ensureVerifiedPriceReply({...facts,promotions:approvalPromotions,customerText:currentText,reply:treatment,treatment,pricingDecision:decision,priceRequested:true,priceOnlyResponse:true,language:"zh",aiFirstReplyAuthority:true}).reply:reply;
   const original="脉冲波调理 的首次体验价格是 RM388 😊";
   if(authored)audit.modelText(reference);
   if(modelCandidate)audit.modelText(original);
-  const config={...facts,businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:"enabled"};
+  const config={...facts,businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:mode};
   const ctx={naturalReplyAuthority:true,flagged:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,
-   reply:changedReference?reference+" 不限次数":reference,languageCheckedModelReply:modelCandidate?original:null,clinicConfig:config,approvedPricingDecision:verified?decision:stale?{treatment:"脉冲波调理",prices:[{name:"Main offer",price:"RM388"}]}:null,fixedAdFirstReply:exception?{reply}:null,
-   finalApprovedQuoteStatus:verified?require("../src/utils/finalPricingMediaAuthority").finalApprovedQuoteStatus:()=> "safe_unquoted",approvedPackagePricesCurrent:()=>verified&&!expired,bookingReady:false,twoTreatmentQuote:null,
-   ensureVerifiedPriceReply:verifiedPrice.ensureVerifiedPriceReply,reviewRequired:clinical,rm68CampaignContinuationTextOnly:false,staffPriceConflict:false,rejectedModelPricing:false,unresolvedAssessmentPrice:false,
+   reply:changedReference?reference+" 不限次数":wrongPrice?reference.replace("RM388","RM999"):wrongTrial?"脉冲波调理目前价格是 RM388":equivalent?original:reference,languageCheckedModelReply:modelCandidate?original:null,clinicConfig:config,approvedPricingDecision:verified?decision:stale?{treatment:"脉冲波调理",prices:[{name:"Main offer",price:"RM388"}]}:null,fixedAdFirstReply:exception?{reply}:null,
+   finalApprovedQuoteStatus:verified?require("../src/utils/finalPricingMediaAuthority").finalApprovedQuoteStatus:()=> "safe_unquoted",approvedPackagePricesCurrent:verified?mediaAuthority.approvedPackagePricesCurrent:()=>false,bookingReady:false,twoTreatmentQuote:null,
+   ensureVerifiedPriceReply:verifiedPrice.ensureVerifiedPriceReply,localizedPriceServiceName:verifiedPrice.localizedPriceServiceName,preserveVerifiedModelQuote:verifiedPrice.preserveVerifiedModelQuote,reviewRequired:clinical,rm68CampaignContinuationTextOnly:false,staffPriceConflict:false,rejectedModelPricing:false,unresolvedAssessmentPrice:false,
    hasClinicalMediaRisk:()=>unsafe,isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,
    verifiedPendingPriceAcknowledgment:require("../src/utils/verifiedPriceReply").verifiedPendingPriceAcknowledgment,
    guardUnfulfilledPriceQuote:require("../src/utils/verifiedPriceReply").guardUnfulfilledPriceQuote,
@@ -1076,8 +1085,9 @@ test("actual server final wording boundary holds backend output and never bypass
    naturalAppointmentReplyConflict:()=>null,unsupportedSlotLimitClaim:()=>false,validatedOrdinaryQuote:null,
    verifiedUnquotedPricingReply:null,originalModelReply:null,wasFirstMessage:false,
    contactsRepo:{setAiReviewAttention:async()=>{reviews++;return recorded?{ai_review_id:1}:null;}}};
+  if(correctionExhausted){for(let i=0;i<2;i++){try{await ctx.modelGetReply([],{});}catch{}}calls=0;}
   const result=await vm.runInNewContext("(async()=>{"+src.slice(start,end)+"\nreturn {reply};})()",ctx);
-  return {result,calls,reviews,ctx};
+  return {result,calls,reviews,ctx,decision,mediaAuthority,facts};
  }
  const unchanged=await run({authored:true});
  assert.equal(unchanged.result.reply,reply);assert.equal(unchanged.calls,0);assert.equal(unchanged.reviews,0);
@@ -1094,13 +1104,37 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.equal(invalid.result.reply,undefined);assert.equal(invalid.reviews,1);
  const notRecorded=await run({stale:true,recorded:false,regenerate:{structured:true,outcome:"normal",text:pending,details:{}}});
  assert.equal(notRecorded.result.reply,undefined);assert.equal(notRecorded.reviews,1);
- const recovered=await run({verified:true});
- assert.match(recovered.result.reply,/RM388/u);assert.equal(recovered.calls,1);assert.equal(recovered.reviews,0);
- assert.equal(recovered.ctx.priceQuery,true);
- const model=await run({verified:true,modelCandidate:true});
- assert.equal(model.result.reply,"脉冲波调理 的首次体验价格是 RM388 😊");assert.equal(model.calls,0);assert.equal(model.reviews,0);
- for(const options of [{unsafe:true},{takeover:true},{expired:true},{changedReference:true},{clinical:true},{mixed:true}]){
-   const blocked=await run({verified:true,...options});assert.equal(blocked.result.reply,undefined,JSON.stringify(options));
+ for(const mode of ["observe","enabled"]){
+   for(const options of [{},{equivalent:true},{correctionExhausted:true}]){
+     const recovered=await run({verified:true,mode,...options});
+     assert.match(recovered.result.reply,/RM388/u);assert.equal(recovered.calls,options.correctionExhausted?0:1);
+     assert.equal(recovered.reviews,0);assert.equal(recovered.ctx.priceQuery,true);
+     const plan=recovered.mediaAuthority.finalizePricingMediaAuthority({...recovered.facts,
+       authorityRequired:true,approvedDecision:recovered.decision,reply:recovered.result.reply,naturalReplyAuthority:true});
+     assert.equal(plan.quoteStatus,"quoted");assert.equal(plan.reason,null);assert.equal(plan.solicitedPricing,true);
+     const clinicConfig=require("../src/config/clinicConfig");
+     const trust=clinicConfig.trustAdminConfiguredContent;
+     try{
+       clinicConfig.trustAdminConfiguredContent=true;
+       const select=require("../src/utils/pricePromotionTrigger").resolvePricePromotionForReply;
+       const input={...recovered.facts,priceQuery:true,pricingDecision:plan.decision,aiPricingEnabled:true,
+         treatment:plan.decision.treatment,customerText:"一次多少",conversationHistory:[],resultMedia:[],
+         contactId:42,language:"zh",textSendSucceeded:true,wasPromoRecentlySent:async()=>false,
+         hasUnconfirmedMediaDelivery:async()=>false};
+       let skipReason;
+       const selected=await select({...input,onSkip:r=>skipReason=r});
+       assert.equal(selected?.packages?.length,1,skipReason);
+       assert.equal(selected.packages[0].imageUrl,"https://example.test/price");
+       assert.equal(await select({...input,textSendSucceeded:false}),null);
+       assert.equal(await select({...input,wasPromoRecentlySent:async()=>true}),null);
+       assert.equal(await select({...input,hasUnconfirmedMediaDelivery:async()=>true}),null);
+     }finally{clinicConfig.trustAdminConfiguredContent=trust;}
+   }
+   const model=await run({verified:true,mode,modelCandidate:true});
+   assert.equal(model.result.reply,"脉冲波调理 的首次体验价格是 RM388 😊");assert.equal(model.calls,0);assert.equal(model.reviews,0);
+   for(const options of [{unsafe:true},{takeover:true},{expired:true},{changedReference:true},{clinical:true},{mixed:true},{wrongPrice:true},{wrongTrial:true}]){
+     const blocked=await run({verified:true,mode,...options});assert.equal(blocked.result.reply,undefined,JSON.stringify(options));
+   }
  }
 });
 
