@@ -1,6 +1,7 @@
 const { pool } = require("./db");
 const { is131060RecoveryAssistantSql } = require("../utils/whatsapp131060RecoverySql");
 const { inferConfiguredServiceFromText } = require("../utils/serviceInterest");
+const { syncEnrichedReferralTreatment } = require("./whatsappFreeEntryReferralsRepo");
 
 const DEFAULT_ENRICHMENT_LEASE_MS = 5 * 60 * 1000;
 
@@ -607,6 +608,7 @@ async function markMetaEnrichmentSuccess(attributionId, details) {
       // the enriched ad. Conversation scoring can later replace the baseline
       // treatment interest when the customer explicitly switches services.
       const attributedTreatment = inferConfiguredServiceFromText(details.adName);
+      await syncEnrichedReferralTreatment(updated, details, client);
       if (details.campaignName || attributedTreatment) {
         await client.query(
           `UPDATE leads
