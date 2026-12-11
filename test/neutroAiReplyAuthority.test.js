@@ -1077,7 +1077,7 @@ test("actual server final wording boundary holds backend output and never bypass
    verifiedPendingPriceAcknowledgment:require("../src/utils/verifiedPriceReply").verifiedPendingPriceAcknowledgment,
    guardUnfulfilledPriceQuote:require("../src/utils/verifiedPriceReply").guardUnfulfilledPriceQuote,
    priceQuery:true,packageQuery:!semantic,serviceQuery:true,serviceQuerySource:"model",
-   modelPricingIntent:semantic?{structured:true,outcome:"normal",priceQuery:true,packageQuery:false,serviceQuery:true,treatment,...modelIntentOverride}:null,
+   aiPricingMode:"enabled",modelPricingIntent:semantic?{structured:true,outcome:"normal",priceQuery:true,packageQuery:false,serviceQuery:true,treatment,...modelIntentOverride}:null,
    recordPricingStage:(...args)=>pricingStages.push(args),
    verifiedAdOpeningUnavailable:false,canSendAutomatedReply:()=>!takeover,modelGetReply:audit.wrapModel(async()=>{calls++;if(verified&&!regenerate)throw Error("timeout");return regenerate;},x=>x),
    parseAiReplyResult:x=>x,finalizeModelOwnedWording:authority.finalizeModelOwnedWording,
@@ -1126,7 +1126,8 @@ test("actual server final wording boundary holds backend output and never bypass
    {modelIntentOverride:{treatment:"Other"}},{modelIntentOverride:{packageQuery:true}},
    {modelIntentOverride:{pricingStage:"subsequent_session"}},{clinical:true},
    {takeover:true},{expired:true},{wrongPrice:true},{wrongTrial:true},{changedReference:true},
-   {customerText:"什么价钱？在哪里？"},{customerText:"什么价钱，怎么做？"}]){
+   {customerText:"什么价钱？在哪里？"},{customerText:"什么价钱，怎么做？"},
+   {customerText:"什么价钱和需要多久"},{customerText:"什么价钱和需要几次"},{customerText:"How much and how long?",language:"en"},{customerText:"Berapa caj dan berapa lama?",language:"ms"}]){
    const held=await run({verified:true,semantic:true,customerText:"什么价钱",...options});
    assert.equal(held.result.reply,undefined,JSON.stringify(options));
  }

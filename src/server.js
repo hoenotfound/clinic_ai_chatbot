@@ -4635,7 +4635,7 @@ async function processIncomingMessage(
       // match for a normal structured price enquiry. Retain the standalone
       // path for independently approved legacy requests.
       const currentModelPriceIntent=typeof modelPricingIntent==="undefined"?null:modelPricingIntent;
-      const verifiedCurrentAmountRequest=Boolean(priceDecision&&
+      const verifiedCurrentAmountRequest=Boolean(aiPricingMode==="enabled"&&priceDecision&&
         currentModelPriceIntent?.structured===true&&currentModelPriceIntent.outcome==="normal"&&
         currentModelPriceIntent.priceQuery===true&&currentModelPriceIntent.packageQuery!==true&&
         currentModelPriceIntent.pricingStage!=="subsequent_session"&&currentModelPriceIntent.promotionOption==null&&
@@ -4653,7 +4653,7 @@ async function processIncomingMessage(
           fixedAdFirstReply||rm68CampaignContinuationTextOnly||staffPriceConflict||rejectedModelPricing||
           unresolvedAssessmentPrice||verifiedPricingNonPriceGuidance||locationFacts||hoursFacts||
           (!verifiedCurrentAmountRequest&&!require("./utils/customerEnquiryEvidence").isStandalonePriceQuestion(text))||
-          require("./utils/verifiedPriceReply").hasSeparateNonPriceEnquiry(text)||
+          require("./utils/verifiedPriceReply").hasAdditionalPriceFallbackQuestion(text)||
           isBusinessLocationQuestion(text)||require("./utils/verifiedPricingBusinessFacts").standaloneBusinessHoursQuestion(text)||
           details?.appointmentScheduling||details?.appointmentProposal||details?.appointmentPreference||
           hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isExplicitStaffRequest(text)||

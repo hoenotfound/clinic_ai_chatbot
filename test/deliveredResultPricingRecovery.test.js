@@ -190,3 +190,33 @@ test("delivered photo price context survives a neutral closing and longer verifi
    assert.equal(resolveDeliveredResultPrice(a),null,wording);
  }
 });
+
+
+test("final wording hold records verified pricing before the send plan exists",async()=>{
+ const vm=require("node:vm"),fs=require("node:fs");
+ const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=source.indexOf("    var pricingStageRecorded;");
+ const end=source.indexOf("    // No optional promotional",start);
+ assert.ok(start>0&&end>start);
+ assert.match(source,/recordPricingStage\(null,"final_non_model_wording_held","held_before_send"\)/);
+ const writes=[],a=fixture(),d=resolveDeliveredResultPrice(a);
+ const approval=resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:d});
+ assert.ok(approval.decision);
+ const ctx={hasCustomerRequestedPriceReply,text:a.customerText,clinicConfig:{aiPricingOfferEnquiriesEnabled:true},
+  staleModelPricing:false,priceQuery:true,packageQuery:false,pricingDecision:d,approvedPricingDecision:approval.decision,
+  twoTreatmentQuote:null,comboOfferDecision:null,shadowPriceException:null,scopedPackagePrice:null,numberedPricingSelection:null,
+  pricingDecisionAuditRepo:{recordDecision:async x=>writes.push(x)},contact:{id:1},savedInbound:{id:2},
+  aiPricingMode:"enabled",pricingApproval:approval,console:{warn(){}}};
+ // The real server has lexical sendOutcome and finalPricingPlan declarations
+ // below the hold. Explicitly exercise the temporal dead zone and idempotency.
+ await vm.runInNewContext("(async()=>{\n"+source.slice(start,end)+
+  '\nrecordPricingStage(null,"final_non_model_wording_held","held_before_send");'+
+  '\nrecordPricingStage(null,"final_non_model_wording_held","held_before_send");'+
+  '\nconst finalPricingPlan=null,sendOutcome=null;\n})()',ctx);
+ assert.equal(writes.length,1);assert.equal(writes[0].approved,true);
+ assert.equal(writes[0].treatment,approval.decision.treatment);
+ assert.equal(writes[0].replyStatus,"held_before_send");
+ assert.equal(writes[0].mediaStatus,"skipped");
+ assert.equal(writes[0].mediaReason,"final_non_model_wording_held");
+ assert.equal(writes[0].mediaPackagesSelected,0);
+});
