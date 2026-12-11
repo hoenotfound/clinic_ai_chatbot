@@ -120,6 +120,12 @@ export function createInboxLiveStartup({
 // Only skip a message fetch when the live event fully updates a row already
 // loaded in this thread. Summary/permission refreshes are never skipped.
 export function inboxEventNeedsMessageRefresh(payload, selectedId, messages) {
+  // The repository emits this exact marker only for read/name-only writes.
+  // Still reload the permission-checked summary, but not the message thread.
+  if (payload?.reason === "contact_state" && payload.inboxPresentationOnly === true &&
+      payload.message == null && payload.messageId == null &&
+      Number.isSafeInteger(Number(payload.contactId)) && Number(payload.contactId) > 0 &&
+      Number(payload.contactId) === Number(selectedId)) return false;
   if (payload?.reason !== "delivery_status" || payload.message != null ||
       !Number.isSafeInteger(Number(payload.contactId)) || Number(payload.contactId) <= 0 ||
       Number(payload.contactId) !== Number(selectedId) ||

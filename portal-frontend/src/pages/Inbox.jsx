@@ -1101,6 +1101,14 @@ export default function Inbox() {
     let pendingUnknownThreadChange = false;
     let pendingAttributionRefresh = false;
     let hiddenChanges = false;
+    let refreshInFlight = false;
+    let refreshStopped = false;
+
+    function hasPendingRefresh() {
+      return pendingContactIds.size > 0 || pendingUnknownConversationChange ||
+        pendingThreadIds.size > 0 || pendingUnknownThreadChange ||
+        pendingMessageMutation || pendingAttributionRefresh;
+    }
 
     function deferHiddenRefresh() {
       if (document.visibilityState !== "hidden") return false;
@@ -1151,59 +1159,71 @@ export default function Inbox() {
     }
 
     function schedulePendingRefresh() {
-      if (deferHiddenRefresh()) return;
+      if (refreshStopped || deferHiddenRefresh()) return;
+      // Events during an authorized read remain in the pending sets. Never
+      // launch overlapping summary/thread/attribution batches from SSE.
+      if (refreshInFlight) return;
       if (debounceTimer) clearTimeout(debounceTimer);
 
       debounceTimer = setTimeout(async () => {
         debounceTimer = null;
-        if (deferHiddenRefresh()) return;
-        const changedContacts = new Set(pendingContactIds);
-        const unknownOrRedacted = pendingUnknownConversationChange;
-        const unknownReason = pendingUnknownConversationReason;
-        const refreshMutation = pendingMessageMutation;
-        const changedThreads = new Set(pendingThreadIds);
-        const unknownThreadChange = pendingUnknownThreadChange;
-        const refreshAttribution = pendingAttributionRefresh;
-        pendingThreadIds.clear();
-        pendingUnknownThreadChange = false;
-        pendingAttributionRefresh = false;
-        pendingMessageMutation = false;
-        pendingContactIds.clear();
-        pendingUnknownConversationChange = false;
-        pendingUnknownConversationReason = "unknown_conversation_event";
-        debounceTimer = null;
+        if (refreshStopped || deferHiddenRefresh() || refreshInFlight) return;
+        refreshInFlight = true;
+        try {
+          const changedContacts = new Set(pendingContactIds);
+          const unknownOrRedacted = pendingUnknownConversationChange;
+          const unknownReason = pendingUnknownConversationReason;
+          const refreshMutation = pendingMessageMutation;
+          const changedThreads = new Set(pendingThreadIds);
+          const unknownThreadChange = pendingUnknownThreadChange;
+          const refreshAttribution = pendingAttributionRefresh;
+          pendingThreadIds.clear();
+          pendingUnknownThreadChange = false;
+          pendingAttributionRefresh = false;
+          pendingMessageMutation = false;
+          pendingContactIds.clear();
+          pendingUnknownConversationChange = false;
+          pendingUnknownConversationReason = "unknown_conversation_event";
+          debounceTimer = null;
 
-        const knownIds = knownSummaryRefreshIds(changedContacts);
-        if (!unknownOrRedacted && knownIds) {
-          try {
-            // Two or three named changes use small, individually authorized
-            // summaries instead of a repeated 2 MB full Inbox snapshot.
-            await Promise.all(knownIds.map(id => refreshConversationSummary(id)));
-          } catch {
-            // Recheck the full staff-visible set after a revoked assignment,
-            // deleted contact, backend failure or other missing summary.
-            await refreshConversations("summary_fallback");
+          const knownIds = knownSummaryRefreshIds(changedContacts);
+          if (!unknownOrRedacted && knownIds) {
+            try {
+              // Two or three named changes use small, individually authorized
+              // summaries instead of a repeated 2 MB full Inbox snapshot.
+              await Promise.all(knownIds.map(id => refreshConversationSummary(id)));
+            } catch {
+              // Recheck the full staff-visible set after a revoked assignment,
+              // deleted contact, backend failure or other missing summary.
+              await refreshConversations("summary_fallback");
+            }
+          } else if (unknownOrRedacted || changedContacts.size > 0) {
+            // A reconnect or redacted staff SSE MUST always recheck the full
+            // authorized list, even when known contacts also changed.
+            await refreshConversations(
+              unknownOrRedacted ? unknownReason : "multi_contact_event"
+            );
           }
-        } else if (unknownOrRedacted || changedContacts.size > 0) {
-          // A reconnect or redacted staff SSE MUST always recheck the full
-          // authorized list, even when known contacts also changed.
-          await refreshConversations(
-            unknownOrRedacted ? unknownReason : "multi_contact_event"
-          );
-        }
 
-        const currentId = selectedIdRef.current;
-        if (
-          currentId != null &&
-          (unknownThreadChange || changedThreads.has(Number(currentId)))
-        ) {
-          await refreshMessagesForContact(currentId, {refreshCurrent: refreshMutation});
-          if (unknownOrRedacted) {
-            await reconcileLoadedDeliveryStatuses(currentId);
+          if (refreshStopped) return;
+          const currentId = selectedIdRef.current;
+          if (
+            currentId != null &&
+            (unknownThreadChange || changedThreads.has(Number(currentId)))
+          ) {
+            await refreshMessagesForContact(currentId, {refreshCurrent: refreshMutation});
+            if (!refreshStopped && unknownOrRedacted) {
+              await reconcileLoadedDeliveryStatuses(currentId);
+            }
           }
-        }
-        if (currentId != null && refreshAttribution) {
-          await refreshAcquisitionContext(currentId);
+          if (!refreshStopped && currentId != null && refreshAttribution) {
+            await refreshAcquisitionContext(currentId);
+          }
+        } finally {
+          refreshInFlight = false;
+          // Exactly one trailing debounced batch for any changes received
+          // while awaiting the previous one, including redacted reconnects.
+          if (!refreshStopped && hasPendingRefresh()) schedulePendingRefresh();
         }
       }, REALTIME_DEBOUNCE_MS);
     }
@@ -1323,12 +1343,10 @@ export default function Inbox() {
         // Redacted or malformed signals are safe to recheck through the
         // permission-checked selected-contact endpoint only.
       }
-      if (document.visibilityState === "hidden") {
-        pendingAttributionRefresh = true;
-        schedulePendingRefresh();
-        return;
-      }
-      void refreshAcquisitionContext(currentId);
+      // Coalesce banner refreshes with pipeline/conversation batches, rather
+      // than opening another attribution request for each ad event.
+      pendingAttributionRefresh = true;
+      schedulePendingRefresh();
     }
 
     const startup = createInboxLiveStartup({
@@ -1349,6 +1367,7 @@ export default function Inbox() {
     document.addEventListener("visibilitychange", handleVisibilityChanged);
 
     return () => {
+      refreshStopped = true;
       startup.stop();
       if (debounceTimer) clearTimeout(debounceTimer);
       document.removeEventListener("visibilitychange", handleVisibilityChanged);

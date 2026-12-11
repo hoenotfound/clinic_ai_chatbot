@@ -11,6 +11,8 @@ const {
   createStaffWaitingAlertRunner,
   createStaffWaitingAlertService,
   createStaffWaitingChangeSignal,
+  createStaffWaitingScopedRunner,
+  findNextStaffWaitingDueAt,
   findWaitingStaffOwnedConversations,
   findStaffWaitingAndNextDue,
   isStillWaitingForStaff,
@@ -461,4 +463,68 @@ test("idle staff waiting wake uses one snapshot but a due alert refreshes the de
   assert.equal(scans,2);
   assert.equal(refreshes,1);
   assert.equal(sends,1);
+});
+
+test("staff waiting deadline queries bind only explicitly scoped contact IDs", async () => {
+  let calls=0;
+  const query=async(sql,params)=>{
+    calls++;
+    assert.match(sql,/c\.id = ANY\(\$2::integer\[\]\)/);
+    assert.match(sql,/c\.mode = 'human'/);
+    assert.match(sql,/a\.alert_type = 'staff_waiting'/);
+    assert.deepEqual(params,[10,[12,13]]);
+    return {rows:[{due_at:null}]};
+  };
+  assert.equal(await findNextStaffWaitingDueAt({contactIds:[12,13]},query),null);
+  for (const contactIds of [[],[0],["12"],[NaN],[2147483648]]) {
+    await assert.rejects(findNextStaffWaitingDueAt({contactIds},query),/Invalid staff waiting contact scope/);
+  }
+  assert.equal(calls,1);
+});
+
+test("scoped staff waiting wakes preserve other contacts' deadline and recover unknown changes", async()=>{
+  let time=Date.parse("2026-12-11T02:00:00Z");
+  const first=new Date(time+600000);
+  const later=new Date(time+900000);
+  const earlier=new Date(time+300000);
+  let globalCalls=0, scopedCalls=[], due=later;
+  const worker=createStaffWaitingScopedRunner({
+    now:()=>time,
+    runGlobal:async()=>({candidateCount:0,failedCount:0,nextDueAt:++globalCalls===1?first:null}),
+    findScopedDue:async({contactIds})=>{scopedCalls.push(contactIds);return due;}
+  });
+  assert.equal((await worker.run()).nextDueAt,first);
+  worker.record(12);worker.record(13);worker.record(12);
+  assert.equal((await worker.run()).nextDueAt,first);
+  assert.deepEqual(scopedCalls,[[12,13]]);
+  due=earlier;worker.record(14);
+  assert.equal((await worker.run()).nextDueAt,earlier);
+  assert.equal(globalCalls,1);
+  time+=300000;
+  worker.record(15);
+  await worker.run();
+  assert.equal(globalCalls,2,"a due deadline always uses the full authorized sweep");
+  worker.record(null);
+  await worker.run();
+  assert.equal(globalCalls,3);
+});
+
+test("changes arriving during scoped reads and read failures retain recovery",async()=>{
+  let globalCalls=0,scopes=[],fail=false,worker;
+  worker=createStaffWaitingScopedRunner({
+    runGlobal:async()=>{globalCalls++;return {candidateCount:0,failedCount:0,nextDueAt:null};},
+    findScopedDue:async({contactIds})=>{
+      scopes.push(contactIds);
+      if(fail)throw Error("read failed");
+      if(contactIds.includes(12))worker.record(13);
+      return null;
+    }
+  });
+  await worker.run();
+  worker.record(12);await worker.run();await worker.run();
+  assert.deepEqual(scopes,[[12],[13]]);
+  fail=true;worker.record(14);
+  await assert.rejects(worker.run(),/read failed/);
+  worker.record(15);await worker.run();
+  assert.equal(globalCalls,2);
 });

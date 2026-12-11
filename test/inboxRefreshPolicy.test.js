@@ -183,3 +183,13 @@ test("complete successful receipt updates avoid message reads only for an alread
   assert.equal(needs(event,11,[{id:42,role:"user"}]),true);
   assert.equal(needs({},11,rows),true,"redacted permission event must fetch");
 });
+
+test("verified read/name-only contact state does not reload the selected messages", async()=>{
+  const {inboxEventNeedsMessageRefresh:needs}=await policy();
+  const event={reason:"contact_state",contactId:11,inboxPresentationOnly:true};
+  assert.equal(needs(event,11,[]),false);
+  for(const change of [{contactId:null},{contactId:12},{inboxPresentationOnly:"true"},
+    {reason:"message"},{message:{id:42}},{messageId:42}]) {
+    assert.equal(needs({...event,...change},11,[]),true,JSON.stringify(change));
+  }
+});
