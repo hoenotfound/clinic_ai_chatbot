@@ -1003,7 +1003,7 @@ function start({env=process.env,run=runOnce,readNextDue=nextPotentialDueAt,
    pauseUntil:temporarySavingsUntil,
    run,readNextDue,database,env,events,createTimer,now,
    // Avoid the expensive multi-slot candidate search when no slot is due.
-   preflightDueHint:true,scopeEventHints:true,
+   preflightDueHint:true,scopeEventHints:true,batchRoutineMessageEvents:true,
    quietHoursPreflight:[
      CANDIDATES_SQL,RECHECK_SQL,EXTENDED_CANDIDATES_SQL,EXTENDED_RECHECK_SQL,
      generalSql.CANDIDATES_SQL,generalSql.RECHECK_SQL,

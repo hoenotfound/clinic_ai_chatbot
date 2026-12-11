@@ -3,7 +3,7 @@
 const test=require("node:test");
 const assert=require("node:assert/strict");
 const {
-  IDLE_RECHECK_MS,ERROR_RETRY_MS,DELIVERY_RECEIPT_WAKE_DELAY_MS,
+  IDLE_RECHECK_MS,ERROR_RETRY_MS,DELIVERY_RECEIPT_WAKE_DELAY_MS,ROUTINE_MESSAGE_WAKE_BATCH_MS,
   nextAllowedClinicTime,nextSecondaryDueDelay,
   quietHoursNextOpenHint,hasSecondaryClinicQuietHoursGuard,
   createSecondaryDueScheduler,measureSecondaryWorkerRun,
@@ -781,10 +781,12 @@ test("midnight inbound processing does not wait for secondary follow-up quiet ho
  scheduler.stop();
 });
 
-function scopedFixture({hint,run,initial="2026-12-08T02:00:00Z"}={}){
+function scopedFixture({hint,run,initial="2026-12-08T02:00:00Z",
+ batchRoutineMessageEvents=false,label="Secondary WhatsApp service followup scheduler"}={}){
  const clock=fakeClock(initial),events=fakeEvents(),reads=[],runs=[];
  const scheduler=createSecondaryDueScheduler({
-  label:"Secondary WhatsApp service followup scheduler",env:{WHATSAPP_SECONDARY_SENDER_KEY:"neutro_secondary",WHATSAPP_SECONDARY_DELIVERY_ONLY:"true"},database:{},events,
+  label,env:{WHATSAPP_SECONDARY_SENDER_KEY:"neutro_secondary",WHATSAPP_SECONDARY_DELIVERY_ONLY:"true"},database:{},events,
+  batchRoutineMessageEvents,
   createTimer:clock.createTimer,now:clock.now,preflightDueHint:true,scopeEventHints:true,
   readNextDue:async args=>{reads.push(args.contactIds??null);return hint?hint(args):{
    next_due_at:new Date(clock.now()+30*60*1000),has_overdue:false};},
@@ -910,4 +912,91 @@ test("legacy billing receipts retain sender-wide discovery even with a contact I
  assert.equal(secondaryEventContactId('conversation_changed',event,{
   WHATSAPP_SECONDARY_SENDER_KEY:'neutro_secondary',WHATSAPP_SECONDARY_DELIVERY_ONLY:'true',
  }),21);
+});
+
+test("routine secondary message batches are non-sliding and retain every changed contact",async()=>{
+ for(const label of ["Secondary WhatsApp service followup scheduler","Secondary WhatsApp marketing followup scheduler"]){
+  const f=scopedFixture({label,batchRoutineMessageEvents:true});
+  f.scheduler.start();await f.clock.advance(0);
+  const firstAt=f.clock.now()+ROUTINE_MESSAGE_WAKE_BATCH_MS;
+  f.events.publish("conversation_changed",{contactId:21,reason:"message"});
+  await Promise.resolve();await f.clock.advance(100);
+  f.events.publish("conversation_changed",{contactId:22,reason:"message_updated"});
+  await Promise.resolve();await f.clock.advance(100);
+  f.events.publish("conversation_changed",{contactId:21,reason:"message"});
+  await Promise.resolve();assert.equal(f.scheduler.state().dueAt,firstAt);
+  assert.deepEqual(f.reads,[null]);
+  await f.clock.advance(50);assert.deepEqual(f.reads,[null,[21,22]]);
+  f.scheduler.stop();
+ }
+});
+test("booking, opt-out, unknown events and config immediately supersede a routine batch",async()=>{
+ const f=scopedFixture({batchRoutineMessageEvents:true});
+ f.scheduler.start();await f.clock.advance(0);
+ for(const [topic,payload] of [
+  ["pipeline_changed",{contactId:22,reason:"appointment_set"}],
+  ["conversation_changed",{contactId:22,reason:"whatsapp_opt_out"}],
+  ["conversation_changed",{contactId:22,reason:"contact_state"}],
+  ["conversation_changed",{reason:"message"}],
+  ["config_changed",{contactId:22}],
+  ["secondary_followup_rules_changed",{}],
+ ]){
+  const before=f.reads.length;
+  f.events.publish("conversation_changed",{contactId:21,reason:"message"});
+  await Promise.resolve();
+  f.events.publish(topic,payload);await Promise.resolve();await f.clock.advance(0);
+  assert.equal(f.reads.length,before+1);
+  const scoped=topic!=="config_changed"&&topic!=="secondary_followup_rules_changed"&&payload.contactId;
+  assert.deepEqual(f.reads.at(-1),scoped?[21,22]:null);
+ }
+ f.scheduler.stop();
+});
+test("a genuine due time wins over the routine secondary batching window",async()=>{
+ const due=time("2026-12-08T02:00:01Z");
+ let globalReads=0;
+ const g=scopedFixture({batchRoutineMessageEvents:true,hint:async()=>({
+  next_due_at:new Date(due),has_overdue:++globalReads===2})});
+ g.scheduler.start();await g.clock.advance(0);await g.clock.advance(900);
+ g.events.publish("conversation_changed",{contactId:21,reason:"message"});
+ await Promise.resolve();assert.equal(g.scheduler.state().dueAt,due);
+ await g.clock.advance(100);assert.equal(g.reads[1],null);
+ assert.equal(g.runs.length,1);
+ g.scheduler.stop();
+});
+test("routine secondary events arriving during a read survive into the next batch",async()=>{
+ let release;
+ const blocked=new Promise(resolve=>release=resolve);
+ const f=scopedFixture({batchRoutineMessageEvents:true,hint:async({contactIds})=>{
+  if(contactIds?.includes(21))await blocked;
+  return {next_due_at:null,has_overdue:false};
+ }});
+ f.scheduler.start();await f.clock.advance(0);
+ f.events.publish("conversation_changed",{contactId:21,reason:"message"});
+ await Promise.resolve();
+ const running=f.clock.advance(ROUTINE_MESSAGE_WAKE_BATCH_MS);await Promise.resolve();
+ f.events.publish("conversation_changed",{contactId:22,reason:"message_updated"});
+ await Promise.resolve();release();await running;
+ await f.clock.advance(ROUTINE_MESSAGE_WAKE_BATCH_MS);
+ assert.deepEqual(f.reads,[null,[21],[22]]);
+ f.scheduler.stop();
+});
+test("routine message batching leaves signed receipt delay and scope intact",async()=>{
+ const f=scopedFixture({batchRoutineMessageEvents:true});
+ f.scheduler.start();await f.clock.advance(0);
+ const due=f.clock.now()+DELIVERY_RECEIPT_WAKE_DELAY_MS;
+ f.events.publish("conversation_changed",{contactId:21,reason:"delivery_status"});
+ await Promise.resolve();assert.equal(f.scheduler.state().dueAt,due);
+ await f.clock.advance(1000);
+ f.events.publish("conversation_changed",{contactId:22,reason:"delivery_status"});
+ await Promise.resolve();assert.equal(f.scheduler.state().dueAt,due);
+ await f.clock.advance(2000);assert.deepEqual(f.reads,[null,[21,22]]);
+ f.scheduler.stop();
+});
+test("secondary message scope overflow falls back to an immediate global hint",async()=>{
+ const f=scopedFixture({batchRoutineMessageEvents:true});
+ f.scheduler.start();await f.clock.advance(0);
+ for(let id=1;id<=101;id++)f.events.publish("conversation_changed",{contactId:id,reason:"message"});
+ await Promise.resolve();await f.clock.advance(0);
+ assert.deepEqual(f.reads,[null,null]);
+ f.scheduler.stop();
 });

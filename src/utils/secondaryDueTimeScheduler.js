@@ -20,6 +20,9 @@ const BACKLOG_RECHECK_MS = 10 * 1000;
 // but multiple status ticks need only one short deferred check. Booking,
 // opt-out, new messages and rule changes still wake immediately.
 const DELIVERY_RECEIPT_WAKE_DELAY_MS = 3 * 1000;
+// A bounded, non-sliding window for routine known-contact message changes.
+// Never defer an existing due time, booking, opt-out, rule or unknown wake.
+const ROUTINE_MESSAGE_WAKE_BATCH_MS = 250;
 const CLINIC_UTC_OFFSET_MS = 8 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -215,7 +218,7 @@ function createSecondaryDueScheduler({
   database, createTimer = createAdaptiveWorkerTimer,
   now = Date.now, logger = console, preflightDueHint = false,
   quietHoursPreflight = false, scopeEventHints = false,
-  pauseUntil = () => null,
+  batchRoutineMessageEvents = false, pauseUntil = () => null,
 } = {}) {
   if (typeof run !== "function" || typeof readNextDue !== "function" ||
       typeof events?.subscribe !== "function") {
@@ -230,6 +233,8 @@ function createSecondaryDueScheduler({
   const coalescedWake = createCoalescedImmediateWake(() => wake(0));
   const coalescedReceiptWake = createCoalescedImmediateWake(
     () => wake(DELIVERY_RECEIPT_WAKE_DELAY_MS));
+  const coalescedRoutineMessageWake = createCoalescedImmediateWake(
+    () => wake(ROUTINE_MESSAGE_WAKE_BATCH_MS));
   const lane = label === "Secondary WhatsApp marketing followup scheduler"
     ? "secondary_marketing" : "secondary_service";
   function recordDecision(decision) {
@@ -243,10 +248,12 @@ function createSecondaryDueScheduler({
       if (type === "conversation_changed") recordPresentationWakeSkip(lane, payload);
       return;
     }
+    const id = scopeEventHints ? secondaryEventContactId(type, payload, env) : null;
     if (scopeEventHints) {
-      const id = secondaryEventContactId(type, payload, env);
-      if (id === null || pendingContacts.size >= 100) pendingGlobal = true;
-      else pendingContacts.add(id);
+      if (id === null || (pendingContacts.size >= 100 && !pendingContacts.has(id))) {
+        pendingGlobal = true;
+        pendingContacts.clear();
+      } else if (!pendingGlobal) pendingContacts.add(id);
     }
     const statusOnly = type === "conversation_changed" &&
       payload?.reason === "delivery_status";
@@ -256,7 +263,16 @@ function createSecondaryDueScheduler({
     // Only the independently opted-in Neutro failure wake changes timing.
     const fastFailure = env?.NEUTRO_SECONDARY_RECEIPT_FAST_FAILURE_ENABLED === "true" &&
       statusOnly && payload?.deliveryStatus === "failed";
-    const signal = !statusOnly || fastFailure ? coalescedWake : coalescedReceiptWake;
+    // Only ordinary message events with a trustworthy contact scope use
+    // this brief grouping window. Unknown scope, bookings, opt-outs, staff
+    // ownership, config/rules and fast-failure signals remain immediate.
+    // The adaptive timer keeps the earliest absolute deadline, including
+    // during an active scan, so continuing traffic cannot slide the window.
+    const routineMessage = batchRoutineMessageEvents && id !== null && !pendingGlobal &&
+      type === "conversation_changed" &&
+      (payload?.reason === "message" || payload?.reason === "message_updated");
+    const signal = statusOnly && !fastFailure ? coalescedReceiptWake
+      : routineMessage ? coalescedRoutineMessageWake : coalescedWake;
     const queued = signal();
     if (statusOnly && !queued) recordDecision("receipt_coalesced");
     recordWorkerWake(lane, type, payload,
@@ -389,7 +405,7 @@ function createSecondaryDueScheduler({
 
 module.exports = {
   IDLE_RECHECK_MS, ERROR_RETRY_MS, BACKLOG_RECHECK_MS,
-  DELIVERY_RECEIPT_WAKE_DELAY_MS,
+  DELIVERY_RECEIPT_WAKE_DELAY_MS, ROUTINE_MESSAGE_WAKE_BATCH_MS,
   deriveSecondaryPotentialDueSql, nextAllowedClinicTime,
   hasSecondaryClinicQuietHoursGuard, quietHoursNextOpenHint,
   validSecondaryDueHint, noPotentialDueNow, nextSecondaryDueDelay,
