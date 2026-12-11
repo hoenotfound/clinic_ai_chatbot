@@ -32,17 +32,17 @@ test("new unresolved genuine ad referral resolves exact enriched origin before c
   queries.push({sql,params});
   if(sql.includes("AS exact_names"))return {rows:[{exact_names:["小颜术 5"],cached_name:"骨盆 1"}]};
   return {rowCount:1,rows:[{origin_message_id:88}]};
- }};
+ },async connect(){return {...this,release(){}}}};
  assert.equal(await repo.recordIfQualifying(7,88,{source:"meta_ads",sourceType:"ad",adId:"120246874108890540",headline:"1次就能看到明显效果✨"},database),true);
- assert.equal(queries.length,3);
+ assert.equal(queries.length,6);
  assert.deepEqual(queries[0].params,[88,7,null,"120246874108890540","1次就能看到明显效果✨",null]);
- assert.match(queries[1].sql,/a\.first_message_id=\$1/);
- assert.match(queries[1].sql,/l\.contact_id=\$2/);
- assert.match(queries[1].sql,/a\.meta_ad_id=\$3/);
- assert.deepEqual(queries[1].params,[88,7,"120246874108890540"]);
- assert.match(queries[2].sql,/NULLIF\(BTRIM\(r\.treatment_interest\),''\) IS NULL/);
- assert.deepEqual(queries[2].params,[88,7,"120246874108890540","3D 小颜术",false]);
- assert.doesNotMatch(queries[2].sql,/SET ad_name|UPDATE leads|INSERT INTO messages/);
+ assert.match(queries[3].sql,/a\.first_message_id=\$1/);
+ assert.match(queries[3].sql,/l\.contact_id=\$2/);
+ assert.match(queries[3].sql,/a\.meta_ad_id=\$3/);
+ assert.deepEqual(queries[3].params,[88,7,"120246874108890540"]);
+ assert.match(queries[4].sql,/NULLIF\(BTRIM\(r\.treatment_interest\),''\) IS NULL/);
+ assert.deepEqual(queries[4].params,[88,7,"120246874108890540","3D 小颜术",false,"enriched"]);
+ assert.doesNotMatch(queries[4].sql,/SET ad_name|UPDATE leads|INSERT INTO messages/);
 });
 test("cache fallback supports a new ad click without first-touch attribution and fails closed on conflicts",()=>{
  for(const [evidence,expected] of [
@@ -61,15 +61,18 @@ test("verified enrichment updates only the corresponding WhatsApp referral",asyn
  const a={source:"meta_ads",channel:"whatsapp",lead_id:9,first_message_id:88,meta_ad_id:"300"};
  const d={adId:"300",adName:"小颜术 5"};
  assert.equal(await repo.syncEnrichedReferralTreatment(a,d,database,config),true);
- assert.deepEqual(queries[0].params,[9,88,"300","3D 小颜术"]);
- assert.match(queries[0].sql,/l\.contact_id=r\.contact_id/);
- assert.match(queries[0].sql,/r\.origin_message_id=\$2 AND r\.meta_ad_id=\$3/);
- assert.match(queries[0].sql,/NULLIF\(BTRIM\(r\.treatment_interest\),''\) IS NULL/);
+ assert.deepEqual(queries[0].params,[88]);
+ assert.deepEqual(queries[1].params,[9,88,"300","3D 小颜术","enriched"]);
+ assert.match(queries[1].sql,/l\.contact_id=r\.contact_id/);
+ assert.match(queries[1].sql,/r\.origin_message_id=\$2 AND r\.meta_ad_id=\$3/);
+ assert.match(queries[1].sql,/NULLIF\(BTRIM\(r\.treatment_interest\),''\) IS NULL/);
  for(const change of [{channel:"messenger"},{first_message_id:null},{meta_ad_id:"301"},{source:"organic"}])
   assert.equal(await repo.syncEnrichedReferralTreatment({...a,...change},d,database,config),false);
- assert.equal(await repo.syncEnrichedReferralTreatment(a,{...d,adName:"generic headline"},database,config),false);
+ assert.equal(await repo.syncEnrichedReferralTreatment(a,{...d,adName:"generic headline"},database,config),true);
+ assert.deepEqual(queries[3].params,[9,88,"300",null,"conflict"]);
+ assert.match(queries[3].sql,/r\.treatment_source='cache'/);
  assert.equal(await repo.syncEnrichedReferralTreatment(a,d,database,{...config,businessName:"Other clinic"}),false);
- assert.equal(queries.length,1);
+ assert.equal(queries.length,4);
 });
 test("known headline and duplicate inbound never repeat verified metadata lookups",async t=>{
  installConfig(t);
@@ -84,7 +87,7 @@ test("known headline and duplicate inbound never repeat verified metadata lookup
 test("failed optional ad lookup preserves verified referral insertion",async t=>{
  installConfig(t);
  let calls=0;
- const database={async query(){if(++calls===1)return {rowCount:1};throw Error("unavailable")}};
+ const database={async query(){calls++;return {rowCount:1}},async connect(){calls++;throw Error("unavailable")}};
  assert.equal(await repo.recordIfQualifying(7,88,{source:"meta_ads",sourceType:"ad",adId:"300",headline:"generic"},database),true);
  assert.equal(calls,2);
 });
@@ -99,12 +102,33 @@ test("historical repair is dry-run by default and write-time cutoff is mandatory
   return {rowCount:1};
  }};
  const logger={log(){}};
- assert.deepEqual(await backfill({database,logger}),{examined:1,resolvable:1,updated:0,unresolved:0,changedOrIneligible:0});
+ assert.deepEqual(await backfill({database,logger}),{examined:1,resolvable:1,updated:0,unresolved:0,changedOrIneligible:0,pages:1,complete:true});
  assert.equal(queries.some(q=>/UPDATE /.test(q.sql)),false);
  assert.match(queries[1].sql,/r\.recorded_at < NOW\(\)-INTERVAL '8 days'/);
  queries.length=0;
  assert.equal((await backfill({database,logger,apply:true})).updated,1);
  assert.match(queries[3].sql,/r\.recorded_at < NOW\(\)-INTERVAL '8 days'/);
  assert.match(queries[3].sql,/COALESCE\(m\.source_created_at,m\.created_at\)<NOW\(\)-INTERVAL '8 days'/);
- assert.deepEqual(queries[3].params,[88,7,"300","3D 小颜术",true]);
+ assert.deepEqual(queries[3].params,[88,7,"300","3D 小颜术",true,"cache"]);
+});
+
+test("backfill moves past unresolved full pages and reports completion",async()=>{
+ const {backfill}=require("../scripts/backfillVerifiedReferralTreatment");
+ const cursors=[];
+ const database={async query(sql,params){
+  if(sql.includes("SELECT data FROM clinic_config"))return {rows:[{data:config}]};
+  if(sql.includes("SELECT r.origin_message_id,r.contact_id,r.meta_ad_id")){
+    cursors.push(params[1]);
+    return {rows:params[1]>100?[{origin_message_id:100,contact_id:7,meta_ad_id:"300"}]:
+      params[1]>99?[{origin_message_id:99,contact_id:7,meta_ad_id:"301"}]:[]};
+  }
+  if(sql.includes("AS exact_names"))return {rows:[{exact_names:[],cached_name:params[2]==="301"?"小颜术 5":"unknown"}]};
+  throw Error("dry-run must never write");
+ }};
+ const totals=await backfill({database,limit:1,logger:{log(){}}});
+ assert.deepEqual(cursors,[2147483648,100,99]);
+ assert.equal(totals.examined,2);
+ assert.equal(totals.unresolved,1);
+ assert.equal(totals.resolvable,1);
+ assert.equal(totals.complete,true);
 });
