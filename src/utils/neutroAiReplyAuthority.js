@@ -66,8 +66,8 @@ function groundedClinicalFactQuestion(sentence,lang,context,current){
   if(!hasClinicalMediaRisk(current)||isActiveSafetyConcern(current)||isExplicitStaffRequest(current))return false;
   const value=String(sentence||"").trim();
   const size={
-    zh:/^(?:想)?(?:请问|請問)?(?:如果知道的话[，,]\s*)?(?:目前|现在|現在)?\s*([\p{Script=Han}]{2,10})\s*(?:的)?(?:大约|大約|大概)?(?:有多大|多大|大小是多少)(?:呢|吗|嗎|呀)?$/u,
-    en:/^(?:(?:may i ask|could you share|could you tell us) )?(?:(?:what is the (?:approximate )?size of|how (?:large|big) is) (?:the )?([\p{L} -]{2,45}))(?:,? if known)?$/iu,
+    zh:/^(?:想)?(?:请问|請問)?(?:如果知道的话[，,]\s*)?(?:目前|现在|現在)?\s*([\p{Script=Han}]{2,10}?)\s*(?:的)?(?:大约|大約|大概)?(?:有多大|多大|大小是多少)(?:呢|吗|嗎|呀)?$/u,
+    en:/^(?:(?:may i ask|could you share|could you tell us) )?(?:(?:what is the (?:approximate )?size of|how (?:large|big) is) (?:the )?([\p{L} -]{2,45}?))(?:,? if known)?$/iu,
     ms:/^(?:boleh saya tahu )?(?:berapa (?:anggaran )?saiz|sebesar mana) ([\p{L} -]{2,45}?)(?:,? jika diketahui)?$/iu
   }[lang]?.exec(value);
   const doctor={
