@@ -61,6 +61,9 @@ test("AI excludes cancelled and pending-unsent pricing messages from both histor
     { id: 5, role: "assistant", content: "Unknown", delivery_status: "unknown" },
     { id: 6, role: "assistant", content: "Follow-up 3 testimonial", delivery_status: "delivered" },
     { id: 7, role: "assistant", content: "Actual price sent", pricing_reminder_anchor_id: 44, delivery_status: "sent" },
+    { id: 8, role: "assistant", content: "Queued RM388", pricing_reminder_anchor_id: 44, delivery_status: "queued" },
+    { id: 9, role: "assistant", content: "Pending but unsent", pricing_reminder_anchor_id: 44, delivery_status: "pending" },
+    { id: 10, role: "assistant", content: "Accepted price", pricing_reminder_anchor_id: 44, delivery_status: "pending", whatsapp_message_id:"wamid.accepted" },
   ];
   messagesRepo.getMessagePageForContact = async () => ({ rows, hasMore: false });
   messagesRepo.getMessagesForContact = async () => rows;
@@ -68,8 +71,9 @@ test("AI excludes cancelled and pending-unsent pricing messages from both histor
     { role:"user", content:"How much?" },
     { role:"assistant", content:"Follow-up 3 testimonial" },
     { role:"assistant", content:"Actual price sent" },
+    { role:"assistant", content:"Accepted price" },
   ];
-  assert.deepEqual(await conversationStore.getHistoryForContact(42,{throughMessageId:7}),expected);
+  assert.deepEqual(await conversationStore.getHistoryForContact(42,{throughMessageId:10}),expected);
   assert.deepEqual(await conversationStore.getHistoryForContact(42),expected);
 });
 
@@ -83,7 +87,8 @@ test("AI history SQL excludes unsent pricing claims before loading the 20-messag
   assert.deepEqual(messages,[]);
   assert.match(sql,/NOT IN \('failed', 'unknown', 'cancelled'\)/);
   assert.match(sql,/pricing_reminder_anchor_id IS NOT NULL/);
-  assert.match(sql,/delivery_status IS NULL OR delivery_status = 'cancelled'/);
+  assert.match(sql,/delivery_status IS NULL OR delivery_status = 'cancelled' OR delivery_status = 'queued'/);
+  assert.match(sql,/delivery_status = 'pending' AND whatsapp_message_id IS NULL/);
 });
 
 
@@ -214,4 +219,17 @@ test("only current promotion lookups retain the bounded 30-day history",async t=
  const mutated=await conversationStore.getPricingHistoryForContact(11,{throughMessageId:3,currentPromotionEnquiry:true,includeOrdinaryHistory:true});
  assert.equal(mutated.currentPromotionHistory,null);
  assert.equal(mutated.ordinaryHistory.length,1);
+});
+
+test("pricing-only history excludes unsent queued and pending price claims without losing customer context",async t=>{
+  const stamp=new Date().toISOString();
+  t.mock.method(messagesRepo,"getMessagePageForContact",async()=>({hasMore:false,rows:[
+    {id:1,role:"user",content:"骨盆调理",created_at:stamp},
+    {id:2,role:"assistant",content:"RM388",created_at:stamp,pricing_reminder_anchor_id:1,delivery_status:"queued"},
+    {id:3,role:"assistant",content:"RM268",created_at:stamp,pricing_reminder_anchor_id:1,delivery_status:"pending"},
+    {id:4,role:"assistant",content:"Assessment first",created_at:stamp,delivery_status:"delivered"},
+    {id:5,role:"user",content:"多少钱",created_at:stamp}
+  ]}));
+  const history=await conversationStore.getPricingHistoryForContact(1,{throughMessageId:5});
+  assert.deepEqual(history.map(x=>x.content),["骨盆调理","Assessment first","多少钱"]);
 });
