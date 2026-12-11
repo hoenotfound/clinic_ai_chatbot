@@ -75,6 +75,7 @@ function resolveRecentPricingTreatment(candidate,customerTexts,config=clinicConf
 
   let chosen=named.size===1?[...named][0]:null;
   if(!chosen){
+    if(candidate.ad_treatment_source==="conflict")return {service:null,reason:"conflicting_ad_treatment"};
     const fromAd=new Set([
       candidate.ad_treatment_interest,
       inferConfiguredServiceFromText(candidate.ad_name,{services,serviceAliases:aliases}),
