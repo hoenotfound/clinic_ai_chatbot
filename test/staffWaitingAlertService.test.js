@@ -12,6 +12,8 @@ const {
   createStaffWaitingAlertService,
   createStaffWaitingChangeSignal,
   createStaffWaitingScopedRunner,
+  staffWaitingEligibilityEventContactId,
+  STAFF_WAITING_RECOVERY_MS,
   findNextStaffWaitingDueAt,
   findWaitingStaffOwnedConversations,
   findStaffWaitingAndNextDue,
@@ -527,4 +529,30 @@ test("changes arriving during scoped reads and read failures retain recovery",as
   await assert.rejects(worker.run(),/read failed/);
   worker.record(15);await worker.run();
   assert.equal(globalCalls,2);
+});
+
+test("staff waiting recovers hourly even without a known waiting contact",async()=>{
+  let time=Date.parse("2026-12-11T02:00:00Z"),globalCalls=0,scopedCalls=0;
+  const worker=createStaffWaitingScopedRunner({
+    now:()=>time,
+    runGlobal:async()=>{globalCalls++;return {candidateCount:0,failedCount:0,nextDueAt:null};},
+    findScopedDue:async()=>{scopedCalls++;return null;}
+  });
+  const first=await worker.run();
+  assert.equal(Date.parse(first.recoveryDueAt),time+STAFF_WAITING_RECOVERY_MS);
+  time+=STAFF_WAITING_RECOVERY_MS-1000;worker.record(12);
+  assert.equal(Date.parse((await worker.run()).recoveryDueAt),Date.parse(first.recoveryDueAt));
+  assert.equal(scopedCalls,1);
+  time+=1000;worker.record(13);
+  assert.equal(Date.parse((await worker.run()).recoveryDueAt),time+STAFF_WAITING_RECOVERY_MS);
+  assert.equal(globalCalls,2);assert.equal(scopedCalls,1);
+});
+test("persisted ad event retains scope or falls back globally",()=>{
+  assert.equal(staffWaitingEligibilityEventContactId({contactId:12}),12);
+  for(const payload of [undefined,{}, {contactId:"12"}, {contactId:-1},{contactId:NaN}])
+    assert.equal(staffWaitingEligibilityEventContactId(payload),null);
+});
+test("malformed deadline rows do not silently discard pending work",async()=>{
+  for(const rows of [[],[{}],[{due_at:"bad"}]])
+    await assert.rejects(findNextStaffWaitingDueAt({contactIds:[12]},async()=>({rows})),/Invalid staff waiting deadline/);
 });

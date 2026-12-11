@@ -483,7 +483,7 @@ async function installApi(page, {
       const delayed = delayedSummaryReplies.shift();
       if (delayed) {
         await new Promise((resolve) => setTimeout(resolve, delayed.ms));
-        return fulfill(route, delayed.snapshot);
+        return fulfill(route, delayed.snapshot, delayed.status || 200);
       }
       const contact = conversations.find((item) =>
         Number(item.contact_id) === Number(summaryMatch[1]));
@@ -705,7 +705,7 @@ async function installApi(page, {
     getListFetches: () => listFetches,
     getSummaryFetches: () => summaryFetches,
     queueDelayedList: (snapshot, ms) => delayedFullReplies.push({ snapshot, ms }),
-    queueDelayedSummary: (snapshot, ms) => delayedSummaryReplies.push({ snapshot, ms }),
+    queueDelayedSummary: (snapshot, ms, status = 200) => delayedSummaryReplies.push({ snapshot, ms, status }),
     getMessages: (contactId) => messagesByContact.get(Number(contactId)) || [],
     getConversations: () => conversations,
   };
@@ -1926,4 +1926,49 @@ test('hidden Inbox preserves a queued read and catches missed events on reconnec
  await expect(thread.getByText('Edit missed during disconnection',{exact:true})).toBeVisible();
  expect(apiState.getListFetches()).toBe(beforeReconnect+1);
  expectNoUnexpectedApi(apiState);
+});
+
+test("slow summary preserves later events without overlapping refreshes",async({page})=>{
+  const apiState=await installApi(page);
+  await page.goto("/inbox");await openInboxConversation(page);
+  const before=apiState.getSummaryFetches();
+  apiState.queueDelayedSummary(apiState.getConversations()[0],1200);
+  await emitRealtime(page,{contactId:101,reason:"contact_state"});
+  await expect.poll(()=>apiState.getSummaryFetches()).toBe(before+1);
+  apiState.addMessage(101,inboundMessage({id:3,content:"Arrived during slow summary"}));
+  await page.evaluate(()=>{for(let i=0;i<5;i++)window.__realtimeMediaTest.emit("conversation_changed",{contactId:101,reason:"message"});});
+  await page.waitForTimeout(350);expect(apiState.getSummaryFetches()).toBe(before+1);
+  await expect(page.getByRole("region",{name:"Conversation with Alex Customer"}).getByText("Arrived during slow summary",{exact:true})).toBeVisible();
+  await expect.poll(()=>apiState.getSummaryFetches()).toBe(before+2);
+  expectNoUnexpectedApi(apiState);
+});
+test("failed summary waits for sibling before authorized fallback",async({page})=>{
+  const second=conversation({contactId:202,name:"Bella Customer"});
+  const apiState=await installApi(page,{initialConversations:[conversation(),second]});
+  await page.goto("/inbox");await openInboxConversation(page);
+  const beforeList=apiState.getListFetches(),beforeSummary=apiState.getSummaryFetches();
+  apiState.queueDelayedSummary({error:"temporary unavailable"},0,503);
+  apiState.queueDelayedSummary(second,1200);
+  apiState.addMessage(101,inboundMessage({id:3,content:"Recovered after partial failure"}));
+  await page.evaluate(()=>{const emit=window.__realtimeMediaTest.emit;
+    emit("conversation_changed",{contactId:101,reason:"message"});
+    emit("conversation_changed",{contactId:202,reason:"message"});
+  });
+  await expect.poll(()=>apiState.getSummaryFetches()).toBe(beforeSummary+2);
+  await page.waitForTimeout(300);expect(apiState.getListFetches()).toBe(beforeList);
+  await expect.poll(()=>apiState.getListFetches()).toBe(beforeList+1);
+  await expect(page.getByRole("region",{name:"Conversation with Alex Customer"}).getByText("Recovered after partial failure",{exact:true})).toBeVisible();
+  expectNoUnexpectedApi(apiState);
+});
+test("hidden read/name changes refresh summary without message reads",async({page})=>{
+  const apiState=await installApi(page);
+  await page.goto("/inbox");await openInboxConversation(page);
+  const before=apiState.getMessageFetchCount(101),summary=apiState.getSummaryFetches();
+  await setInboxVisibility(page,"hidden");
+  await emitRealtime(page,{contactId:101,reason:"contact_state",inboxPresentationOnly:true});
+  await page.waitForTimeout(350);expect(apiState.getSummaryFetches()).toBe(summary);
+  await setInboxVisibility(page,"visible");
+  await expect.poll(()=>apiState.getSummaryFetches()).toBe(summary+1);
+  await page.waitForTimeout(350);expect(apiState.getMessageFetchCount(101)).toBe(before);
+  expectNoUnexpectedApi(apiState);
 });

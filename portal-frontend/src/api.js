@@ -1,3 +1,5 @@
+import { withInboxReadTimeout } from "./utils/inboxRefreshPolicy.js";
+
 const BASE = "/api";
 
 // Only one volatile, per-tab snapshot. Do not persist patient summaries in
@@ -33,6 +35,10 @@ async function request(path, options = {}) {
   }
 
   return res.json();
+}
+
+function inboxRead(path, options = {}) {
+  return withInboxReadTimeout(signal => request(path, { ...options, signal }));
 }
 
 async function listInboxConversations(refreshReason = "other") {
@@ -96,7 +102,7 @@ async function listInboxConversationsPage({
     assignment:filters.assignment||"all",replyWindow:filters.replyWindow||"all",
     treatment:filters.treatment||"all",query:filters.query||"",
   });
-  const result=await request("/conversations?"+params.toString(),{
+  const result=await inboxRead("/conversations?"+params.toString(),{
     cache:"no-store",
     headers:{"Content-Type":"application/json","X-Inbox-Refresh-Reason":reason},
   });
@@ -158,7 +164,7 @@ export const api = {
   listConversations: listInboxConversations,
   listConversationsPage: listInboxConversationsPage,
   getConversationSummary: (contactId, includeArchived = false) =>
-    request(`/conversations/${encodeURIComponent(contactId)}/summary${includeArchived ? "?includeArchived=true" : ""}`),
+    inboxRead(`/conversations/${encodeURIComponent(contactId)}/summary${includeArchived ? "?includeArchived=true" : ""}`),
   searchConversationDirectory: (term) =>
     request(`/conversations/directory-search?q=${encodeURIComponent(term)}`),
   getSecondaryFollowUpRules: () => request("/whatsapp-secondary-followups"),
@@ -174,7 +180,7 @@ export const api = {
   resolveAiReview: (contactId, reviewId) =>
     request(`/conversations/${contactId}/reviews/${reviewId}/resolve`, { method: "PATCH" }),
   getConversationAttribution: (contactId) =>
-    request(`/conversations/${contactId}/attribution`),
+    inboxRead(`/conversations/${contactId}/attribution`),
   getMessages: (
     contactId,
     { includeMedia = false, limit = 50, beforeId = null, afterId = null, includeMutationNotices = false } = {}
@@ -185,10 +191,10 @@ export const api = {
     if (beforeId != null) params.set("beforeId", String(beforeId));
     if (afterId != null) params.set("afterId", String(afterId));
     if (includeMutationNotices) params.set("includeMutationNotices", "true");
-    return request(`/conversations/${contactId}/messages?${params.toString()}`);
+    return inboxRead(`/conversations/${contactId}/messages?${params.toString()}`);
   },
   getMessageUpdates: (contactId, messageIds) =>
-    request(`/conversations/${contactId}/messages/updates?ids=${messageIds.join(",")}`),
+    inboxRead(`/conversations/${contactId}/messages/updates?ids=${messageIds.join(",")}`),
   messageMediaUrl: (contactId, messageId) =>
     `${BASE}/conversations/${contactId}/messages/${messageId}/media`,
   sendMessage: (contactId, text, replyToMessageId = null) =>
@@ -260,7 +266,7 @@ export const api = {
       headers: { "Content-Type": "application/json", ...(requestId ? { "X-Inbox-Request-Id": requestId } : {}) },
     }),
   getMessageDeliveryStatuses: (contactId, messageIds) =>
-    request(`/conversations/${contactId}/messages/delivery-statuses`, {
+    inboxRead(`/conversations/${contactId}/messages/delivery-statuses`, {
       method: "POST",
       body: JSON.stringify({ messageIds }),
     }),

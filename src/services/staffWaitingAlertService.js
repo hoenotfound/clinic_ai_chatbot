@@ -23,6 +23,8 @@ const STAFF_WAITING_MINUTES = 10;
 // Retained as the retry delay/export. Normal operation sleeps until the next
 // conversation can actually reach the waiting threshold instead of polling.
 const STAFF_WAITING_CHECK_INTERVAL_MS = 60 * 1000;
+// Rare recovery for missed eligibility events, not continuous polling.
+const STAFF_WAITING_RECOVERY_MS = 60 * 60 * 1000;
 const STAFF_WAITING_BATCH_SIZE = 10;
 const STAFF_WAITING_MESSAGE_LIMIT = 4000;
 const LATEST_MESSAGE_LIMIT = 600;
@@ -155,7 +157,12 @@ async function findNextStaffWaitingDueAt(
      ${scoped ? "AND c.id = ANY($2::integer[])" : ""}`,
     scoped ? [waitMinutes, contactIds] : [waitMinutes]
   );
-  return result.rows[0]?.due_at || null;
+  const row = result.rows?.[0];
+  if (!row || !Object.prototype.hasOwnProperty.call(row, "due_at") ||
+      (row.due_at !== null && !Number.isFinite(Date.parse(row.due_at)))) {
+    throw new Error("Invalid staff waiting deadline result");
+  }
+  return row.due_at;
 }
 
 // One read for idle wakes: retain exactly the existing ownership, unanswered
@@ -403,10 +410,11 @@ function wakeStaffWaitingAlerts(delayMs = 0) {
 }
 
 function delayUntilNextStaffWaitingAlert(result) {
-  if (!result?.nextDueAt) return null;
-  const timestamp = Date.parse(result.nextDueAt);
-  if (Number.isNaN(timestamp)) return STAFF_WAITING_CHECK_INTERVAL_MS;
-  return Math.max(1000, timestamp - Date.now());
+  const deadlines = [result?.nextDueAt, result?.recoveryDueAt].filter(value => value != null);
+  if (!deadlines.length) return null;
+  const timestamps = deadlines.map(value => Date.parse(value));
+  if (timestamps.some(value => !Number.isFinite(value))) return STAFF_WAITING_CHECK_INTERVAL_MS;
+  return Math.max(1000, Math.min(...timestamps) - Date.now());
 }
 
 const runStaffWaitingAlerts = createStaffWaitingAlertRunner({
@@ -422,8 +430,10 @@ function createStaffWaitingScopedRunner({
   runGlobal = runStaffWaitingAlerts,
   findScopedDue = findNextStaffWaitingDueAt,
   now = Date.now,
+  recoveryMs = STAFF_WAITING_RECOVERY_MS,
 } = {}) {
   let nextDueAt = null;
+  let recoveryDueAt = null;
   let globalRequired = true;
   const dirty = new Set();
   function requireGlobal() {
@@ -444,6 +454,7 @@ function createStaffWaitingScopedRunner({
   async function run() {
     const ids = [...dirty];
     const full = globalRequired || !ids.length ||
+      (recoveryDueAt !== null && Date.parse(recoveryDueAt) <= now()) ||
       (nextDueAt !== null && Date.parse(nextDueAt) <= now());
     // Consume only the changes received before this read. Events during
     // either await remain queued for the adaptive timer's trailing wake.
@@ -460,13 +471,14 @@ function createStaffWaitingScopedRunner({
         if (due !== null && (nextDueAt === null ||
             Date.parse(due) < Date.parse(nextDueAt))) nextDueAt = due;
         if (nextDueAt === null || Date.parse(nextDueAt) > now()) {
-          return { candidateCount: 0, failedCount: 0, nextDueAt };
+          return { candidateCount: 0, failedCount: 0, nextDueAt, recoveryDueAt };
         }
       }
       const result = await runGlobal();
       nextDueAt = result.nextDueAt;
       if (result.failedCount > 0) requireGlobal();
-      return result;
+      recoveryDueAt = new Date(now() + (result.failedCount > 0 ? STAFF_WAITING_CHECK_INTERVAL_MS : recoveryMs));
+      return { ...result, recoveryDueAt };
     } catch (error) {
       requireGlobal();
       throw error;
@@ -531,7 +543,20 @@ realtimeEvents.subscribe("conversation_changed", (payload) => {
   } else recordPresentationWakeSkip("staff_waiting", payload);
 });
 
+// Verified ad evidence can make a previously excluded contact eligible.
+function staffWaitingEligibilityEventContactId(payload) {
+  const id = payload?.contactId;
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0 &&
+    id <= 2147483647 ? id : null;
+}
+realtimeEvents.subscribe("inbox_latest_ad_changed", (payload) => {
+  staffWaitingScopedRunner.record(staffWaitingEligibilityEventContactId(payload));
+  staffWaitingChangeSignal();
+});
+
 module.exports = {
+  STAFF_WAITING_RECOVERY_MS,
+  staffWaitingEligibilityEventContactId,
   STAFF_WAITING_BATCH_SIZE,
   STAFF_WAITING_CHECK_INTERVAL_MS,
   STAFF_WAITING_MINUTES,

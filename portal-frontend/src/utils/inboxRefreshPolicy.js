@@ -17,10 +17,12 @@ export function createSingleFlightInboxRefresh() {
     // snapshot. Any burst of events is folded into that final request.
     async function execute() {
       try {
+        let result;
         do {
           queued = false;
-          await latestRun(() => { queued = true; });
+          result = await latestRun(() => { queued = true; });
         } while (queued);
+        return result;
       } finally {
         // Release even after a failed request; later events can always retry.
         inFlight = null;
@@ -122,9 +124,7 @@ export function createInboxLiveStartup({
 export function inboxEventNeedsMessageRefresh(payload, selectedId, messages) {
   // The repository emits this exact marker only for read/name-only writes.
   // Still reload the permission-checked summary, but not the message thread.
-  if (payload?.reason === "contact_state" && payload.inboxPresentationOnly === true &&
-      payload.message == null && payload.messageId == null &&
-      Number.isSafeInteger(Number(payload.contactId)) && Number(payload.contactId) > 0 &&
+  if (isInboxPresentationOnlyEvent(payload) &&
       Number(payload.contactId) === Number(selectedId)) return false;
   if (payload?.reason !== "delivery_status" || payload.message != null ||
       !Number.isSafeInteger(Number(payload.contactId)) || Number(payload.contactId) <= 0 ||
@@ -135,4 +135,29 @@ export function inboxEventNeedsMessageRefresh(payload, selectedId, messages) {
       !Object.prototype.hasOwnProperty.call(payload, "whatsappMessageId")) return true;
   return !Array.isArray(messages) || !messages.some(message =>
     Number(message.id) === Number(payload.messageId) && message.role !== "user");
+}
+
+// Timeout applies through response parsing, only to explicitly selected reads.
+export const INBOX_READ_TIMEOUT_MS = 15000;
+export async function withInboxReadTimeout(read, {
+  timeoutMs = INBOX_READ_TIMEOUT_MS, schedule = setTimeout, cancel = clearTimeout,
+} = {}) {
+  const controller = new AbortController();
+  const timer = schedule(() => controller.abort(), timeoutMs);
+  try { return await read(controller.signal); }
+  finally { cancel(timer); }
+}
+
+// Wait for all siblings before starting a fallback or trailing batch.
+export async function settleInboxReads(reads) {
+  const outcomes = await Promise.allSettled(reads);
+  const rejected = outcomes.find(outcome => outcome.status === "rejected");
+  if (rejected) throw rejected.reason;
+  return outcomes.map(outcome => outcome.value);
+}
+
+export function isInboxPresentationOnlyEvent(payload) {
+  return payload?.reason === "contact_state" && payload.inboxPresentationOnly === true &&
+    payload.message == null && payload.messageId == null &&
+    Number.isSafeInteger(Number(payload.contactId)) && Number(payload.contactId) > 0;
 }

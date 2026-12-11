@@ -23,6 +23,8 @@ import {
   pipelineRefreshContactId,
   knownSummaryRefreshIds,
   inboxEventNeedsMessageRefresh,
+  isInboxPresentationOnlyEvent,
+  settleInboxReads,
 } from "../utils/inboxRefreshPolicy";
 import {
   messagingPolicyStatus,
@@ -722,8 +724,10 @@ export default function Inbox() {
           replyWindowCounts:page.replyWindowCounts,senderOptions:page.senderOptions,
           assignmentOptions:page.assignmentOptions,treatmentOptions:page.treatmentOptions,
         });
+        return true;
       } catch (err) {
         console.error("Failed to refresh conversations:", err);
+        return false;
       } finally {
         setInboxPageLoading(false);
       }
@@ -833,20 +837,22 @@ export default function Inbox() {
   async function refreshAcquisitionContext(contactId) {
     if (contactId == null) {
       setAcquisitionContext(null);
-      return;
+      return true;
     }
     try {
       const data = await api.getConversationAttribution(contactId);
       if (selectedIdRef.current === contactId) {
         setAcquisitionContext(data);
       }
+      return true;
     } catch (err) {
       console.error("Failed to load conversation acquisition context:", err);
       if (selectedIdRef.current === contactId) setAcquisitionContext(null);
+      return false;
     }
   }
   async function refreshMessagesForContact(contactId, { refreshCurrent = false } = {}) {
-    if (contactId == null) return;
+    if (contactId == null) return true;
     const requestVersion = ++threadRequestVersionRef.current;
     const afterId = latestMessageIdRef.current;
     const loadedIds = refreshCurrent
@@ -861,7 +867,7 @@ export default function Inbox() {
     }
 
     try {
-      const [data, ...updates] = await Promise.all([
+      const [data, ...updates] = await settleInboxReads([
         api.getMessages(contactId, {
           includeMedia: false,
           limit: afterId ? MAX_INCREMENTAL_MESSAGES : MESSAGE_PAGE_SIZE,
@@ -871,7 +877,7 @@ export default function Inbox() {
         ...updateBatches.map((ids) => api.getMessageUpdates(contactId, ids)),
       ]);
       if (selectedIdRef.current !== contactId ||
-          threadRequestVersionRef.current !== requestVersion) return;
+          threadRequestVersionRef.current !== requestVersion) return true;
 
       if (refreshCurrent && Array.isArray(data.mutationNotices)) {
         setCustomerEditNotices(data.mutationNotices);
@@ -887,13 +893,15 @@ export default function Inbox() {
         setMessages(data.messages || []);
         setHasMoreOlderMessages(!!data.hasMore);
       }
+      return true;
     } catch (err) {
       console.error("Failed to refresh messages:", err);
+      return false;
     }
   }
 
   async function reconcileLoadedDeliveryStatuses(contactId) {
-    if (contactId == null) return;
+    if (contactId == null) return true;
     const loadedOutboundMessages = messagesRef.current.filter(
       (message) => message.role !== "user" && Number.isInteger(message.id)
     );
@@ -901,7 +909,7 @@ export default function Inbox() {
     const expectedWamids = new Map(
       loadedOutboundMessages.map((message) => [Number(message.id), message.whatsapp_message_id])
     );
-    if (!messageIds.length) return;
+    if (!messageIds.length) return true;
 
     try {
       const batches = [];
@@ -913,8 +921,8 @@ export default function Inbox() {
           )
         );
       }
-      const statuses = (await Promise.all(batches)).flat();
-      if (selectedIdRef.current !== contactId) return;
+      const statuses = (await settleInboxReads(batches)).flat();
+      if (selectedIdRef.current !== contactId) return true;
       const byId = new Map(statuses.map((status) => [Number(status.id), status]));
       setMessages((current) =>
         current.map((message) => {
@@ -932,8 +940,10 @@ export default function Inbox() {
           return mergeMessageState(message, status);
         })
       );
+      return true;
     } catch (err) {
       console.error("Failed to reconcile delivery statuses:", err);
+      return false;
     }
   }
 
@@ -1103,6 +1113,7 @@ export default function Inbox() {
     let hiddenChanges = false;
     let refreshInFlight = false;
     let refreshStopped = false;
+    let recoveryNeeded = false;
 
     function hasPendingRefresh() {
       return pendingContactIds.size > 0 || pendingUnknownConversationChange ||
@@ -1124,7 +1135,7 @@ export default function Inbox() {
         debounceTimer = null;
         return;
       }
-      if (!hiddenChanges) return;
+      if (!hiddenChanges && !recoveryNeeded) return;
       hiddenChanges = false;
       // Flush the exact changes received while hidden. Unknown permission
       // events and reconnects still retain their full authorized-list refresh.
@@ -1158,25 +1169,29 @@ export default function Inbox() {
       schedulePendingRefresh();
     }
 
-    function schedulePendingRefresh() {
+    function schedulePendingRefresh(delayMs = REALTIME_DEBOUNCE_MS) {
       if (refreshStopped || deferHiddenRefresh()) return;
       // Events during an authorized read remain in the pending sets. Never
       // launch overlapping summary/thread/attribution batches from SSE.
       if (refreshInFlight) return;
-      if (debounceTimer) clearTimeout(debounceTimer);
+      // Do not starve a queued batch under continuous realtime traffic.
+      if (debounceTimer) return;
 
       debounceTimer = setTimeout(async () => {
         debounceTimer = null;
         if (refreshStopped || deferHiddenRefresh() || refreshInFlight) return;
         refreshInFlight = true;
+        const recovering = recoveryNeeded;
+        recoveryNeeded = false;
+        let failed = false;
         try {
           const changedContacts = new Set(pendingContactIds);
-          const unknownOrRedacted = pendingUnknownConversationChange;
-          const unknownReason = pendingUnknownConversationReason;
-          const refreshMutation = pendingMessageMutation;
+          const unknownOrRedacted = recovering || pendingUnknownConversationChange;
+          const unknownReason = recovering ? "reconnect" : pendingUnknownConversationReason;
+          const refreshMutation = recovering || pendingMessageMutation;
           const changedThreads = new Set(pendingThreadIds);
-          const unknownThreadChange = pendingUnknownThreadChange;
-          const refreshAttribution = pendingAttributionRefresh;
+          const unknownThreadChange = recovering || pendingUnknownThreadChange;
+          const refreshAttribution = recovering || pendingAttributionRefresh;
           pendingThreadIds.clear();
           pendingUnknownThreadChange = false;
           pendingAttributionRefresh = false;
@@ -1191,41 +1206,52 @@ export default function Inbox() {
             try {
               // Two or three named changes use small, individually authorized
               // summaries instead of a repeated 2 MB full Inbox snapshot.
-              await Promise.all(knownIds.map(id => refreshConversationSummary(id)));
+              await settleInboxReads(knownIds.map(id => refreshConversationSummary(id)));
             } catch {
               // Recheck the full staff-visible set after a revoked assignment,
               // deleted contact, backend failure or other missing summary.
-              await refreshConversations("summary_fallback");
+              if (refreshStopped) return;
+              failed = (await refreshConversations("summary_fallback")) === false;
             }
           } else if (unknownOrRedacted || changedContacts.size > 0) {
             // A reconnect or redacted staff SSE MUST always recheck the full
             // authorized list, even when known contacts also changed.
-            await refreshConversations(
+            failed = (await refreshConversations(
               unknownOrRedacted ? unknownReason : "multi_contact_event"
-            );
+            )) === false;
           }
 
-          if (refreshStopped) return;
+          if (refreshStopped || failed) return;
           const currentId = selectedIdRef.current;
           if (
             currentId != null &&
             (unknownThreadChange || changedThreads.has(Number(currentId)))
           ) {
-            await refreshMessagesForContact(currentId, {refreshCurrent: refreshMutation});
-            if (!refreshStopped && unknownOrRedacted) {
-              await reconcileLoadedDeliveryStatuses(currentId);
+            const messagesOk = await refreshMessagesForContact(currentId, {refreshCurrent: refreshMutation});
+            failed ||= messagesOk === false;
+            if (!refreshStopped && unknownOrRedacted && selectedIdRef.current === currentId) {
+              const deliveryOk = await reconcileLoadedDeliveryStatuses(currentId);
+              failed ||= deliveryOk === false;
             }
           }
-          if (!refreshStopped && currentId != null && refreshAttribution) {
-            await refreshAcquisitionContext(currentId);
+          if (!refreshStopped && currentId != null && refreshAttribution &&
+              selectedIdRef.current === currentId) {
+            const attributionOk = await refreshAcquisitionContext(currentId);
+            failed ||= attributionOk === false;
           }
+        } catch (error) {
+          failed = true;
+          console.error("Realtime Inbox refresh failed:", error);
         } finally {
           refreshInFlight = false;
-          // Exactly one trailing debounced batch for any changes received
-          // while awaiting the previous one, including redacted reconnects.
-          if (!refreshStopped && hasPendingRefresh()) schedulePendingRefresh();
+          // One automatic retry. Further failures retain recovery until
+          // another event, reconnect or visibility change, not endless polling.
+          if (failed) recoveryNeeded = true;
+          if (!refreshStopped && (hasPendingRefresh() || (failed && !recovering))) {
+            schedulePendingRefresh(failed ? 2000 : REALTIME_DEBOUNCE_MS);
+          }
         }
-      }, REALTIME_DEBOUNCE_MS);
+      }, delayMs);
     }
 
     function schedulePipelineListRefresh(payload) {
@@ -1247,7 +1273,11 @@ export default function Inbox() {
         if (document.visibilityState === "hidden") {
           // Inline edits/status/reaction patches are deferred too. Reload
           // loaded rows only when this contact (or an unknown one) changed.
-          scheduleRefresh(payload.contactId ?? null, "message_mutation");
+          if (isInboxPresentationOnlyEvent(payload)) {
+            scheduleRefresh(payload.contactId, "unknown_conversation_event", {refreshThread:false});
+          } else {
+            scheduleRefresh(payload.contactId ?? null, "message_mutation");
+          }
           return;
         }
         if (

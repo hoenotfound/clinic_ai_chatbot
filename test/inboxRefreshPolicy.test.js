@@ -69,7 +69,7 @@ test("Inbox wiring retains staff-safe full-list fallback and live summary refres
   assert.match(source, /requestAnother\(\)/);
   assert.match(source, /pipelineRefreshContactId\(payload, conversationsRef\.current\)/);
   assert.match(source, /knownSummaryRefreshIds\(changedContacts\)/);
-  assert.match(source, /Promise\.all\(knownIds\.map\(id => refreshConversationSummary\(id\)\)\)/);
+  assert.match(source, /settleInboxReads\(knownIds\.map\(id => refreshConversationSummary\(id\)\)\)/);
   assert.match(source, /pendingUnknownConversationChange = true/);
   assert.match(source, /unknownOrRedacted \? unknownReason/);
   assert.match(source, /catch\s*\{[\s\S]{0,320}?await refreshConversations\("summary_fallback"\)/);
@@ -192,4 +192,34 @@ test("verified read/name-only contact state does not reload the selected message
     {reason:"message"},{message:{id:42}},{messageId:42}]) {
     assert.equal(needs({...event,...change},11,[]),true,JSON.stringify(change));
   }
+});
+
+test("read timeout aborts outstanding work and clears its timer",async()=>{
+  const {withInboxReadTimeout}=await policy();
+  let trigger,cancelled=0,signal;
+  const read=withInboxReadTimeout(s=>{
+    signal=s;
+    return new Promise((_,reject)=>s.addEventListener("abort",()=>reject(Error("aborted")),{once:true}));
+  },{schedule:(fn,ms)=>{assert.equal(ms,15000);trigger=fn;return 1;},cancel:()=>{cancelled++;}});
+  assert.equal(signal.aborted,false);
+  trigger();await assert.rejects(read,/aborted/);assert.equal(cancelled,1);
+  assert.equal(await withInboxReadTimeout(async()=>42,{schedule:()=>2,cancel:()=>{cancelled++;}}),42);
+  assert.equal(cancelled,2);
+});
+test("failed read waits for outstanding siblings",async()=>{
+  const {settleInboxReads}=await policy();
+  let finish,settled=false;
+  const pending=new Promise(resolve=>{finish=resolve;});
+  const observed=settleInboxReads([Promise.reject(Error("failed summary")),pending])
+    .catch(error=>{settled=true;assert.match(error.message,/failed summary/);});
+  await Promise.resolve();await Promise.resolve();assert.equal(settled,false);
+  finish("done");await observed;assert.equal(settled,true);
+  assert.deepEqual(await settleInboxReads([Promise.resolve(1),Promise.resolve(2)]),[1,2]);
+});
+test("full-list single flight exposes final recovery result",async()=>{
+  const {createSingleFlightInboxRefresh}=await policy();
+  const refresh=createSingleFlightInboxRefresh();
+  assert.equal(await refresh(async()=>false),false);
+  let n=0;
+  assert.equal(await refresh(async retry=>{if(++n===1){retry();return false;}return true;}),true);
 });
