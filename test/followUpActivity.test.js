@@ -219,7 +219,8 @@ test("Postgres activity feed returns real persisted send, cancellation, pricing 
     await client.query(`INSERT INTO standalone_pricing_reminder_decisions(id,contact_id,reason)
       VALUES (801,1,'standalone:review:manual_image_identity_unverified'),
              (802,2,'standalone:skipped:manual_pricing_confirmed'),
-             (803,1,'standalone:deferred:preflight')`);
+             (803,1,'standalone:deferred:preflight'),
+             (804,1,'standalone:timing_deferred:Package A')`);
     const review=await repo.listActivity({type:"pricing",state:"attention"},[1],execute);
     assert.equal(review.items.length,1);
     assert.equal(review.items[0].event_id,"standalone_pricing:801");
@@ -227,6 +228,7 @@ test("Postgres activity feed returns real persisted send, cancellation, pricing 
     assert.ok(skip.items.some(item=>item.event_id==="standalone_pricing:802"));
     const deferred=await repo.listActivity({type:"pricing",state:"pending"},[1],execute);
     assert.ok(deferred.items.some(item=>item.event_id==="standalone_pricing:803"));
+    assert.ok(deferred.items.some(item=>item.event_id==="standalone_pricing:804"));
   } finally {
     await client.query("SET search_path TO public");
     await client.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");

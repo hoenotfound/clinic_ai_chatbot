@@ -89,7 +89,7 @@ const ACTIVITY_SQL = `WITH activity AS (
         OR d.reason LIKE 'standalone:preflight_exhausted:%'
         OR d.reason='standalone:provider_accepted_local_receipt_unconfirmed'
         THEN 'attention'
-      WHEN d.reason LIKE 'standalone:deferred:%' THEN 'pending'
+      WHEN d.reason LIKE 'standalone:deferred:%' OR d.reason LIKE 'standalone:timing_deferred:%' THEN 'pending'
       ELSE 'skipped'
     END,
     LEFT(d.reason, 240), d.reason, NULL::text, NULL::text, NULL::text, NULL::integer, NULL::text

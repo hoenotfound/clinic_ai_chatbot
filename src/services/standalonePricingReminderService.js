@@ -7,7 +7,7 @@ const repo=require("../db/standalonePricingReminderRepo");
 const contactsRepo=require("../db/contactsRepo");
 const messagesRepo=require("../db/messagesRepo");
 const channelMessaging=require("./channelMessagingService");
-const {sendSecondaryStaffText}=require("./whatsappSecondaryStaffDispatch");
+const secondaryDispatch=require("./whatsappSecondaryStaffDispatch");
 const clinicImage=require("./whatsappSecondaryClinicImage");
 const approval=require("./whatsappSecondaryClinicMediaAuthorization");
 const {getActivePromotions}=require("../utils/activePromotion");
@@ -17,18 +17,13 @@ const {detectConversationLanguage}=require("../utils/chatLanguage");
 const {inferConfiguredServiceFromText,normalizeServiceText}=require("../utils/serviceInterest");
 const {hasClinicalMediaRisk}=require("../utils/aiReviewPolicy");
 const {quietHoursStatus,normalizeQuietHours}=require("../utils/quietHours");
+const {dueAt,beforeEnd}=require("../utils/standalonePricingTiming");
 const realtimeEvents=require("../utils/realtimeEvents");
 const {personalizePricingCaption}=require("../utils/neutroRemoteLeadContext");
 
 const PRIMARY="neutro";
 const SECONDARY="neutro_secondary";
 const MAX_SENDS_PER_WAKE=2;
-const SAFE_END_MINUTES=23*60+30;
-const DUE_AFTER_HOURS=22;
-// Only for a confirmed 20h follow-up sent at quiet-hour reopening, when
-// the usual 45m gap would make an otherwise eligible pricing send expire.
-const QUIET_OPEN_COLLISION_GAP_MINUTES=5;
-const QUIET_OPEN_FOLLOWUP_GRACE_MINUTES=10;
 const FLAG="NEUTRO_STANDALONE_PRICING_REMINDER_ENABLED";
 const ACTIVATION="NEUTRO_STANDALONE_PRICING_REMINDER_ACTIVATED_AT";
 
@@ -48,66 +43,6 @@ function settings(env=process.env,config=clinicConfig){
     sendBothPelvicPackages:true,requirePricingInterest:false,quietHours};
 }
 
-// A pricing graphic is the last service-window message, not an early offer.
-// A non-quiet due time is 22 hours after the last inbound. If it lands
-// during 00:00-07:00 MYT, allow the prior 23:20 only once 20 hours have
-// elapsed; otherwise consider the next 07:00 only if still within 23h30m.
-// Never extend a WhatsApp freeform window or override consent/booking rules.
-function dueAt(candidate,quietHours=normalizeQuietHours()){
-  const source=Date.parse(candidate.source_at);
-  if(!Number.isFinite(source))return null;
-  let due=source+DUE_AFTER_HOURS*3600000;
-  const safeEnd=source+SAFE_END_MINUTES*60000;
-  const quiet=quietHoursStatus(new Date(due),quietHours);
-  let shiftedToOpening=false;
-  if(quiet.active){
-    if(!quietHours.enabled || quietHours.start!=="00:00" ||
-       quietHours.end!=="07:00" || !quiet.endsAt)return null;
-    // The prior 23:20 MYT offer is acceptable only once a customer has
-    // already waited at least 20 hours. For later morning enquiries, the
-    // quiet-hour end at 07:00 can be after 22 hours AND still inside their
-    // existing 24h freeform window. Never send earlier just to hit a quota.
-    const opens=Date.parse(quiet.endsAt);
-    if(!Number.isFinite(opens))return null;
-    const previousEvening=opens-(7*60+40)*60000; // 23:20 MYT
-    due=previousEvening>=source+20*3600000
-      ?previousEvening:opens;
-    shiftedToOpening=due===opens;
-  }
-  const last=candidate.last_automation_at?Date.parse(candidate.last_automation_at):NaN;
-  if(Number.isFinite(last)){
-    const ordinaryDue=Math.max(due,last+45*60000);
-    // Restrict the shorter gap to a 20h service reminder accepted during the
-    // first ten minutes after reopening, and only if the normal gap cannot
-    // fit. The remaining 24h, billing, sender and promo checks are unchanged.
-    const openingCollision=shiftedToOpening &&
-      String(candidate.last_automation_slot_hours||"")==="20" &&
-      last>=due && last<=due+QUIET_OPEN_FOLLOWUP_GRACE_MINUTES*60000 &&
-      ordinaryDue>=safeEnd &&
-      last+QUIET_OPEN_COLLISION_GAP_MINUTES*60000<safeEnd;
-    due=openingCollision
-      ?Math.max(due,last+QUIET_OPEN_COLLISION_GAP_MINUTES*60000)
-      :ordinaryDue;
-  }
-  // A prior accepted message may push the earliest safe send into quiet
-  // hours. Use only their actual next end, never a guessed earlier time.
-  const afterGap=quietHoursStatus(new Date(due),quietHours);
-  if(afterGap.active){
-    if(!afterGap.endsAt)return null;
-    due=Date.parse(afterGap.endsAt);
-  }
-  // The last 30 minutes are reserved for Meta latency and policy checks.
-  // Equality is not safe: beforeEnd() refuses it too.
-  if(!Number.isFinite(due) || due>=safeEnd ||
-      quietHoursStatus(new Date(due),quietHours).active)return null;
-  return new Date(due);
-}
-function beforeEnd(candidate,now=new Date()){
-  const start=new Date(candidate.source_at).getTime();
-  const at=new Date(now).getTime();
-  return Number.isFinite(start)&&Number.isFinite(at)&&
-    at>=start && at<start+SAFE_END_MINUTES*60000;
-}
 // Resolve a vague reply to a single, supported treatment. Strongest evidence
 // is the customer's own recent wording, then a recent authenticated ad on
 // the exact sender, then recent provider-verified consent for the current
@@ -229,15 +164,16 @@ async function dispatch(candidate,offer,options,row,allOffers){
   const sendCaption=row.content??offer.sendCaption??offer.caption;
   const originalRecipient=candidate.whatsapp_number;
   let preflightCode="preflight";
-  const blocked=code=>{preflightCode=code;return false;};
+  let preflightTiming=null;
+  const blocked=(code,timing=null)=>{preflightCode=code;preflightTiming=timing;return false;};
+  const blockedResult=result=> (result?.cancelled===true || result?.policyBlocked===true || result?.preProviderCancelled===true) && preflightCode!=="preflight"
+    ? {...result,code:preflightCode,...(preflightTiming?{pricingTiming:preflightTiming}:{})}:result;
   const preSendCheck=async()=>{
     const live=settings();
     if(!live || live.activatedAt!==options.activatedAt ||
        !live.senderKeys.includes(candidate.whatsapp_sender_key))
       return blocked("pricing_configuration_changed");
-    if(!beforeEnd(candidate))return blocked("pricing_service_window_ended");
-    if(quietHoursStatus(new Date(),live.quietHours).active)
-      return blocked("pricing_quiet_hours");
+    if(!beforeEnd(candidate))return blocked("pricing_timing_no_safe_window",{nextAt:null});
     const fresh=await safeContact(candidate);
     if(!fresh || fresh.whatsapp_number!==originalRecipient)return blocked("pricing_sender_or_contact_changed");
     // Preserve the secondary AI media review/approval hold used by normal
@@ -245,8 +181,8 @@ async function dispatch(candidate,offer,options,row,allOffers){
     if(candidate.whatsapp_sender_key===SECONDARY &&
        !(await contactsRepo.canSendAutomaticReviewMedia(candidate.contact_id)))
       return blocked("pricing_media_review_hold");
-    const still=await repo.stillEligible(candidate,row.id,options,offer);
-    if(!still)return blocked("pricing_live_eligibility_changed");
+    const still=await repo.stillEligible(candidate,row.id,{...live,returnDetails:true},offer);
+    if(!still.allowed)return blocked(still.reason,still.reason.startsWith("pricing_timing_")?{nextAt:still.nextAt}:null);
     const selected=select(candidate,options);
     // Staff may have just sent the graphic from the WhatsApp Business App,
     // using a different R2 key. Recheck immediately before the Meta call.
@@ -265,7 +201,7 @@ async function dispatch(candidate,offer,options,row,allOffers){
   };
   const contact=await safeContact(candidate);
   if(!contact)return {success:false,cancelled:true,code:"pricing_sender_or_contact_changed"};
-  if(!await preSendCheck())return {success:false,cancelled:true,code:preflightCode};
+  if(!await preSendCheck())return blockedResult({success:false,cancelled:true});
 
   if(candidate.whatsapp_sender_key===PRIMARY){
     // The original primary sender/policy path already verifies sender identity,
@@ -273,13 +209,13 @@ async function dispatch(candidate,offer,options,row,allOffers){
     const result=await channelMessaging.sendImageByUrl(contact,offer.imageUrl,sendCaption,{
       purpose:"marketing",currentMessageId:row.id,preSendCheck
     });
-    return result?.cancelled===true && preflightCode!=="preflight" ? {...result,code:preflightCode}:result;
+    return blockedResult(result);
   }
   if(candidate.whatsapp_sender_key!==SECONDARY)return {success:false,cancelled:true};
 
   // Secondary MUST NOT call channelMessaging's legacy media path. It uses
   // its own sender-bound transport, billing reservations and verified WAMIDs.
-  const result=await sendSecondaryStaffText({
+  const result=await secondaryDispatch.sendSecondaryStaffText({
     contact,messageId:row.id,text:sendCaption,
     origin:"ai_media",anchorMessageId:candidate.inbound_id,preSendCheck,
     dispatchTransport:async transport=>{
@@ -311,7 +247,7 @@ async function dispatch(candidate,offer,options,row,allOffers){
       return transport.sendImageByUrl(offer.imageUrl,sendCaption);
     }
   });
-  return result?.cancelled===true && preflightCode!=="preflight" ? {...result,code:preflightCode}:result;
+  return blockedResult(result);
 }
 async function sendOne(candidate,offer,options,allOffers){
   // Reuse only a provably unsent queued claim. For a fresh request, claim the
@@ -349,12 +285,18 @@ async function sendOne(candidate,offer,options,allOffers){
   // Only a confirmed PRE-provider block can be retried; a sender billing
   // reservation, ambiguous HTTP response or WAMID is never reset.
   const safelyBlocked=result?.unknown!==true && result?.ambiguous!==true &&
-    !result?.wamid && (result?.policyBlocked===true || result?.cancelled===true);
+    !result?.wamid && (result?.policyBlocked===true || result?.cancelled===true ||
+      (result?.preProviderCancelled===true && !!result.pricingTiming));
   if(safelyBlocked){
-    const deferred=await repo.deferUnsent(candidate,row,result.code||"preflight");
+    const expectedTiming=result.pricingTiming;
+    const deferred=await repo.deferUnsent(candidate,row,result.code||"preflight",undefined,expectedTiming);
     if(deferred){
       publish(deferred.row);
       const retry=deferred.retry;
+      if(expectedTiming){
+        await repo.recordDecision(candidate,(expectedTiming.nextAt?"timing_deferred:":"timing_skipped:")+offer.packageName).catch(()=>{});
+        return {sent:false,nextAt:expectedTiming.nextAt?retry?.retry_after:null};
+      }
       await repo.recordDecision(candidate,"deferred:"+String(result.code||"preflight")).catch(()=>{});
       if(retry && Number(retry.attempts)>=3){
         await repo.recordDecision(candidate,"preflight_exhausted:"+offer.packageName).catch(()=>{});
@@ -424,6 +366,8 @@ async function runOnce(now=new Date(),{contactIds}={}){
   // customer sends. Failures here must not suppress the normal scheduler.
   try{await reviewUnknownSecondaryBillingHoldsOnce();}
   catch(error){console.warn("[Standalone pricing] Billing hold alert check failed:",error?.message);}
+  // Cleanup is not a customer send and must also run during quiet hours.
+  for(const row of await repo.cancelExpiredTiming(contactIds))publish(row);
   if(quietHoursStatus(now,options.quietHours).active)return null;
   const candidates=await repo.listCandidates({...options,contactIds});
   let sends=0,nextDue=null;
@@ -436,10 +380,21 @@ async function runOnce(now=new Date(),{contactIds}={}){
   for(const candidate of candidates){
     const due=dueAt(candidate,options.quietHours);
     if(!due){
+      for(const row of await repo.cancelExpiredTiming([candidate.contact_id],candidate.inbound_id))publish(row);
       await repo.recordDecision(candidate,"quiet_hours_no_safe_window").catch(()=>{});
       continue;
     }
-    if(!beforeEnd(candidate,now))continue;
+    if(!beforeEnd(candidate,now)){
+      for(const row of await repo.cancelExpiredTiming([candidate.contact_id],candidate.inbound_id))publish(row);
+      continue;
+    }
+    const retryAt=Date.parse(candidate.next_preflight_retry_at||"");
+    if(Number.isFinite(retryAt) && retryAt>new Date(now).getTime()){
+      const next=new Date(Math.max(due.getTime(),retryAt));
+      if(beforeEnd(candidate,next))track(next.toISOString());
+      else for(const row of await repo.cancelExpiredTiming([candidate.contact_id],candidate.inbound_id))publish(row);
+      continue;
+    }
     if(due.getTime()>new Date(now).getTime()){
       track(due.toISOString());
       continue;

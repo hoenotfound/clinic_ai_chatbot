@@ -237,3 +237,27 @@ test("pricing reminders route Neutro full promo URLs through the secondary uploa
  assert.match(src,/transport\.uploadMedia\(/);
  assert.match(src,/transport\.sendMediaById\("image",uploaded\.mediaId/);
 });
+
+test("final eligibility shares the scheduler's quiet-hours collision rule for both December contacts",async()=>{
+ const quietHours={enabled:true,start:"00:00",end:"07:00"};
+ const options={senderKeys:["neutro_secondary"],activatedAt:activate,quietHours,returnDetails:true};
+ for(const source_at of ["2026-12-09T23:50:21Z","2026-12-10T00:13:52Z"]){
+   const fresh={allowed:true,source_at,last_automation_at:"2026-12-10T23:00:08Z",last_automation_slot_hours:"20",
+     checked_at:"2026-12-10T23:05:08Z"};
+   const db={query:async()=>({rows:[fresh]})};
+   const candidate={contact_id:1,inbound_id:2,whatsapp_sender_id:3};
+   assert.equal(feature.dueAt(fresh,quietHours).toISOString(),"2026-12-10T23:05:08.000Z");
+   assert.equal((await repo.stillEligible(candidate,4,options,{},db)).allowed,true);
+   fresh.checked_at="2026-12-10T23:04:59Z";
+   const wait=await repo.stillEligible(candidate,4,options,{},db);
+   assert.equal(wait.reason,"pricing_timing_wait");
+   assert.equal(wait.nextAt,"2026-12-10T23:05:08.000Z");
+   fresh.checked_at="2026-12-10T23:05:08Z";
+   fresh.last_automation_slot_hours=null;
+   const skip=await repo.stillEligible(candidate,4,options,{},db);
+   assert.equal(skip.reason,"pricing_timing_no_safe_window");
+   assert.equal(skip.nextAt,null);
+   fresh.allowed=false;
+   assert.equal((await repo.stillEligible(candidate,4,options,{},db)).reason,"pricing_live_eligibility_changed");
+ }
+});

@@ -372,7 +372,8 @@ async function getMessagesForContact(contactId, limit = 50, includeMedia = true)
        -- Never show a cancelled or unsent claim as part of the AI chat.
        AND NOT (
          pricing_reminder_anchor_id IS NOT NULL
-         AND (delivery_status IS NULL OR delivery_status = 'cancelled')
+         AND (delivery_status IS NULL OR delivery_status = 'cancelled' OR delivery_status = 'queued'
+           OR (delivery_status = 'pending' AND whatsapp_message_id IS NULL))
        )
      ORDER BY created_at DESC, id DESC
      LIMIT $2`,
