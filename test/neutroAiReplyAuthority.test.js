@@ -1229,7 +1229,7 @@ test("actual server final wording boundary holds backend output and never bypass
              automaticPromoMediaSent:0,queuedPromotionCount:0,promotionImagesTruncated:false,
              auditResultMediaEarlyExit:async()=>{},console:{error(){},warn(){}}};
            const route=await vm.runInNewContext("(async()=>{"+src.slice(promoStart,promoEnd)+
-             "\\nreturn {direct:queuedPromotions||secondaryAiConversation?0:pacedPromotions.items.length};}return {direct:0};})()",ctx);
+             "\nreturn {direct:queuedPromotions||secondaryAiConversation?0:pacedPromotions.items.length};}return {direct:0};})()",ctx);
            const eligible=accepted&&!attention&&!duplicate&&!pending;
            if(eligible&&(senderId===2||zeroCost)){
              assert.equal(queues.length,1);assert.equal(queues[0].sender,senderId);

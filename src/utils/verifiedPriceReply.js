@@ -510,7 +510,8 @@ function hasAdditionalPriceFallbackQuestion(customerText){
   // Reuse the existing clause classifier for comma-separated questions too.
   // Leave the general explanation path unchanged and preserve commas inside
   // monetary amounts (e.g. RM1,288). A courtesy prefix/suffix is not an enquiry.
-  const clauses=text.normalize("NFKC").replace(/(?<!\d),|,(?!\d)/gu,";");
+  const clauses=text.normalize("NFKC").replace(/(?<!\d),|,(?!\d)/gu,";")
+    .split(";").filter(part=>!/^\s*(?:请问|請問|谢谢(?:你|您)?|謝謝(?:你|您)?|please|pls|thanks?|thank you|terima kasih|tolong)[\s.!?。！？，😊🙏]*$/iu.test(part)).join(";");
   return hasSeparateNonPriceEnquiry(clauses)||SESSION_OR_DURATION_QUESTION.test(text)||
     RECOVERY_OR_DOWNTIME_QUESTION.test(text);
 }
