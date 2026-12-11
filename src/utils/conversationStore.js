@@ -146,6 +146,14 @@ function withPricingHistoryMetadata(entry, row) {
   return entry;
 }
 
+// A queued price graphic is an internal delivery claim, not customer-visible
+// conversation. A pending graphic needs a provider ID to enter AI history.
+function unsentPricingClaim(row) {
+  return row.role==="assistant" && row.pricing_reminder_anchor_id!=null &&
+    (row.delivery_status==null || row.delivery_status==="queued" ||
+      (row.delivery_status==="pending" && !row.whatsapp_message_id));
+}
+
 function aiVisibleRows(rows) {
   return (rows || []).filter(
     (row) =>
@@ -159,7 +167,7 @@ function aiVisibleRows(rows) {
           !["failed", "unknown", "cancelled"].includes(row.delivery_status) &&
           // An unsent pricing claim exists briefly during the pre-send check.
           // Do not let any AI snapshot mistake the claim for a real send.
-          !(row.pricing_reminder_anchor_id != null && row.delivery_status == null)
+          !unsentPricingClaim(row)
         )
       )
   );
@@ -260,7 +268,7 @@ async function getPricingHistoryForContact(contactId, { throughMessageId, curren
   if (!Number.isFinite(oldestAt) || (page.hasMore && oldestAt >= earliest))
     return null;
 
-  const recent = rows.filter(row => new Date(row.created_at).getTime() >= earliest);
+  const recent = rows.filter(row => new Date(row.created_at).getTime() >= earliest && !unsentPricingClaim(row));
   if (!recent.length || recent.length > 100 ||
       // An edited/revoked turn may have changed the original meaning; do not
       // silently skip a staff intervention or topic switch in this evidence.
@@ -268,7 +276,7 @@ async function getPricingHistoryForContact(contactId, { throughMessageId, curren
         !["assistant", "user"].includes(row.role) ||
         (row.role === "assistant" && (
           ["failed", "unknown", "cancelled"].includes(row.delivery_status) ||
-          (row.pricing_reminder_anchor_id != null && row.delivery_status == null)
+          unsentPricingClaim(row)
         )))) return null;
 
   return recent.map(row => withPricingHistoryMetadata({
