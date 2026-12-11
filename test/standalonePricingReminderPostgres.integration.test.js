@@ -45,7 +45,7 @@ test("standalone pricing uses migrated sender receipts, safe retry and captionle
     "INSERT INTO whatsapp_sender_message_context(message_id,conversation_id) VALUES($1,$2)",
     [msg,conversation]);
   const activatedAt=new Date(Date.now()-23*3600000).toISOString();
-  const opts={senderKeys:["neutro_secondary"],activatedAt};
+  const opts={senderKeys:["neutro_secondary"],activatedAt,quietHours:{enabled:false,start:"00:00",end:"07:00"}};
   assert.equal((await repo.listCandidates({...opts,contactIds:[contact]},db)).length,1);
   assert.equal((await repo.listCandidates({...opts,contactIds:[]},db)).length,0);
   assert.equal((await repo.listCandidates({...opts,contactIds:[2147483647]},db)).length,0);
@@ -115,6 +115,21 @@ test("standalone pricing uses migrated sender receipts, safe retry and captionle
   await db.query("UPDATE messages SET content='骨盆调理' WHERE id=$1",[inbound]);
   assert.equal(await repo.stillEligible(c,first.id,opts,a,db),true,
     "the original verified treatment remains sendable once its evidence is restored");
+  const recentFollowup=(await db.query(
+    "INSERT INTO messages(contact_id,role,content,created_at,delivery_status,whatsapp_message_id,is_automated_follow_up) "+
+    "VALUES($1,'assistant','Follow-up',NOW()-INTERVAL '5 minutes','delivered','wamid.synthetic.followup',TRUE) RETURNING id",[contact])).rows[0].id;
+  const timing=await repo.stillEligible(c,first.id,{...opts,returnDetails:true},a,db);
+  assert.equal(timing.allowed,false,"fresh follow-up after scan must delay the send");
+  assert.equal(timing.reason,"pricing_timing_wait");
+  assert.ok(Date.parse(timing.nextAt)>Date.now()+39*60000);
+  const spacing=await repo.deferUnsent(c,first,timing.reason,db,{nextAt:timing.nextAt});
+  assert.equal(Number(spacing.retry.attempts),0,"timing delay does not consume retries");
+  assert.equal(spacing.row.delivery_status,"queued");
+  assert.equal(await repo.resumeDeferred(c,a,db),null);
+  await db.query("DELETE FROM messages WHERE id=$1",[recentFollowup]);
+  await db.query("UPDATE pricing_reminder_preflight_retries SET retry_after=NOW()-INTERVAL '1 second' WHERE anchor_id=$1",[inbound]);
+  assert.equal((await repo.resumeDeferred(c,a,db)).id,first.id);
+  assert.equal(await repo.stillEligible(c,first.id,opts,a,db),true);
   const deferred=await repo.deferUnsent(c,first,"secondary_billing_previous_send_unresolved",db);
   assert.equal(deferred.row.id,first.id);
   assert.equal(Number(deferred.retry.attempts),1);
