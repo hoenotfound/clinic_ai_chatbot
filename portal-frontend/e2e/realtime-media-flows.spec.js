@@ -480,7 +480,9 @@ async function installApi(page, {
     const summaryMatch = path.match(/^\/api\/conversations\/(\d+)\/summary$/);
     if (summaryMatch && method === "GET") {
       summaryFetches += 1;
-      const delayed = delayedSummaryReplies.shift();
+      const delayIndex = delayedSummaryReplies.findIndex(item =>
+        item.contactId == null || item.contactId === Number(summaryMatch[1]));
+      const delayed = delayIndex < 0 ? null : delayedSummaryReplies.splice(delayIndex,1)[0];
       if (delayed) {
         await new Promise((resolve) => setTimeout(resolve, delayed.ms));
         return fulfill(route, delayed.snapshot, delayed.status || 200);
@@ -705,7 +707,7 @@ async function installApi(page, {
     getListFetches: () => listFetches,
     getSummaryFetches: () => summaryFetches,
     queueDelayedList: (snapshot, ms, status = 200) => delayedFullReplies.push({ snapshot, ms, status }),
-    queueDelayedSummary: (snapshot, ms, status = 200) => delayedSummaryReplies.push({ snapshot, ms, status }),
+    queueDelayedSummary: (snapshot, ms, status = 200, contactId = null) => delayedSummaryReplies.push({ snapshot, ms, status, contactId }),
     getMessages: (contactId) => messagesByContact.get(Number(contactId)) || [],
     getConversations: () => conversations,
   };
@@ -1021,6 +1023,7 @@ test("stale full Inbox responses cannot overwrite newer realtime contact states"
   await page.goto("/inbox");
   await openInboxConversation(page);
   const beforeFull = apiState.getListFetches();
+  const beforeSummary = apiState.getSummaryFetches();
   apiState.queueDelayedList(apiState.getConversations().map(item => ({ ...item })), 1100);
   await page.evaluate(() => window.__realtimeMediaTest.emit("conversation_changed", {}));
   await expect.poll(() => apiState.getListFetches()).toBeGreaterThan(beforeFull);
@@ -1035,7 +1038,10 @@ test("stale full Inbox responses cannot overwrite newer realtime contact states"
     await page.getByRole("button", { name: "Back to conversations" }).click();
   }
   await expect(page.getByText("Newer customer state", { exact: true }).first()).toBeVisible();
-  await expect.poll(() => apiState.getListFetches()).toBeGreaterThan(beforeFull + 1);
+  // The serialized SSE batch now reads the changed contact after the old
+  // full snapshot completes, rather than racing it and forcing another full read.
+  await expect.poll(() => apiState.getSummaryFetches()).toBeGreaterThan(beforeSummary);
+  await expect(page.getByText("Old preview", { exact: true })).toHaveCount(0);
   expectNoUnexpectedApi(apiState);
 });
 
@@ -1949,8 +1955,8 @@ test("failed summary waits for sibling before authorized fallback",async({page})
   await page.goto("/inbox");await openInboxConversation(page);
   await expect(page.getByRole("region",{name:"Conversation with Alex Customer"}).getByText("Hi, I would like to know more.",{exact:true})).toBeVisible();
   const beforeList=apiState.getListFetches(),beforeSummary=apiState.getSummaryFetches();
-  apiState.queueDelayedSummary({error:"temporary unavailable"},0,503);
-  apiState.queueDelayedSummary(second,1200);
+  apiState.queueDelayedSummary({error:"temporary unavailable"},0,503,101);
+  apiState.queueDelayedSummary(second,1200,200,202);
   apiState.addMessage(101,inboundMessage({id:3,content:"Recovered after partial failure"}));
   await page.evaluate(()=>{const emit=window.__realtimeMediaTest.emit;
     emit("conversation_changed",{contactId:101,reason:"message"});
