@@ -126,6 +126,29 @@ test("standalone pricing uses migrated sender receipts, safe retry and captionle
   assert.equal(Number(spacing.retry.attempts),0,"timing delay does not consume retries");
   assert.equal(spacing.row.delivery_status,"queued");
   assert.equal(await repo.resumeDeferred(c,a,db),null);
+  assert.deepEqual(await repo.cancelExpiredTiming([2147483647],null,db),[]);
+  assert.deepEqual(await repo.cancelExpiredTiming([contact],null,db),[],
+    "still-eligible queued claim remains available");
+  // Exercise each durable invalidation and restore the fixture between cases.
+  for(const [invalidate,restore] of [
+    ["UPDATE contacts SET whatsapp_marketing_opt_out_at=NOW() WHERE id=$1","UPDATE contacts SET whatsapp_marketing_opt_out_at=NULL WHERE id=$1"],
+    ["UPDATE contacts SET mode='human' WHERE id=$1","UPDATE contacts SET mode='ai' WHERE id=$1"],
+    ["UPDATE leads SET appointment_status='set' WHERE contact_id=$1","UPDATE leads SET appointment_status='none' WHERE contact_id=$1"],
+  ]){
+    await db.query(invalidate,[contact]);
+    const cancelled=await repo.cancelExpiredTiming([contact],null,db);
+    assert.equal(cancelled.length,1);
+    assert.equal(cancelled[0].id,first.id);
+    assert.equal(cancelled[0].delivery_status,"cancelled");
+    assert.equal(await repo.resumeDeferred(c,a,db),null);
+    await db.query(restore,[contact]);
+    // Test-only fixture restoration; production never resets a cancelled claim.
+    await db.query("UPDATE messages SET delivery_status='queued',delivery_error='Pricing reminder deferred until eligible send time.' WHERE id=$1",[first.id]);
+  }
+  const newer=(await db.query("INSERT INTO messages(contact_id,role,content,whatsapp_message_id) VALUES($1,'user','Thanks','wamid.synthetic.newer') RETURNING id",[contact])).rows[0].id;
+  assert.equal((await repo.cancelExpiredTiming([contact],null,db))[0].id,first.id);
+  await db.query("DELETE FROM messages WHERE id=$1",[newer]);
+  await db.query("UPDATE messages SET delivery_status='queued',delivery_error='Pricing reminder deferred until eligible send time.' WHERE id=$1",[first.id]);
   await db.query("DELETE FROM messages WHERE id=$1",[recentFollowup]);
   await db.query("UPDATE pricing_reminder_preflight_retries SET retry_after=NOW()-INTERVAL '1 second' WHERE anchor_id=$1",[inbound]);
   assert.equal((await repo.resumeDeferred(c,a,db)).id,first.id);
