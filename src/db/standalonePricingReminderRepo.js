@@ -29,6 +29,9 @@ function latestAutomationSql(contact,inbound){return `
     AND busy.pricing_reminder_anchor_id IS NULL
   ORDER BY busy.created_at DESC,busy.id DESC LIMIT 1
 `;}
+// Push an already-required contact scope into the latest-inbound scan, before
+// DISTINCT ON. Do not push content, source-time, consent or delivery filters
+// into it: the latest inbound must still block older, otherwise eligible turns.
 function buildEligibleSql(contactIds){return `
 WITH latest_inbound AS (
   SELECT DISTINCT ON (m.contact_id)
@@ -38,6 +41,7 @@ WITH latest_inbound AS (
     m.is_forwarded
   FROM messages m
   WHERE m.role='user' AND m.created_at > NOW()-INTERVAL '25 hours'
+  ${contactIds ? 'AND m.contact_id = ANY($3::int[])' : ''}
   ORDER BY m.contact_id,m.created_at DESC,m.id DESC
 )
 SELECT c.id AS contact_id,c.channel,c.whatsapp_number,c.reply_language_preference,

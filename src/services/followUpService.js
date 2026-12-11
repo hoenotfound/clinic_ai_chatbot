@@ -60,6 +60,9 @@ const {
 const FOLLOW_UP_CHECK_INTERVAL_MS = 60 * 1000;
 const FOLLOW_UP_BATCH_SIZE = 25;
 const STALE_CLAIM_GRACE_MINUTES = 10;
+// Briefly group related inbound, outbound and receipt events. Existing actual
+// send deadlines and explicit global/configuration wakes still win.
+const FOLLOW_UP_CONTACT_WAKE_BATCH_MS = 250;
 
 let sweepRunning = false;
 let followUpTimer = null;
@@ -2472,6 +2475,7 @@ function startAutomatedFollowUps() {
 
   followUpTimer = createContactScopedWorker({
     run: runAutomatedFollowUps,
+    contactWakeDelayMs: FOLLOW_UP_CONTACT_WAKE_BATCH_MS,
     delayForResult: delayUntilNextFollowUp,
     errorRetryDelayMs: FOLLOW_UP_CHECK_INTERVAL_MS,
     label: "Automated follow-up worker",
@@ -2479,9 +2483,9 @@ function startAutomatedFollowUps() {
   return followUpTimer.start();
 }
 
-// Keep first actionable events immediate and fold synchronous multi-publish
-// bursts into one pending timer while retaining every affected contact.
-// The worker preserves the existing global due time across targeted runs.
+// Fold closely spaced committed events into one bounded 250ms wake while
+// retaining every affected contact. Unknown/global changes wake immediately.
+// The worker preserves any earlier global due or recovery time.
 function wakeForRealtimeStateChange(payload) {
   return followUpTimer?.wakeContact(payload?.contactId) || false;
 }
