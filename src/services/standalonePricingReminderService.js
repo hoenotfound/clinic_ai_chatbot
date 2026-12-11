@@ -367,7 +367,7 @@ async function runOnce(now=new Date(),{contactIds}={}){
   try{await reviewUnknownSecondaryBillingHoldsOnce();}
   catch(error){console.warn("[Standalone pricing] Billing hold alert check failed:",error?.message);}
   if(quietHoursStatus(now,options.quietHours).active)return null;
-  await repo.cancelExpiredTiming();
+  for(const row of await repo.cancelExpiredTiming(contactIds))publish(row);
   const candidates=await repo.listCandidates({...options,contactIds});
   let sends=0,nextDue=null;
   const soon=(delayMs=90000)=>new Date(new Date(now).getTime()+delayMs);
@@ -379,12 +379,19 @@ async function runOnce(now=new Date(),{contactIds}={}){
   for(const candidate of candidates){
     const due=dueAt(candidate,options.quietHours);
     if(!due){
-      await repo.cancelExpiredTiming(candidate.contact_id,candidate.inbound_id);
+      for(const row of await repo.cancelExpiredTiming([candidate.contact_id],candidate.inbound_id))publish(row);
       await repo.recordDecision(candidate,"quiet_hours_no_safe_window").catch(()=>{});
       continue;
     }
     if(!beforeEnd(candidate,now)){
-      await repo.cancelExpiredTiming(candidate.contact_id,candidate.inbound_id);
+      for(const row of await repo.cancelExpiredTiming([candidate.contact_id],candidate.inbound_id))publish(row);
+      continue;
+    }
+    const retryAt=Date.parse(candidate.next_preflight_retry_at||"");
+    if(Number.isFinite(retryAt) && retryAt>new Date(now).getTime()){
+      const next=new Date(Math.max(due.getTime(),retryAt));
+      if(beforeEnd(candidate,next))track(next.toISOString());
+      else for(const row of await repo.cancelExpiredTiming([candidate.contact_id],candidate.inbound_id))publish(row);
       continue;
     }
     if(due.getTime()>new Date(now).getTime()){
