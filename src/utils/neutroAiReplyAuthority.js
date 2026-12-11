@@ -58,16 +58,23 @@ function verifiedPendingRescheduleDraft(draft,current,lang){
   const time=v=>v.toLowerCase().replace(/\s/g,"").replace(/^0/,"").replace(/:00(?=am|pm)/,"");
   return Boolean(match&&time(match[1])===time(requested[1]));
 }
-// In a persisted clinical review, a question may collect a missing fact,
-// not decide suitability. A condition-size question must name an actual
-// condition in the current turn; never infer who has it. No free-form
-// medical statements or advice are authorized by this check.
+// A clinical review can collect a fact without assuming a diagnosis.
+// Only explicit current-turn evidence and a bounded, customer-authored
+// clarification exchange count. Never treat a clinician mention or an
+// assistant's question as evidence that a medical fact has been answered.
+const REVIEW_MASS = /(?:肌瘤|肌腺瘤|血瘤|肿瘤|腫瘤|肿块|腫塊|结节|結節|\b(?:fibroids?|tumou?rs?|lumps?|nodules?|cysts?)\b)/iu;
+const REVIEW_GENERAL_CASE = /(?:假如|假设|假設|如果|只是问问|只是問問|只是想了解|一般情况|一般情況|\b(?:hypothetical|just asking|asking generally|in general|suppose|what if|if (?:i|someone|a woman|a person) (?:had|have|has|were)|sekadar bertanya|cuma bertanya|kalau|jika|andaikan)\b)/iu;
+const REVIEW_DENIED_MASS = /(?:没有|沒有|并无|並無|无|無|没患|沒患|不是|未确诊|未確診|不确定|不確定|怀疑|懷疑).{0,8}(?:肌瘤|肌腺瘤|血瘤|肿瘤|腫瘤|肿块|腫塊|结节|結節)|\b(?:no|not (?:a|having|diagnosed with)|(?:do not|don't|does not|doesn't|did not|didn't) have|never had|unsure (?:if|whether)|possible|suspected|tiada|tidak (?:ada|menghidap|pasti)|tak (?:ada|pasti)|bukan|disyaki)\b.{0,30}\b(?:fibroids?|tumou?rs?|lumps?|nodules?|cysts?)\b/iu;
+const REVIEW_SIZE_MEASURE = /(?:\d+(?:[.,]\d+)?\s*(?:cm|mm|厘米|公分|毫米)|[一二两兩三四五六七八九十半]+(?:点[一二三四五六七八九十]+)?\s*(?:厘米|公分|毫米))/iu;
+const REVIEW_SIZE_UNKNOWN = /^(?:不知道|不清楚|不记得|不記得|不确定|不確定|没量过|沒量過|not sure|unknown|i (?:do not|don't) know|no idea|tak tahu|tidak tahu|tak pasti|tidak pasti)[.。!\s]*$/iu;
+const REVIEW_DOCTOR_ANSWER = /(?:已经|已經|曾经|曾經|有|刚|剛|没有|沒有|还没|還沒|没|沒|未)(?:去|看过|看過|看|让|讓|给|給)?(?:妇科|婦科)?(?:医生|醫生)(?:评估|評估|检查|檢查|看过|看過)?|(?:医生|醫生)(?:说|說|检查|檢查|评估|評估|确认|確認)(?:过|過|了)?|\b(?:have|has|had|haven't|hasn't|hadn't|never|already|not yet|did|didn't|sudah|belum|pernah|tidak pernah)\b.{0,25}\b(?:seen|consulted|visited|assessed|checked|jumpa|berjumpa|dinilai|diperiksa)\b.{0,25}\b(?:doctor|doktor|gynaecologist|gynecologist)\b|\b(?:doctor|doktor|gynaecologist|gynecologist)\b.{0,25}\b(?:said|confirmed|assessed|checked|kata|mengesahkan|menilai|memeriksa)\b/iu;
 function groundedClinicalFactQuestion(sentence,lang,context,current){
-  if(!hasClinicalMediaRisk(current)||isActiveSafetyConcern(current)||isExplicitStaffRequest(current))return false;
+  if(!hasClinicalMediaRisk(current)||isActiveSafetyConcern(current)||isExplicitStaffRequest(current)||
+     REVIEW_GENERAL_CASE.test(current)||REVIEW_DENIED_MASS.test(current))return false;
   const value=String(sentence||"").trim();
   const size={
-    zh:/^(?:想)?(?:请问|請問)?(?:如果知道的话[，,]\s*)?(?:目前|现在|現在)?\s*([\p{Script=Han}]{2,10}?)\s*(?:的)?(?:大约|大約|大概)?(?:有多大|多大|大小是多少)(?:呢|吗|嗎|呀)?$/u,
-    en:/^(?:(?:may i ask|could you share|could you tell us) )?(?:(?:what is the (?:approximate )?size of|how (?:large|big) is) (?:the )?([\p{L} -]{2,45}?))(?:,? if known)?$/iu,
+    zh:/^(?:如果知道的话[，,]\s*)?(?:想)?(?:请问|請問)?(?:如果知道的话[，,]\s*)?(?:目前|现在|現在)?\s*([\p{Script=Han}]{2,10}?)\s*(?:的)?(?:大约|大約|大概)?(?:有多大|多大|大小是多少)(?:呢|吗|嗎|呀)?$/u,
+    en:/^(?:(?:may i ask|could you share|could you tell us) )?(?:(?:what is the (?:approximate )?size of|how (?:large|big) (?:is|are)) (?:the )?([\p{L} -]{2,45}?))(?:,? if known)?$/iu,
     ms:/^(?:boleh saya tahu )?(?:berapa (?:anggaran )?saiz|sebesar mana) ([\p{L} -]{2,45}?)(?:,? jika diketahui)?$/iu
   }[lang]?.exec(value);
   const doctor={
@@ -75,22 +82,61 @@ function groundedClinicalFactQuestion(sentence,lang,context,current){
     en:/^(?:has (?:a|the) doctor assessed (?:this|the condition)|has (?:this|the condition) been assessed by (?:a|the) doctor)(?: yet)?$/iu,
     ms:/^(?:adakah keadaan ini sudah dinilai oleh doktor|sudahkah doktor menilai keadaan ini)$/iu
   }[lang]?.test(value);
+  const normalize=v=>String(v||"").normalize("NFKC").toLowerCase();
   const recent=(Array.isArray(context.history)?context.history:[]).slice(-8).filter(t=>typeof t?.content==="string");
+  if(recent.at(-1)?.role==="user"&&normalize(recent.at(-1).content).trim()===normalize(current).trim())recent.pop();
+  const questionText=v=>/[?？]|(?:请问|請問|想问|想問|\b(?:what|which|how|can i|could i|should i|berapa|adakah|boleh saya)\b)/iu.test(v);
+  const topic=size?normalize(size[1]).trim():null;
+  const sameTopic=v=>topic&&normalize(v).includes(topic);
+  // A general suitability enquiry does not disclose personal history.
+  // Only an explicitly conditional, impersonal size question is allowed.
+  const disclosed=/(?:我|本人|妈妈|媽媽|母亲|母親|家人|朋友)(?:现在|之前|目前|已经|已經)?(?:有|患有|查出|检查出|檢查出)|(?:有|患有|查出|检查出|檢查出)(?:子宫|子宮)?(?:肌瘤|肌腺瘤|血瘤|肿瘤|腫瘤|肿块|腫塊|结节|結節)|\b(?:i|my (?:mother|mum|mom|wife|sister|friend)|she|he) (?:have|has|was diagnosed with|have been diagnosed with)|\b(?:saya|ibu saya|isteri saya|dia) (?:ada|menghidap)|^ada\b/iu.test(current);
+  const conditional=/(?:如果知道的话|\bif known\b|\bjika diketahui\b)/iu.test(value);
   if(size){
-    const topic=size[1].trim().normalize("NFKC").toLowerCase();
-    // Only a mass/lesion already mentioned by the customer has a size.
-    // Reuse the clinical classifier and require literal current-turn evidence.
-    if(!hasClinicalMediaRisk(topic)||!/(?:肌瘤|肌腺瘤|血瘤|肿瘤|腫瘤|肿块|腫塊|结节|結節|\b(?:fibroids?|tumou?rs?|lumps?|nodules?|cysts?)\b)/iu.test(topic)||
-       !current.normalize("NFKC").toLowerCase().includes(topic))return false;
-    const sizeDetail=/(?:\d+(?:[.,]\d+)?\s*(?:cm|mm|厘米|公分|毫米)|(?:大小|多大|saiz|\bsize\b))/iu;
-    if(sizeDetail.test(current)||recent.some(t=>sizeDetail.test(t.content)))return false;
+    if(!hasClinicalMediaRisk(topic)||!REVIEW_MASS.test(topic)||!sameTopic(current)||(!disclosed&&!conditional))return false;
+    if(REVIEW_SIZE_MEASURE.test(current)||recent.some(t=>t.role==="user"&&sameTopic(t.content)&&!questionText(t.content)&&!REVIEW_DENIED_MASS.test(t.content)&&REVIEW_SIZE_MEASURE.test(t.content)))return false;
+    // A bare measurement or "not sure" counts only after a matching size
+    // question, not a measurement or uncertainty about some other subject.
+    for(let i=1;i<recent.length;i++){
+      const q=recent[i-1],a=recent[i];
+      if(q.role==="assistant"&&a.role==="user"&&sameTopic(q.content)&&/(?:多大|大小|saiz|\bsize\b|\bhow (?:large|big)\b)/iu.test(q.content)&&
+         !questionText(a.content)&&(REVIEW_SIZE_MEASURE.test(a.content)||REVIEW_SIZE_UNKNOWN.test(a.content.trim())))return false;
+    }
     return true;
   }
   if(doctor){
-    const doctorDetail=/(?:医生|醫生|\b(?:doctor|doktor|gynaecologist|gynecologist)\b)/iu;
-    return !doctorDetail.test(current)&&!recent.some(t=>doctorDetail.test(t.content));
+    if(!disclosed)return false;
+    if(REVIEW_DOCTOR_ANSWER.test(current)||recent.some(t=>t.role==="user"&&REVIEW_MASS.test(t.content)&&!questionText(t.content)&&REVIEW_DOCTOR_ANSWER.test(t.content)))return false;
+    for(let i=1;i<recent.length;i++){
+      const q=recent[i-1],a=recent[i];
+      if(q.role==="assistant"&&a.role==="user"&&REVIEW_DOCTOR_ANSWER.test(q.content)&&questionText(q.content)&&
+         !questionText(a.content)&&(REVIEW_DOCTOR_ANSWER.test(a.content)||/^(?:yes|no|not yet|有|没有|沒有|还没|還沒|是|不是|sudah|belum|ya|tidak)[.。!\s]*$/iu.test(a.content.trim())))return false;
+    }
+    return true;
   }
   return false;
+}
+// Substitute only an exact configured service name/alias in the suitability
+// slot of a complete assessment sentence. The original wording is sent,
+// never the normalized copy. No new factual or medical claim is authorized.
+function groundedClinicalAssessmentSentence(sentence,lang,context,current,grammar){
+  const slot={
+    zh:/^(.*?评估是否适合)(.+?)([哦呀]?)$/u,
+    en:/^(.*?\b(?:assess|confirm|advise) whether )(.+?)( is suitable(?: before (?:treatment|proceeding))?)$/iu,
+    ms:/^(kesesuaian )(.+?)( perlu dinilai oleh (?:doktor|pengamal TCM) terlebih dahulu)$/iu
+  }[lang]?.exec(sentence);
+  if(!slot)return false;
+  const {serviceCandidates,strongServiceMatchesInText,normalizeComparable}=require("./conversationPromptContext");
+  const candidates=serviceCandidates(context.services,context.serviceAliases);
+  const term=String(slot[2]).normalize("NFKC").toLowerCase().trim();
+  const exact=candidates.filter(c=>c.terms.some(t=>t.value.normalize("NFKC").toLowerCase().trim()===term));
+  if(exact.length!==1)return false;
+  const name=exact[0].name;
+  const matches=strongServiceMatchesInText(current,candidates);
+  const prior=(Array.isArray(context.history)?context.history:[]).slice(-8).filter(t=>t?.role==="user"&&normalizeComparable(t.content)!==normalizeComparable(current)).at(-1);
+  const evidence=matches.length?matches:strongServiceMatchesInText(prior?.content||"",candidates);
+  if(evidence.length!==1||evidence[0]!==name)return false;
+  return grammar.test(slot[1]+({zh:"护理",en:"the treatment",ms:"individu"}[lang])+slot[3]);
 }
 function selectReviewDraft(category, language, context={}) {
   if(context.structuredReview!==true||context.persisted!==true||
@@ -128,7 +174,7 @@ function selectReviewDraft(category, language, context={}) {
     ms:/^(?:saya|kami) (?:faham|memahami) (?:kebimbangan|kerisauan) anda (?:tentang|mengenai|berkenaan) (.+)$/iu
   };
   const clinical={
-    en:/^(?:(?:individual|personal) suitability (?:needs to|must) be assessed by (?:a|the|our) (?:doctor|practitioner|healthcare professional)(?: first)?|(?:before (?:treatment|proceeding),? )?(?:our|the|your) (?:practitioner|doctor|medical team|healthcare provider) (?:will need to|needs? to|must|should) (?:review (?:your concern|this|the concern)|assess (?:your situation|your concern|this|whether (?:the|this) treatment is suitable)|confirm whether (?:the|this) treatment is suitable|advise (?:on suitability|whether (?:the|this) treatment is suitable))(?: before (?:treatment|proceeding))?|(?:we|i) (?:cannot|can't|are unable to) (?:confirm|determine|assess) (?:treatment suitability|whether (?:the|this) treatment is suitable) (?:through|over|via) chat|(?:(?:i|we) (?:will|can)|(?:i|we)\u0027ll) (?:flag|highlight|share|pass on) (?:your concern|this concern|this information|this) (?:to|with|for) (?:our|the) (?:practitioner|clinic team)(?: to review| for (?:assessment|review))?)$/iu,
+    en:/^(?:(?:individual|personal) suitability (?:needs to|must) be assessed by (?:a|the|our) (?:doctor|practitioner|healthcare professional)(?: first)?|(?:before (?:treatment|proceeding),? )?(?:our|the|your) (?:TCM )?(?:practitioner|doctor|medical team|healthcare provider) (?:will need to|needs? to|must|should) (?:review (?:your concern|this|the concern)|assess (?:your situation|your concern|this|whether (?:the|this) treatment is suitable)|confirm whether (?:the|this) treatment is suitable|advise (?:on suitability|whether (?:the|this) treatment is suitable))(?: first| before (?:treatment|proceeding))?|(?:we|i) (?:cannot|can't|are unable to) (?:confirm|determine|assess) (?:treatment suitability|whether (?:the|this) treatment is suitable) (?:through|over|via) chat|(?:(?:i|we) (?:will|can)|(?:i|we)\u0027ll) (?:flag|highlight|share|pass on) (?:your concern|this concern|this information|this) (?:to|with|for) (?:our|the) (?:practitioner|clinic team)(?: to review| for (?:assessment|review))?)$/iu,
     zh:/^(?:(?:需要|还是需要|還是需要)先(?:让|讓|由)中医师(?:了解(?:具体|具體)?情况|了解(?:具体|具體)?情況)[，,]?(?:再)?评估是否适合(?:这项)?护理|是否适合护理仍需由中医师评估|是否適合護理仍需由中醫師評估|需要先由您的医生评估是否适合护理|需要先由您的醫生評估是否適合護理|我会将您的顾虑交给中医师评估|我會將您的顧慮交給中醫師評估|无法通过聊天确认是否适合护理|無法透過聊天確認是否適合護理|是否适合这项护理需要医生先评估|是否適合這項護理需要醫生先評估|我会把您的顾虑转达给中医师评估|我會把您的顧慮轉達給中醫師評估|我会请中医师先评估您的情况|我會請中醫師先評估您的情況|中医师需要先评估您的情况|中醫師需要先評估您的情況)(?:哦|呀)?$/u,
     ms:/^(?:kesesuaian individu perlu dinilai oleh (?:doktor|pengamal TCM) terlebih dahulu|pengamal kami perlu menilai keadaan anda|doktor anda perlu mengesahkan kesesuaian rawatan sebelum diteruskan|kami tidak dapat mengesahkan kesesuaian rawatan melalui chat|saya akan maklumkan kebimbangan anda kepada pengamal kami|kesesuaian rawatan perlu dinilai oleh doktor anda terlebih dahulu|saya akan sampaikan kebimbangan anda kepada pengamal kami|pengamal kami perlu menilai keadaan anda terlebih dahulu|kami akan rujuk perkara ini kepada pengamal kami untuk penilaian)$/iu
   };
@@ -188,7 +234,8 @@ function selectReviewDraft(category, language, context={}) {
       if(context.verifiedParaphrase!==true&&!norm(current).includes(topic))return null;
       contextual=true;contextualSentences.push(sentence);continue;
     }
-    if((category==="clinical"?clinical:information)[lang].test(sentence)){review=true;continue;}
+    if((category==="clinical"?clinical:information)[lang].test(sentence)||
+       (category==="clinical"&&groundedClinicalAssessmentSentence(sentence,lang,context,current,clinical[lang]))){review=true;continue;}
     return null;
   }
   if(!review)return null;
