@@ -64,7 +64,7 @@ function verifiedPendingRescheduleDraft(draft,current,lang){
 // assistant's question as evidence that a medical fact has been answered.
 const REVIEW_MASS = /(?:肌瘤|肌腺瘤|血瘤|肿瘤|腫瘤|肿块|腫塊|结节|結節|\b(?:fibroids?|tumou?rs?|lumps?|nodules?|cysts?)\b)/iu;
 const REVIEW_GENERAL_CASE = /(?:假如|假设|假設|如果|只是问问|只是問問|只是想了解|一般情况|一般情況|\b(?:hypothetical|just asking|asking generally|in general|suppose|what if|if (?:i|someone|a woman|a person) (?:had|have|has|were)|sekadar bertanya|cuma bertanya|kalau|jika|andaikan)\b)/iu;
-const REVIEW_DENIED_MASS = /(?:没有|沒有|并无|並無|无|無|没患|沒患|不是|未确诊|未確診|不确定|不確定|怀疑|懷疑).{0,8}(?:肌瘤|肌腺瘤|血瘤|肿瘤|腫瘤|肿块|腫塊|结节|結節)|\b(?:no|not (?:a|having|diagnosed with)|(?:do not|don't|does not|doesn't|did not|didn't) have|never had|unsure (?:if|whether)|possible|suspected|tiada|tidak (?:ada|menghidap|pasti)|tak (?:ada|pasti)|bukan|disyaki)\b.{0,30}\b(?:fibroids?|tumou?rs?|lumps?|nodules?|cysts?)\b/iu;
+const REVIEW_DENIED_MASS = /(?:没有|沒有|并无|並無|无|無|没患|沒患|不是|未确诊|未確診|不确定|不確定|怀疑|懷疑).{0,8}(?:肌瘤|肌腺瘤|血瘤|肿瘤|腫瘤|肿块|腫塊|结节|結節)|\b(?:no|not (?:a|having|diagnosed with)|(?:do not|don't|does not|doesn't|did not|didn't) have|never had|unsure (?:if|whether)|not sure (?:if|whether)|(?:do not|don't) know (?:if|whether)|possible|suspected|tiada|tidak (?:ada|menghidap|pasti)|tak (?:ada|pasti)|bukan|disyaki)\b.{0,30}\b(?:fibroids?|tumou?rs?|lumps?|nodules?|cysts?)\b/iu;
 const REVIEW_SIZE_MEASURE = /(?:\d+(?:[.,]\d+)?\s*(?:cm|mm|厘米|公分|毫米)|[一二两兩三四五六七八九十半]+(?:点[一二三四五六七八九十]+)?\s*(?:厘米|公分|毫米))/iu;
 const REVIEW_SIZE_UNKNOWN = /^(?:不知道|不清楚|不记得|不記得|不确定|不確定|没量过|沒量過|not sure|unknown|i (?:do not|don't) know|no idea|tak tahu|tidak tahu|tak pasti|tidak pasti)[.。!\s]*$/iu;
 const REVIEW_DOCTOR_ANSWER = /(?:已经|已經|曾经|曾經|有|刚|剛|没有|沒有|还没|還沒|没|沒|未)(?:去|看过|看過|看|让|讓|给|給)?(?:妇科|婦科)?(?:医生|醫生)(?:评估|評估|检查|檢查|看过|看過)?|(?:医生|醫生)(?:说|說|检查|檢查|评估|評估|确认|確認)(?:过|過|了)?|\b(?:have|has|had|haven't|hasn't|hadn't|never|already|not yet|did|didn't|sudah|belum|pernah|tidak pernah)\b.{0,25}\b(?:seen|consulted|visited|assessed|checked|jumpa|berjumpa|dinilai|diperiksa)\b.{0,25}\b(?:doctor|doktor|gynaecologist|gynecologist)\b|\b(?:doctor|doktor|gynaecologist|gynecologist)\b.{0,25}\b(?:said|confirmed|assessed|checked|kata|mengesahkan|menilai|memeriksa)\b/iu;
@@ -90,7 +90,8 @@ function groundedClinicalFactQuestion(sentence,lang,context,current){
   const sameTopic=v=>topic&&normalize(v).includes(topic);
   // A general suitability enquiry does not disclose personal history.
   // Only an explicitly conditional, impersonal size question is allowed.
-  const disclosed=/(?:我|本人|妈妈|媽媽|母亲|母親|家人|朋友)(?:现在|之前|目前|已经|已經)?(?:有|患有|查出|检查出|檢查出)|(?:有|患有|查出|检查出|檢查出)(?:子宫|子宮)?(?:肌瘤|肌腺瘤|血瘤|肿瘤|腫瘤|肿块|腫塊|结节|結節)|\b(?:i|my (?:mother|mum|mom|wife|sister|friend)|she|he) (?:have|has|was diagnosed with|have been diagnosed with)|\b(?:saya|ibu saya|isteri saya|dia) (?:ada|menghidap)|^ada\b/iu.test(current);
+  const disclosed=/(?:我|本人|妈妈|媽媽|母亲|母親|家人|朋友)(?:现在|之前|目前|已经|已經)?(?:有|患有|查出|检查出|檢查出)(?:子宫|子宮|乳房|乳腺)?(?:肌瘤|肌腺瘤|血瘤|肿瘤|腫瘤|肿块|腫塊|结节|結節)|^(?:有|患有|查出|检查出|檢查出)(?:子宫|子宮|乳房|乳腺)?(?:肌瘤|肌腺瘤|血瘤|肿瘤|腫瘤|肿块|腫塊|结节|結節)(?!的)|\b(?:i|my (?:mother|mum|mom|wife|sister|friend)|she|he) (?:have|has|was diagnosed with|have been diagnosed with) (?:a |an |some )?(?:uterine |breast )?(?:fibroids?|tumou?rs?|lumps?|nodules?|cysts?)\b|\b(?:saya|ibu saya|isteri saya|dia) (?:ada|menghidap) (?:fibroids?|tumou?rs?|lumps?|nodules?|cysts?)\b|^ada (?:fibroids?|tumou?rs?|lumps?|nodules?|cysts?)\b/iu.test(current)&&
+    !/(?:的(?:女士|女性|人|患者|顾客|顧客)|\b(?:women|people|patients|customers) with\b|\bwanita (?:yang |dengan )?(?:ada|menghidap)\b)/iu.test(current);
   const conditional=/(?:如果知道的话|\bif known\b|\bjika diketahui\b)/iu.test(value);
   if(size){
     if(!hasClinicalMediaRisk(topic)||!REVIEW_MASS.test(topic)||!sameTopic(current)||(!disclosed&&!conditional))return false;
@@ -106,7 +107,8 @@ function groundedClinicalFactQuestion(sentence,lang,context,current){
   }
   if(doctor){
     if(!disclosed)return false;
-    if(REVIEW_DOCTOR_ANSWER.test(current)||recent.some(t=>t.role==="user"&&REVIEW_MASS.test(t.content)&&!questionText(t.content)&&REVIEW_DOCTOR_ANSWER.test(t.content)))return false;
+    const mass=normalize(current.match(REVIEW_MASS)?.[0]);
+    if(REVIEW_DOCTOR_ANSWER.test(current)||recent.some(t=>t.role==="user"&&mass&&normalize(t.content).includes(mass)&&!questionText(t.content)&&REVIEW_DOCTOR_ANSWER.test(t.content)))return false;
     for(let i=1;i<recent.length;i++){
       const q=recent[i-1],a=recent[i];
       if(q.role==="assistant"&&a.role==="user"&&REVIEW_DOCTOR_ANSWER.test(q.content)&&questionText(q.content)&&
