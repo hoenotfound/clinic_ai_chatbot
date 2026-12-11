@@ -111,6 +111,38 @@ test("standalone pricing uses migrated sender receipts, safe retry and captionle
   assert.equal(c.ad_name,"骨盆体验");
   assert.equal(c.ad_treatment_interest,"骨盆调理",
     "recent sender-bound ad proof supplies the safe fallback treatment");
+  const referrals=require("../src/db/whatsappFreeEntryReferralsRepo");
+  const {resolveRecentPricingTreatment}=require("../src/services/standalonePricingReminderService");
+  const cfg={businessName:"Neutro Sense TCM Centre",services:[{name:"骨盆调理"},{name:"3D 小颜术"}],
+    serviceAliases:[{alias:"骨盆",officialService:"骨盆调理"},{alias:"小颜术",officialService:"3D 小颜术"}]};
+  await db.query("UPDATE whatsapp_free_entry_referrals SET meta_ad_id='300',ad_name='Generic headline',treatment_interest=NULL WHERE origin_message_id=$1",[inbound]);
+  await db.query("UPDATE messages SET content='地址' WHERE id=$1",[inbound]);
+  const identity={originMessageId:inbound,contactId:contact,adId:"300"};
+  assert.equal(await referrals.fillMissingReferralTreatment({...identity,treatment:"3D 小颜术",source:"cache"},db),true);
+  const attr={source:"meta_ads",channel:"whatsapp",lead_id:lead,first_message_id:inbound,meta_ad_id:"300"};
+  await db.query("BEGIN");
+  assert.equal(await referrals.syncEnrichedReferralTreatment(attr,{adId:"300",adName:"骨盆 1"},db,cfg),true);
+  await db.query("COMMIT");
+  let enriched=(await repo.listCandidates(opts,db))[0];
+  assert.equal(enriched.ad_treatment_source,"enriched");
+  assert.equal(enriched.ad_treatment_interest,"骨盆调理");
+  assert.equal(resolveRecentPricingTreatment(enriched,["地址"],cfg).service,"骨盆调理");
+  assert.equal(resolveRecentPricingTreatment(enriched,["想了解小颜术"],cfg).service,"3d 小颜术");
+  assert.equal(resolveRecentPricingTreatment(enriched,["骨盆还是小颜术"],cfg).service,null);
+  await db.query("UPDATE leads SET appointment_status='set' WHERE id=$1",[lead]);
+  assert.deepEqual(await repo.listCandidates(opts,db),[],"verified ad cannot bypass recorded appointment");
+  await db.query("UPDATE leads SET appointment_status='none' WHERE id=$1",[lead]);
+  await db.query("UPDATE whatsapp_free_entry_referrals SET treatment_source='cache' WHERE origin_message_id=$1",[inbound]);
+  await db.query("BEGIN");
+  assert.equal(await referrals.syncEnrichedReferralTreatment(attr,{adId:"300",adName:"骨盆 小颜术"},db,cfg),true);
+  await db.query("COMMIT");
+  enriched=(await repo.listCandidates(opts,db))[0];
+  assert.equal(enriched.ad_treatment_source,"conflict");
+  assert.equal(enriched.ad_treatment_interest,null);
+  assert.equal(resolveRecentPricingTreatment(enriched,["地址"],cfg).service,null);
+  assert.equal(resolveRecentPricingTreatment(enriched,["想了解小颜术"],cfg).service,"3d 小颜术");
+  await db.query("UPDATE messages SET content='骨盆调理' WHERE id=$1",[inbound]);
+  await db.query("UPDATE whatsapp_free_entry_referrals SET meta_ad_id='synthetic.neutro.pelvic',ad_name='骨盆体验',treatment_interest='骨盆调理',treatment_source=NULL WHERE origin_message_id=$1",[inbound]);
   const a={caption:"Package A RM388",imageUrl:"/promo-images/40",
     packageName:"Package A",serviceName:"骨盆调理",identities:["/promo-images/40"]};
   const b={caption:"Package B RM288",imageUrl:"/promo-images/41",
@@ -120,6 +152,9 @@ test("standalone pricing uses migrated sender receipts, safe retry and captionle
   assert.equal(await repo.stillEligible(c,first.id,opts,{...a,serviceName:"9D 逆龄抗衰"},db),false,
     "the final send check must match the exactly claimed treatment");
   assert.equal(await repo.stillEligible(c,first.id,opts,a,db),true);
+  await db.query("UPDATE whatsapp_free_entry_referrals SET treatment_interest='3D 小颜术',treatment_source='enriched' WHERE origin_message_id=$1",[inbound]);
+  assert.equal(await repo.stillEligible(c,first.id,opts,a,db),false,"changed referral evidence invalidates the claimed pricing graphic");
+  await db.query("UPDATE whatsapp_free_entry_referrals SET treatment_interest='骨盆调理',treatment_source=NULL WHERE origin_message_id=$1",[inbound]);
   await db.query("UPDATE leads SET treatment_interest='9D 逆龄抗衰' WHERE id=$1",[lead]);
   assert.equal(await repo.stillEligible(c,first.id,opts,a,db),false,
     "staff changing treatment after candidate scan invalidates an old pricing graphic");
