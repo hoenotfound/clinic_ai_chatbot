@@ -72,7 +72,7 @@ const HEALTH_SQL = `WITH evidence AS (
         OR d.reason LIKE 'standalone:preflight_exhausted:%'
         OR d.reason='standalone:provider_accepted_local_receipt_unconfirmed'
         THEN 'attention'
-      WHEN d.reason LIKE 'standalone:deferred:%' THEN 'pending'
+      WHEN d.reason LIKE 'standalone:deferred:%' OR d.reason LIKE 'standalone:timing_deferred:%' THEN 'pending'
       ELSE 'skipped'
     END,
     d.reason
