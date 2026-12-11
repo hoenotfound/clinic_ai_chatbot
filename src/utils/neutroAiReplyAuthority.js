@@ -58,6 +58,40 @@ function verifiedPendingRescheduleDraft(draft,current,lang){
   const time=v=>v.toLowerCase().replace(/\s/g,"").replace(/^0/,"").replace(/:00(?=am|pm)/,"");
   return Boolean(match&&time(match[1])===time(requested[1]));
 }
+// In a persisted clinical review, a question may collect a missing fact,
+// not decide suitability. A condition-size question must name an actual
+// condition in the current turn; never infer who has it. No free-form
+// medical statements or advice are authorized by this check.
+function groundedClinicalFactQuestion(sentence,lang,context,current){
+  if(!hasClinicalMediaRisk(current)||isActiveSafetyConcern(current)||isExplicitStaffRequest(current))return false;
+  const value=String(sentence||"").trim();
+  const size={
+    zh:/^(?:想)?(?:请问|請問)?(?:如果知道的话[，,]\s*)?(?:目前|现在|現在)?\s*([\p{Script=Han}]{2,10})\s*(?:的)?(?:大约|大約|大概)?(?:有多大|多大|大小是多少)(?:呢|吗|嗎|呀)?$/u,
+    en:/^(?:(?:may i ask|could you share|could you tell us) )?(?:(?:what is the (?:approximate )?size of|how (?:large|big) is) (?:the )?([\p{L} -]{2,45}))(?:,? if known)?$/iu,
+    ms:/^(?:boleh saya tahu )?(?:berapa (?:anggaran )?saiz|sebesar mana) ([\p{L} -]{2,45}?)(?:,? jika diketahui)?$/iu
+  }[lang]?.exec(value);
+  const doctor={
+    zh:/^(?:想)?(?:请问|請問)?(?:目前|现在|現在|之前)?(?:是否|有没有|有沒有|有)?(?:让|讓|给|給)?(?:妇科|婦科)?(?:医生|醫生)(?:评估|評估|检查|檢查)(?:过|過)?(?:呢|吗|嗎|呀)?$/u,
+    en:/^(?:has (?:a|the) doctor assessed (?:this|the condition)|has (?:this|the condition) been assessed by (?:a|the) doctor)(?: yet)?$/iu,
+    ms:/^(?:adakah keadaan ini sudah dinilai oleh doktor|sudahkah doktor menilai keadaan ini)$/iu
+  }[lang]?.test(value);
+  const recent=(Array.isArray(context.history)?context.history:[]).slice(-8).filter(t=>typeof t?.content==="string");
+  if(size){
+    const topic=size[1].trim().normalize("NFKC").toLowerCase();
+    // Only a mass/lesion already mentioned by the customer has a size.
+    // Reuse the clinical classifier and require literal current-turn evidence.
+    if(!hasClinicalMediaRisk(topic)||!/(?:肌瘤|肌腺瘤|血瘤|肿瘤|腫瘤|肿块|腫塊|结节|結節|\b(?:fibroids?|tumou?rs?|lumps?|nodules?|cysts?)\b)/iu.test(topic)||
+       !current.normalize("NFKC").toLowerCase().includes(topic))return false;
+    const sizeDetail=/(?:\d+(?:[.,]\d+)?\s*(?:cm|mm|厘米|公分|毫米)|(?:大小|多大|saiz|\bsize\b))/iu;
+    if(sizeDetail.test(current)||recent.some(t=>sizeDetail.test(t.content)))return false;
+    return true;
+  }
+  if(doctor){
+    const doctorDetail=/(?:医生|醫生|\b(?:doctor|doktor|gynaecologist|gynecologist)\b)/iu;
+    return !doctorDetail.test(current)&&!recent.some(t=>doctorDetail.test(t.content));
+  }
+  return false;
+}
 function selectReviewDraft(category, language, context={}) {
   if(context.structuredReview!==true||context.persisted!==true||
       !["clinical","information"].includes(category))return null;
@@ -94,9 +128,9 @@ function selectReviewDraft(category, language, context={}) {
     ms:/^(?:saya|kami) (?:faham|memahami) (?:kebimbangan|kerisauan) anda (?:tentang|mengenai|berkenaan) (.+)$/iu
   };
   const clinical={
-    en:/^(?:(?:before (?:treatment|proceeding),? )?(?:our|the|your) (?:practitioner|doctor|medical team|healthcare provider) (?:will need to|needs? to|must|should) (?:review (?:your concern|this|the concern)|assess (?:your situation|your concern|this|whether (?:the|this) treatment is suitable)|confirm whether (?:the|this) treatment is suitable|advise (?:on suitability|whether (?:the|this) treatment is suitable))(?: before (?:treatment|proceeding))?|(?:we|i) (?:cannot|can't|are unable to) (?:confirm|determine|assess) (?:treatment suitability|whether (?:the|this) treatment is suitable) (?:through|over|via) chat|(?:(?:i|we) (?:will|can)|(?:i|we)\u0027ll) (?:flag|highlight|share|pass on) (?:your concern|this concern|this information|this) (?:to|with|for) (?:our|the) (?:practitioner|clinic team)(?: to review| for (?:assessment|review))?)$/iu,
-    zh:/^(?:是否适合护理仍需由中医师评估|是否適合護理仍需由中醫師評估|需要先由您的医生评估是否适合护理|需要先由您的醫生評估是否適合護理|我会将您的顾虑交给中医师评估|我會將您的顧慮交給中醫師評估|无法通过聊天确认是否适合护理|無法透過聊天確認是否適合護理|是否适合这项护理需要医生先评估|是否適合這項護理需要醫生先評估|我会把您的顾虑转达给中医师评估|我會把您的顧慮轉達給中醫師評估|我会请中医师先评估您的情况|我會請中醫師先評估您的情況|中医师需要先评估您的情况|中醫師需要先評估您的情況)(?:哦|呀)?$/u,
-    ms:/^(?:pengamal kami perlu menilai keadaan anda|doktor anda perlu mengesahkan kesesuaian rawatan sebelum diteruskan|kami tidak dapat mengesahkan kesesuaian rawatan melalui chat|saya akan maklumkan kebimbangan anda kepada pengamal kami|kesesuaian rawatan perlu dinilai oleh doktor anda terlebih dahulu|saya akan sampaikan kebimbangan anda kepada pengamal kami|pengamal kami perlu menilai keadaan anda terlebih dahulu|kami akan rujuk perkara ini kepada pengamal kami untuk penilaian)$/iu
+    en:/^(?:(?:individual|personal) suitability (?:needs to|must) be assessed by (?:a|the|our) (?:doctor|practitioner|healthcare professional)(?: first)?|(?:before (?:treatment|proceeding),? )?(?:our|the|your) (?:practitioner|doctor|medical team|healthcare provider) (?:will need to|needs? to|must|should) (?:review (?:your concern|this|the concern)|assess (?:your situation|your concern|this|whether (?:the|this) treatment is suitable)|confirm whether (?:the|this) treatment is suitable|advise (?:on suitability|whether (?:the|this) treatment is suitable))(?: before (?:treatment|proceeding))?|(?:we|i) (?:cannot|can't|are unable to) (?:confirm|determine|assess) (?:treatment suitability|whether (?:the|this) treatment is suitable) (?:through|over|via) chat|(?:(?:i|we) (?:will|can)|(?:i|we)\u0027ll) (?:flag|highlight|share|pass on) (?:your concern|this concern|this information|this) (?:to|with|for) (?:our|the) (?:practitioner|clinic team)(?: to review| for (?:assessment|review))?)$/iu,
+    zh:/^(?:(?:需要|还是需要|還是需要)先(?:让|讓|由)中医师(?:了解(?:具体|具體)?情况|了解(?:具体|具體)?情況)[，,]?(?:再)?评估是否适合(?:这项)?护理|是否适合护理仍需由中医师评估|是否適合護理仍需由中醫師評估|需要先由您的医生评估是否适合护理|需要先由您的醫生評估是否適合護理|我会将您的顾虑交给中医师评估|我會將您的顧慮交給中醫師評估|无法通过聊天确认是否适合护理|無法透過聊天確認是否適合護理|是否适合这项护理需要医生先评估|是否適合這項護理需要醫生先評估|我会把您的顾虑转达给中医师评估|我會把您的顧慮轉達給中醫師評估|我会请中医师先评估您的情况|我會請中醫師先評估您的情況|中医师需要先评估您的情况|中醫師需要先評估您的情況)(?:哦|呀)?$/u,
+    ms:/^(?:kesesuaian individu perlu dinilai oleh (?:doktor|pengamal TCM) terlebih dahulu|pengamal kami perlu menilai keadaan anda|doktor anda perlu mengesahkan kesesuaian rawatan sebelum diteruskan|kami tidak dapat mengesahkan kesesuaian rawatan melalui chat|saya akan maklumkan kebimbangan anda kepada pengamal kami|kesesuaian rawatan perlu dinilai oleh doktor anda terlebih dahulu|saya akan sampaikan kebimbangan anda kepada pengamal kami|pengamal kami perlu menilai keadaan anda terlebih dahulu|kami akan rujuk perkara ini kepada pengamal kami untuk penilaian)$/iu
   };
   const information={
     en:/^(?:(?:(?:i|we) (?:will|can)|(?:i|we)\u0027ll) (?:check|confirm) (?:this|that|your question|the details) with (?:our|the) (?:clinic team|centre|center|staff)|(?:our|the) (?:clinic team|centre|center|staff) (?:needs to|will need to) (?:check|confirm|review) (?:this|that|your question|the details)|(?:i|we) (?:do not|don't) have (?:that|this) confirmed information yet)$/iu,
@@ -126,7 +160,11 @@ function selectReviewDraft(category, language, context={}) {
   const contextualSentences=[];
   for(const {value:sentence,question} of sentences){
     if(question){
-      if(context.verifiedParaphrase!==true||!clarify[lang].test(sentence)||++questions>1)return null;
+      if(++questions>1)return null;
+      if(category==="clinical"&&groundedClinicalFactQuestion(sentence,lang,context,current)){
+        contextual=true;continue;
+      }
+      if(context.verifiedParaphrase!==true||!clarify[lang].test(sentence))return null;
       continue;
     }
     if(courtesy[lang].test(sentence))continue;
@@ -430,7 +468,7 @@ function explicitSocialClosing(value){
   if(!text||/[?？]/u.test(text)||
     /(?:请问|請問|方便吗|方便嗎|想不想|要不要|是否|几时|幾時|几点|幾點|which|what|when|would you|can you|do you|boleh tak|bila|berapa)/iu.test(text)||
     /(?:\b(?:payment|deposit|confirm(?:ed)?|slot)\b|付款|订金|訂金|押金|已确认|已確認|\d{1,2}\s*(?:am|pm)|\d{1,2}[:：]\d{2}|\d{1,2}[/-]\d{1,2})/iu.test(text))return false;
-  return /(?:祝(?:你|您)|祝福|随时(?:再)?(?:联系|找|欢迎)|隨時(?:再)?(?:聯繫|找|歡迎)|随时欢迎|隨時歡迎|有(?:过|過)来随时|有(?:过|過)來隨時|welcome (?:back|anytime)|have a (?:nice|good|great|lovely) day|take care|feel free to (?:contact|reach out|message)|selamat maju jaya|hubungi kami bila-bila)/iu.test(text);
+  return /(?:祝(?:你|您)|祝福|随时(?:再)?(?:联系|找|欢迎)|隨時(?:再)?(?:聯繫|找|歡迎)|随时欢迎|隨時歡迎|有(?:过|過)来随时|有(?:过|過)來隨時|welcome (?:back|anytime)|have a (?:nice|good|great|lovely) day|take care|feel free to (?:contact|reach out|message|drop (?:us|me) a (?:message|line))|selamat maju jaya|hubungi kami bila-bila)/iu.test(text);
 }
 // An unfinished question without punctuation is still an unfinished question.
 // Do not turn a response to an open service/price/scheduling prompt into silence.
