@@ -236,7 +236,8 @@ WHERE c.channel='whatsapp' AND c.whatsapp_number IS NOT NULL
   )
   AND NOT EXISTS (SELECT 1 FROM messages skipped
     WHERE skipped.pricing_reminder_anchor_id=inbound.id AND skipped.delivery_status='cancelled'
-      AND skipped.delivery_error='Pricing reminder skipped: no safe send window.')
+      AND skipped.delivery_error IN ('Pricing reminder skipped: no safe send window.',
+        'Pricing reminder skipped: original enquiry no longer eligible.'))
   AND NOT EXISTS (
     SELECT 1 FROM pricing_reminder_preflight_retries exhausted
     WHERE exhausted.anchor_id=inbound.id AND exhausted.attempts>=3)
@@ -498,25 +499,54 @@ async function deferUnsent(candidate,row,code,database=pool,timing=null){
   return {row:message,retry:{attempts,retry_after}};
 }
 
-// Only clear provably unsent timing deferrals. Never touch receipts or billing holds.
+// Clear only provably unsent standalone claims from the retry ledger.
+// Durable eligibility changes can invalidate an anchor before its timing deadline.
 async function cancelExpiredTiming(contactIds,anchorId=null,database=pool){
   const scope=normalizeContactIds(contactIds);
   if(scope?.length===0)return [];
   const result=await database.query(`
     UPDATE messages m SET delivery_status='cancelled',
-      delivery_error='Pricing reminder skipped: no safe send window.'
+      delivery_error=CASE WHEN $2::bigint IS NOT NULL OR COALESCE(inbound.source_created_at,inbound.created_at)<=NOW()-INTERVAL '23 hours 30 minutes'
+        THEN 'Pricing reminder skipped: no safe send window.'
+        ELSE 'Pricing reminder skipped: original enquiry no longer eligible.' END
     FROM pricing_reminder_preflight_retries retry
     JOIN messages inbound ON inbound.id=retry.anchor_id
+    JOIN contacts c ON c.id=retry.contact_id AND c.id=inbound.contact_id
+    LEFT JOIN LATERAL (
+      SELECT l.marketing_consent,l.is_closed,l.appointment_status,s.stage_type,s.system_key
+      FROM leads l LEFT JOIN pipeline_stages s ON s.id=l.stage_id
+      WHERE l.contact_id=c.id ORDER BY l.created_at DESC,l.id DESC LIMIT 1
+    ) lead ON TRUE
     WHERE m.pricing_reminder_anchor_id=inbound.id
       AND m.pricing_reminder_package_key=retry.package_key
       AND m.contact_id=retry.contact_id
-      AND retry.attempts<3 AND retry.last_error='standalone:pricing_timing_wait'
+      AND retry.attempts<3 AND retry.last_error LIKE 'standalone:%'
       AND m.delivery_status='queued'
-      AND m.delivery_error='Pricing reminder deferred until eligible send time.'
       AND m.whatsapp_message_id IS NULL AND m.whatsapp_accepted_at IS NULL
       AND ($1::int[] IS NULL OR m.contact_id=ANY($1::int[]))
       AND (($2::bigint IS NOT NULL AND inbound.id=$2)
-        OR ($2::bigint IS NULL AND COALESCE(inbound.source_created_at,inbound.created_at)<=NOW()-INTERVAL '23 hours 30 minutes'))
+        OR ($2::bigint IS NULL AND (
+          COALESCE(inbound.source_created_at,inbound.created_at)<=NOW()-INTERVAL '23 hours 30 minutes'
+          OR c.channel IS DISTINCT FROM 'whatsapp' OR c.mode IS DISTINCT FROM 'ai' OR c.takeover_by IS NOT NULL
+          OR c.whatsapp_opt_out_at IS NOT NULL OR c.whatsapp_marketing_opt_out_at IS NOT NULL
+          OR lead.marketing_consent='opted_out' OR lead.is_closed=TRUE
+          OR COALESCE(lead.stage_type,'open')<>'open'
+          OR COALESCE(lead.appointment_status,'none') IN ('set','visited','confirmed','booked','completed')
+          OR COALESCE(lead.system_key,'') IN ('appointment_set','visited')
+          OR NOT (${pendingAcceptedAppointmentAllowedSql("c")})
+          OR NOT (${pendingCancellationFollowupAllowedSql("c")})
+          OR EXISTS (SELECT 1 FROM messages newer WHERE newer.contact_id=c.id AND newer.role='user'
+            AND (newer.created_at,newer.id)>(inbound.created_at,inbound.id))
+          OR EXISTS (SELECT 1 FROM whatsapp_sender_followup_treatment_state withdrawal
+            WHERE withdrawal.sender_id=c.whatsapp_sender_id AND withdrawal.contact_id=c.id
+              AND withdrawal.status IN ('declined','deferred') AND withdrawal.source_message_id<=inbound.id)
+          OR EXISTS (SELECT 1 FROM messages quote WHERE quote.contact_id=c.id AND quote.role='assistant'
+            AND quote.pricing_reminder_anchor_id IS NULL
+            AND quote.created_at>=inbound.created_at-INTERVAL '24 hours'
+            AND quote.whatsapp_message_id IS NOT NULL
+            AND (quote.delivery_status IS NULL OR quote.delivery_status IN ('pending','sent','delivered','read'))
+            AND COALESCE(quote.content,'') ~* '(RM[[:space:]]*[0-9]|(price|pricing|cost|promo|package|harga|价格|價錢|价钱|优惠|套餐|配套).{0,80}[0-9]{2,4}|[0-9]{2,4}.{0,80}(price|cost|harga|价格|價錢|价钱))')
+        )))
       AND NOT EXISTS(SELECT 1 FROM whatsapp_sender_billing_attempts a
         WHERE a.message_id=m.id AND a.state<>'rejected')
       AND NOT EXISTS(SELECT 1 FROM outbound_message_evidence e
