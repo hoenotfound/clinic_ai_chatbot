@@ -1,0 +1,84 @@
+"use strict";
+const {quietHoursStatus,normalizeQuietHours}=require("./quietHours");
+
+const SAFE_END_MINUTES=23*60+30;
+const DUE_AFTER_HOURS=22;
+// Only for a confirmed 20h follow-up sent at quiet-hour reopening, when
+// the usual 45m gap would make an otherwise eligible pricing send expire.
+const QUIET_OPEN_COLLISION_GAP_MINUTES=5;
+const QUIET_OPEN_FOLLOWUP_GRACE_MINUTES=10;
+
+// A pricing graphic is the last service-window message, not an early offer.
+// A non-quiet due time is 22 hours after the last inbound. If it lands
+// during 00:00-07:00 MYT, allow the prior 23:20 only once 20 hours have
+// elapsed; otherwise consider the next 07:00 only if still within 23h30m.
+// Never extend a WhatsApp freeform window or override consent/booking rules.
+function dueAt(candidate,quietHours=normalizeQuietHours()){
+  const source=new Date(candidate.source_at).getTime();
+  if(!Number.isFinite(source))return null;
+  let due=source+DUE_AFTER_HOURS*3600000;
+  const safeEnd=source+SAFE_END_MINUTES*60000;
+  const quiet=quietHoursStatus(new Date(due),quietHours);
+  let shiftedToOpening=false;
+  if(quiet.active){
+    if(!quietHours.enabled || quietHours.start!=="00:00" ||
+       quietHours.end!=="07:00" || !quiet.endsAt)return null;
+    // The prior 23:20 MYT offer is acceptable only once a customer has
+    // already waited at least 20 hours. For later morning enquiries, the
+    // quiet-hour end at 07:00 can be after 22 hours AND still inside their
+    // existing 24h freeform window. Never send earlier just to hit a quota.
+    const opens=Date.parse(quiet.endsAt);
+    if(!Number.isFinite(opens))return null;
+    const previousEvening=opens-(7*60+40)*60000; // 23:20 MYT
+    due=previousEvening>=source+20*3600000
+      ?previousEvening:opens;
+    shiftedToOpening=due===opens;
+  }
+  const last=candidate.last_automation_at?new Date(candidate.last_automation_at).getTime():NaN;
+  if(Number.isFinite(last)){
+    const ordinaryDue=Math.max(due,last+45*60000);
+    // Restrict the shorter gap to a 20h service reminder accepted during the
+    // first ten minutes after reopening, and only if the normal gap cannot
+    // fit. The remaining 24h, billing, sender and promo checks are unchanged.
+    const openingCollision=shiftedToOpening &&
+      String(candidate.last_automation_slot_hours||"")==="20" &&
+      last>=due && last<=due+QUIET_OPEN_FOLLOWUP_GRACE_MINUTES*60000 &&
+      ordinaryDue>=safeEnd &&
+      last+QUIET_OPEN_COLLISION_GAP_MINUTES*60000<safeEnd;
+    due=openingCollision
+      ?Math.max(due,last+QUIET_OPEN_COLLISION_GAP_MINUTES*60000)
+      :ordinaryDue;
+  }
+  // A prior accepted message may push the earliest safe send into quiet
+  // hours. Use only their actual next end, never a guessed earlier time.
+  const afterGap=quietHoursStatus(new Date(due),quietHours);
+  if(afterGap.active){
+    if(!afterGap.endsAt)return null;
+    due=Date.parse(afterGap.endsAt);
+  }
+  // The last 30 minutes are reserved for Meta latency and policy checks.
+  // Equality is not safe: beforeEnd() refuses it too.
+  if(!Number.isFinite(due) || due>=safeEnd ||
+      quietHoursStatus(new Date(due),quietHours).active)return null;
+  return new Date(due);
+}
+function beforeEnd(candidate,now=new Date()){
+  const start=new Date(candidate.source_at).getTime();
+  const at=new Date(now).getTime();
+  return Number.isFinite(start)&&Number.isFinite(at)&&
+    at>=start && at<start+SAFE_END_MINUTES*60000;
+}
+
+function timingDecision(candidate,quietHours,now=new Date()){
+  const due=dueAt(candidate,quietHours);
+  if(!beforeEnd(candidate,now) || !due)
+    return {allowed:false,reason:"pricing_timing_no_safe_window",nextAt:null};
+  const quiet=quietHoursStatus(now,quietHours);
+  const next=quiet.active ? Math.max(due.getTime(),Date.parse(quiet.endsAt||"")) : due.getTime();
+  if(!Number.isFinite(next) || !beforeEnd(candidate,new Date(next)))
+    return {allowed:false,reason:"pricing_timing_no_safe_window",nextAt:null};
+  if(next>new Date(now).getTime())
+    return {allowed:false,reason:"pricing_timing_wait",nextAt:new Date(next).toISOString()};
+  return {allowed:true};
+}
+module.exports={dueAt,beforeEnd,timingDecision};
