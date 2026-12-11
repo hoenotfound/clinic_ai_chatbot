@@ -66,6 +66,13 @@ test("a new 3D ad cannot accidentally inherit a previous pelvic treatment", () =
     recent_inbound_messages:["我想了解 3D + 9D"],
   },50,cfg);
   assert.equal(customerOverridesAd.templateName,"combo");
+  const conflict={treatment_interest:"骨盆调理",lead_started_message_id:20,
+    latest_ad_message_id:20,referral_treatment_source:"conflict",
+    referral_ad_name:"3D 小颜术",recent_inbound_messages:["您好"]};
+  assert.equal(selectTemplateSpec(conflict,50,cfg).templateName,"general");
+  assert.equal(selectTemplateSpec(conflict,50,cfg).identifiedTreatment,null);
+  assert.equal(selectTemplateSpec({...conflict,recent_inbound_messages:["我想了解3D + 9D"]},50,cfg).templateName,"combo");
+
   assert.equal(selectTemplateSpec({
     treatment_interest:"骨盆调理",lead_started_message_id:10,
     latest_ad_message_id:20,referral_ad_name:"",
