@@ -806,7 +806,7 @@ test("Postgres FEP wake query uses the verified epoch, consent and unclaimed slo
         );
         CREATE TABLE whatsapp_free_entry_referrals (
           origin_message_id INTEGER, contact_id INTEGER,
-          ctwa_clid TEXT, meta_ad_id TEXT, treatment_interest TEXT
+          ctwa_clid TEXT, meta_ad_id TEXT, treatment_interest TEXT, treatment_source TEXT
         );
         CREATE TABLE whatsapp_free_entry_pricing_evidence (
           wamid TEXT PRIMARY KEY, pricing_type TEXT, billable BOOLEAN,
