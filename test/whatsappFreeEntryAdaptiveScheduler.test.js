@@ -257,3 +257,20 @@ test("extended scheduler ignores read/name-only events without ignoring genuine 
  ]) assert.equal(wake("conversation_changed",payload),true);
  assert.equal(wake("pipeline_changed",{reason:"appointment_set",inboxPresentationOnly:true}),true);
 });
+
+test("extended follow-up deadline search seeds only contacts with necessary recent nonbillable reply proof",()=>{
+  const sql = worker.potentialDueSql;
+  assert.match(sql,/WITH recent_verified_contacts AS MATERIALIZED/);
+  assert.match(sql,/SELECT DISTINCT recent\.contact_id/);
+  assert.match(sql,/recent\.created_at > now\(\) - interval '7 days'/);
+  assert.match(sql,/recent\.created_at >= \$1::timestamptz - interval '24 hours'/);
+  assert.match(sql,/recent_proof\.pricing_type='free_entry_point'/);
+  assert.match(sql,/recent_proof\.billable=false/);
+  assert.match(sql,/recent_proof\.delivery_status IN \('sent','delivered','read'\)/);
+  assert.match(sql,/FROM recent_verified_contacts seed\s+JOIN contacts c ON c\.id=seed\.contact_id/);
+  // The original selected epoch, rather than any recent proof, still controls
+  // eligibility, consent, actual billing and the candidate's schedule.
+  assert.match(sql,/WITH RECURSIVE qualified AS/);
+  assert.match(sql,/first_reply\.created_at > now\(\) - interval '7 days'/);
+  assert.match(sql,/proof\.wamid = first_reply\.whatsapp_message_id/);
+});

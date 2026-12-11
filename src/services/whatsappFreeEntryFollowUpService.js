@@ -59,7 +59,30 @@ let timerSubscriptions = [];
 // grace period may include already consented, verified-free CTWA leads whose
 // first reply happened shortly before this feature was enabled. No catch-up
 // sends occur outside the normal per-slot due windows.
+// A recent provider-verified business reply is a NECESSARY condition in both
+// existing selectors. Seed the expensive contact/epoch joins with that small
+// set. Do not filter the recursive historical epoch itself: older overlapping
+// ad referrals still determine the true first reply and billing ceiling.
+// No pricing, appointment, consent, staff, retry or final-send guard changes.
+function recentVerifiedContactsSql(contactScoped = false) {
+  return `WITH recent_verified_contacts AS MATERIALIZED (
+    SELECT DISTINCT recent.contact_id
+    FROM messages recent
+    JOIN whatsapp_free_entry_pricing_evidence recent_proof
+      ON recent_proof.wamid=recent.whatsapp_message_id
+    WHERE recent.role='assistant'
+      AND recent.whatsapp_message_id IS NOT NULL
+      AND recent.created_at > now() - interval '7 days'
+      AND recent.created_at >= $1::timestamptz - interval '24 hours'
+      AND recent_proof.pricing_type='free_entry_point'
+      AND recent_proof.billable=false
+      AND recent_proof.delivery_status IN ('sent','delivered','read')
+      ${contactScoped ? "AND ($2::integer IS NULL OR recent.contact_id=$2::integer)" : ""}
+  )`;
+}
+
 const candidateSql = `
+  ${recentVerifiedContactsSql(true)}
   SELECT c.id AS contact_id, c.whatsapp_number, c.mode, c.whatsapp_opt_in_at,c.reply_language_preference,
          origin.created_at AS first_inbound_at,
          first_reply.id AS first_reply_message_id,
@@ -101,7 +124,8 @@ const candidateSql = `
               AND media.delivery_status IS DISTINCT FROM 'failed'
               AND media.delivery_status IS DISTINCT FROM 'cancelled') AS previously_sent_media_keys,
          true AS source_is_ctwa
-  FROM contacts c
+  FROM recent_verified_contacts seed
+  JOIN contacts c ON c.id=seed.contact_id
   JOIN LATERAL (
     SELECT l.id, l.is_closed, l.appointment_status, l.marketing_consent, l.treatment_interest,
            l.temperature, l.started_message_id,
@@ -913,12 +937,14 @@ async function run({ now = new Date(), env = process.env } = {}) {
  * exclusive authorities for outbound sends.
  */
 const potentialDueSql = `
+  ${recentVerifiedContactsSql()}
   SELECT c.id AS contact_id, first_reply.id AS first_reply_message_id,
          first_reply.created_at AS first_reply_at,
          last_inbound.created_at AS last_inbound_at,
          last_outbound.created_at AS last_outbound_at,
          slot.hours AS slot_hours
-  FROM contacts c
+  FROM recent_verified_contacts seed
+  JOIN contacts c ON c.id=seed.contact_id
   JOIN LATERAL (
     SELECT l.id, l.is_closed, l.appointment_status, l.marketing_consent,
            s.stage_type, s.system_key
