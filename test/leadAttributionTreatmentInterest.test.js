@@ -126,7 +126,8 @@ test("successful WhatsApp enrichment synchronizes the exact missing referral in 
   });
   const index=queries.findIndex(({sql})=>/UPDATE whatsapp_free_entry_referrals/.test(sql));
   assert.ok(index>0);
-  assert.deepEqual(queries[index].params,[9,88,"300","3D 小颜术"]);
+  assert.deepEqual(queries[index].params,[9,88,"300","3D 小颜术","enriched"]);
+  assert.match(queries[index-1].sql,/pg_advisory_xact_lock/);
   assert.ok(queries.findIndex(({sql})=>sql==="BEGIN")<index);
   assert.ok(queries.findIndex(({sql})=>sql==="COMMIT")>index);
   const leadUpdate=queries.find(({sql})=>/UPDATE leads/.test(sql));
