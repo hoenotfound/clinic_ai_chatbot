@@ -1300,6 +1300,10 @@ test("clinical fact questions distinguish denials and hypothetical cases from ac
     }
     assert.notEqual((await run(general,reply)).reply,reply,general);
     assert.equal((await run(general,qualified)).reply,qualified,general);
+    const otherGeneral={zh:"有子宫肌瘤的女士能做吗",en:"I have questions about fibroids",ms:"Saya ada soalan tentang fibroid rahim"}[language];
+    const uncertain={zh:"我不确定有没有子宫肌瘤",en:"I don't know if I have fibroids",ms:"Saya tidak pasti ada fibroid rahim"}[language];
+    assert.notEqual((await run(otherGeneral,reply)).reply,reply,otherGeneral);
+    assert.notEqual((await run(uncertain,qualified)).reply,qualified,uncertain);
   }
 });
 
