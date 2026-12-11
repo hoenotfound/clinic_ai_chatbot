@@ -1045,22 +1045,32 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.ok(end<src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end));
  assert.ok(src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end)<src.indexOf("const sendOutcome = await sendTrackedText(",end));
  const reply="Please ask our centre about the current price.";
- async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true}={}){
+ async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false}={}){
   let calls=0,reviews=0;
   const audit=authority.createReplyOverrideAudit(()=>{});
-  if(authored)audit.modelText(reply);
-  const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:"enabled"};
+  const treatment="脉冲波调理";
+  const decision={type:"price",treatment,source:"customer_delivered_result_price",directDeliveredPriceReference:true,prices:[{name:"Main offer",price:"RM388"}]};
+  const promotions=[{name:"Pulse First Trial",linkedService:treatment,sendOnPriceQuery:true,caption:"首次体验优惠价 RM388",imageUrl:"https://example.test/price"}];
+  const verifiedPrice=require("../src/utils/verifiedPriceReply");
+  const facts={promotions,services:[{name:treatment}],serviceAliases:[]};
+  const currentText=mixed?"一次多少？在哪里？":"一次多少";
+  const reference=verified?verifiedPrice.ensureVerifiedPriceReply({...facts,customerText:currentText,reply:treatment,treatment,pricingDecision:decision,priceRequested:true,priceOnlyResponse:true,language:"zh",aiFirstReplyAuthority:true}).reply:reply;
+  const original="脉冲波调理 的首次体验价格是 RM388 😊";
+  if(authored)audit.modelText(reference);
+  if(modelCandidate)audit.modelText(original);
+  const config={...facts,businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:"enabled"};
   const ctx={naturalReplyAuthority:true,flagged:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,
-   reply,languageCheckedModelReply:null,clinicConfig:config,approvedPricingDecision:stale?{treatment:"脉冲波调理",prices:[{name:"Main offer",price:"RM388"}]}:null,fixedAdFirstReply:exception?{reply}:null,
-   finalApprovedQuoteStatus:()=> "safe_unquoted",approvedPackagePricesCurrent:()=>false,bookingReady:false,twoTreatmentQuote:null,
-   hasClinicalMediaRisk:()=>false,isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,
+   reply:changedReference?reference+" 不限次数":reference,languageCheckedModelReply:modelCandidate?original:null,clinicConfig:config,approvedPricingDecision:verified?decision:stale?{treatment:"脉冲波调理",prices:[{name:"Main offer",price:"RM388"}]}:null,fixedAdFirstReply:exception?{reply}:null,
+   finalApprovedQuoteStatus:verified?require("../src/utils/finalPricingMediaAuthority").finalApprovedQuoteStatus:()=> "safe_unquoted",approvedPackagePricesCurrent:()=>verified&&!expired,bookingReady:false,twoTreatmentQuote:null,
+   ensureVerifiedPriceReply:verifiedPrice.ensureVerifiedPriceReply,reviewRequired:clinical,rm68CampaignContinuationTextOnly:false,staffPriceConflict:false,rejectedModelPricing:false,unresolvedAssessmentPrice:false,
+   hasClinicalMediaRisk:()=>unsafe,isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,
    verifiedPendingPriceAcknowledgment:require("../src/utils/verifiedPriceReply").verifiedPendingPriceAcknowledgment,
    guardUnfulfilledPriceQuote:require("../src/utils/verifiedPriceReply").guardUnfulfilledPriceQuote,
    priceQuery:true,packageQuery:true,serviceQuery:true,serviceQuerySource:"model",
-   verifiedAdOpeningUnavailable:false,canSendAutomatedReply:()=>true,modelGetReply:audit.wrapModel(async()=>{calls++;return regenerate;},x=>x),
+   verifiedAdOpeningUnavailable:false,canSendAutomatedReply:()=>!takeover,modelGetReply:audit.wrapModel(async()=>{calls++;if(verified&&!regenerate)throw Error("timeout");return regenerate;},x=>x),
    parseAiReplyResult:x=>x,finalizeModelOwnedWording:authority.finalizeModelOwnedWording,
-   require:path=>require(path.replace("./utils/","../src/utils/")),replyOverrideAudit:audit,mediaLanguage:"en",channel:"whatsapp",
-   text:"How much?",contact:{id:5},savedInbound:{id:42},details:null,appointmentTurnContext:null,history:[],commercialHistory:[{role:"user",content:"How much?"}],reviewCorrectionInput:null,
+   require:path=>require(path.replace("./utils/","../src/utils/")),replyOverrideAudit:audit,mediaLanguage:verified?"zh":"en",channel:"whatsapp",
+   text:verified?currentText:"How much?",contact:{id:5},savedInbound:{id:42},details:null,appointmentTurnContext:null,history:[],commercialHistory:[{role:"user",content:"How much?"}],reviewCorrectionInput:null,
    confirmedSingleBranchLocationAnswer:()=>null,confirmedBusinessHoursAnswer:()=>null,
    reviewContinuationTextOnly:false,verifiedPricingNonPriceGuidance:null,pelvicPackageComparison:null,comboOfferDecision:null,repeatVisitPriceReply:null,isBusinessLocationQuestion:()=>false,
    naturalAppointmentReplyConflict:()=>null,unsupportedSlotLimitClaim:()=>false,validatedOrdinaryQuote:null,
@@ -1084,6 +1094,14 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.equal(invalid.result.reply,undefined);assert.equal(invalid.reviews,1);
  const notRecorded=await run({stale:true,recorded:false,regenerate:{structured:true,outcome:"normal",text:pending,details:{}}});
  assert.equal(notRecorded.result.reply,undefined);assert.equal(notRecorded.reviews,1);
+ const recovered=await run({verified:true});
+ assert.match(recovered.result.reply,/RM388/u);assert.equal(recovered.calls,1);assert.equal(recovered.reviews,0);
+ assert.equal(recovered.ctx.priceQuery,true);
+ const model=await run({verified:true,modelCandidate:true});
+ assert.equal(model.result.reply,"脉冲波调理 的首次体验价格是 RM388 😊");assert.equal(model.calls,0);assert.equal(model.reviews,0);
+ for(const options of [{unsafe:true},{takeover:true},{expired:true},{changedReference:true},{clinical:true},{mixed:true}]){
+   const blocked=await run({verified:true,...options});assert.equal(blocked.result.reply,undefined,JSON.stringify(options));
+ }
 });
 
  test("an accepted draft cannot bypass final factual validation",async()=>{
