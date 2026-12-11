@@ -463,7 +463,7 @@ async function installApi(page, {
       const delayed = delayedFullReplies.shift();
       if (delayed) {
         await new Promise((resolve) => setTimeout(resolve, delayed.ms));
-        return fulfill(route, delayed.snapshot);
+        return fulfill(route, delayed.snapshot, delayed.status || 200);
       }
       return fulfill(route, conversations.filter((item) =>
         !hiddenFromInbox.has(Number(item.contact_id))));
@@ -704,7 +704,7 @@ async function installApi(page, {
     getMessageFetchCount: (contactId) => messageFetchCounts.get(Number(contactId)) || 0,
     getListFetches: () => listFetches,
     getSummaryFetches: () => summaryFetches,
-    queueDelayedList: (snapshot, ms) => delayedFullReplies.push({ snapshot, ms }),
+    queueDelayedList: (snapshot, ms, status = 200) => delayedFullReplies.push({ snapshot, ms, status }),
     queueDelayedSummary: (snapshot, ms, status = 200) => delayedSummaryReplies.push({ snapshot, ms, status }),
     getMessages: (contactId) => messagesByContact.get(Number(contactId)) || [],
     getConversations: () => conversations,
@@ -1931,9 +1931,10 @@ test('hidden Inbox preserves a queued read and catches missed events on reconnec
 test("slow summary preserves later events without overlapping refreshes",async({page})=>{
   const apiState=await installApi(page);
   await page.goto("/inbox");await openInboxConversation(page);
+  await expect(page.getByRole("region",{name:"Conversation with Alex Customer"}).getByText("Hi, I would like to know more.",{exact:true})).toBeVisible();
   const before=apiState.getSummaryFetches();
   apiState.queueDelayedSummary(apiState.getConversations()[0],1200);
-  await emitRealtime(page,{contactId:101,reason:"contact_state"});
+  await emitRealtime(page,{contactId:101,reason:"contact_state",inboxPresentationOnly:true});
   await expect.poll(()=>apiState.getSummaryFetches()).toBe(before+1);
   apiState.addMessage(101,inboundMessage({id:3,content:"Arrived during slow summary"}));
   await page.evaluate(()=>{for(let i=0;i<5;i++)window.__realtimeMediaTest.emit("conversation_changed",{contactId:101,reason:"message"});});
@@ -1946,6 +1947,7 @@ test("failed summary waits for sibling before authorized fallback",async({page})
   const second=conversation({contactId:202,name:"Bella Customer"});
   const apiState=await installApi(page,{initialConversations:[conversation(),second]});
   await page.goto("/inbox");await openInboxConversation(page);
+  await expect(page.getByRole("region",{name:"Conversation with Alex Customer"}).getByText("Hi, I would like to know more.",{exact:true})).toBeVisible();
   const beforeList=apiState.getListFetches(),beforeSummary=apiState.getSummaryFetches();
   apiState.queueDelayedSummary({error:"temporary unavailable"},0,503);
   apiState.queueDelayedSummary(second,1200);
@@ -1963,6 +1965,7 @@ test("failed summary waits for sibling before authorized fallback",async({page})
 test("hidden read/name changes refresh summary without message reads",async({page})=>{
   const apiState=await installApi(page);
   await page.goto("/inbox");await openInboxConversation(page);
+  await expect(page.getByRole("region",{name:"Conversation with Alex Customer"}).getByText("Hi, I would like to know more.",{exact:true})).toBeVisible();
   const before=apiState.getMessageFetchCount(101),summary=apiState.getSummaryFetches();
   await setInboxVisibility(page,"hidden");
   await emitRealtime(page,{contactId:101,reason:"contact_state",inboxPresentationOnly:true});
@@ -1970,5 +1973,54 @@ test("hidden read/name changes refresh summary without message reads",async({pag
   await setInboxVisibility(page,"visible");
   await expect.poll(()=>apiState.getSummaryFetches()).toBe(summary+1);
   await page.waitForTimeout(350);expect(apiState.getMessageFetchCount(101)).toBe(before);
+  expectNoUnexpectedApi(apiState);
+});
+
+test("failed authorized list refresh retries once and recovers a missed incoming message",async({page})=>{
+  const apiState=await installApi(page);
+  await page.goto("/inbox");await openInboxConversation(page);
+  const thread=page.getByRole("region",{name:"Conversation with Alex Customer"});
+  await expect(thread.getByText("Hi, I would like to know more.",{exact:true})).toBeVisible();
+  const before=apiState.getListFetches();
+  apiState.queueDelayedList({error:"temporary failure"},0,503);
+  apiState.addMessage(101,inboundMessage({id:3,content:"Recovered without a second live event"}));
+  await emitRealtime(page,{});
+  await expect.poll(()=>apiState.getListFetches()).toBe(before+1);
+  await expect(thread.getByText("Recovered without a second live event",{exact:true})).toHaveCount(0);
+  await expect(thread.getByText("Recovered without a second live event",{exact:true})).toBeVisible({timeout:10000});
+  await expect.poll(()=>apiState.getListFetches()).toBe(before+2);
+  expectNoUnexpectedApi(apiState);
+});
+
+test("stalled summary read is aborted and the authorized fallback restores realtime Inbox",async({page})=>{
+  // Accelerate only the explicit Inbox read timeout. Simulate a browser fetch
+  // that never receives headers, but respects the real AbortSignal.
+  await page.addInitScript(()=>{
+    const originalFetch=window.fetch.bind(window),originalTimer=window.setTimeout.bind(window);
+    window.__stallInboxSummary=false;
+    window.__summaryAbortCount=0;
+    window.setTimeout=(fn,ms,...args)=>originalTimer(fn,
+      window.__stallInboxSummary && ms===15000 ? 250 : ms,...args);
+    window.fetch=(input,options)=>{
+      if(window.__stallInboxSummary && typeof input==="string" && input.endsWith("/conversations/101/summary")){
+        return new Promise((_,reject)=>options.signal.addEventListener("abort",()=>{
+          window.__stallInboxSummary=false;
+          window.__summaryAbortCount++;
+          reject(new DOMException("Aborted","AbortError"));
+        },{once:true}));
+      }
+      return originalFetch(input,options);
+    };
+  });
+  const apiState=await installApi(page);
+  await page.goto("/inbox");await openInboxConversation(page);
+  const thread=page.getByRole("region",{name:"Conversation with Alex Customer"});
+  await expect(thread.getByText("Hi, I would like to know more.",{exact:true})).toBeVisible();
+  const before=apiState.getListFetches();
+  apiState.addMessage(101,inboundMessage({id:3,content:"Recovered after stalled summary"}));
+  await page.evaluate(()=>{window.__stallInboxSummary=true;window.__realtimeMediaTest.emit("conversation_changed",{contactId:101,reason:"message"});});
+  await expect.poll(()=>page.evaluate(()=>window.__summaryAbortCount)).toBe(1);
+  await expect(thread.getByText("Recovered after stalled summary",{exact:true})).toBeVisible();
+  await expect.poll(()=>apiState.getListFetches()).toBe(before+1);
   expectNoUnexpectedApi(apiState);
 });
