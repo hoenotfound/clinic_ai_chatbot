@@ -4630,7 +4630,31 @@ async function processIncomingMessage(
         !fixedAdFirstReply&&!verifiedPricingNonPriceGuidance&&!locationFacts&&!hoursFacts&&
         !isBusinessLocationQuestion(text)&&!require("./utils/verifiedPricingBusinessFacts").standaloneBusinessHoursQuestion(text)&&
         !hasClinicalMediaRisk(text)&&!isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text));
+      // A standalone, approved single-offer price is a configured fact, not
+      // a new conversational script. Reuse the existing verified formatter
+      // only when the final text is exactly its current price-only answer.
+      // Mixed requests, clinical review, booking and special offers stay on
+      // their existing stricter paths.
+      const verifiedPriceFallback=()=>{
+        if(!priceDecision||!livePrice||expectedQuote!=="quoted"||!priceQuery||
+          priceDecision.type!=="price"||priceDecision.prices.length!==1||
+          priceDecision.prices[0].name!=="Main offer"||priceDecision.prices[0].afterVoucher||
+          priceDecision.prices[0].sessionsIncluded!=null||priceDecision.clinicalHistory||
+          priceDecision.pendingClinicalContinuation||reviewRequired||reviewContinuationTextOnly||
+          bookingReady||twoTreatmentQuote||comboOfferDecision||pelvicPackageComparison||repeatVisitPriceReply||
+          fixedAdFirstReply||rm68CampaignContinuationTextOnly||staffPriceConflict||rejectedModelPricing||
+          unresolvedAssessmentPrice||verifiedPricingNonPriceGuidance||locationFacts||hoursFacts||
+          !require("./utils/customerEnquiryEvidence").isStandalonePriceQuestion(text)||
+          hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isExplicitStaffRequest(text)||
+          !approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now()))return null;
+        const configured=ensureVerifiedPriceReply({...quoteContext,customerText:text,
+          reply:priceDecision.treatment,treatment:priceDecision.treatment,pricingDecision:priceDecision,
+          priceRequested:true,priceOnlyResponse:true,resultMedia:clinicConfig.resultMedia,
+          conversationHistory:commercialHistory,language:mediaLanguage,aiFirstReplyAuthority:true}).reply;
+        return configured===reference?reference:null;
+      };
       const chosen=await finalizeModelOwnedWording({config:clinicConfig,audit:replyOverrideAudit,
+        verifiedFallback:verifiedPriceFallback,
         reply:reference,language:mediaLanguage,exception:Boolean(fixedAdFirstReply&&!verifiedAdOpeningUnavailable&&
           reference===fixedAdFirstReply.reply),
         candidate:languageCheckedModelReply,canSend:canSendAutomatedReply,getReply:modelGetReply,parseReply:parseAiReplyResult,
@@ -4680,7 +4704,7 @@ async function processIncomingMessage(
             return preserveVerifiedModelQuote({reply:name&&name!==priceDecision.treatment?value.replace(name,priceDecision.treatment):value,
               treatment:priceDecision.treatment,prices:priceDecision.prices,firstTrialQuote:trial});
           };
-          const claimEquivalent=Boolean(simpleQuote&&canonicalQuote(reference)&&canonicalQuote(draft));
+          const claimEquivalent=Boolean(simpleQuote&&(canonicalQuote(reference)||verifiedPriceFallback())&&canonicalQuote(draft));
           // Reuse the existing domain validators for independently approved
           // special offers. Both texts must pass; no missing clinical
           // qualification or extra administrative fact may be discarded.
@@ -4738,6 +4762,9 @@ async function processIncomingMessage(
         reviewContinuationTextOnly=true;
         priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
         replyOverrideAudit.note("expired_offer_information_review");
+      }
+      if(chosen.source==="verified_configured_facts"){
+        replyOverrideAudit.note("verified_price_preserved_after_wording_hold");
       }
       if(chosen.reply!==reply){
         reply=chosen.reply;
