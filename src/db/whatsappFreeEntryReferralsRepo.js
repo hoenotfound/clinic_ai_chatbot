@@ -24,33 +24,46 @@ const VERIFIED_AD_NAMES_SQL = `
    ORDER BY i.insight_date DESC,i.updated_at DESC LIMIT 1) AS cached_name
 `;
 
-function inferVerifiedAdTreatment(evidence,config=clinicConfig){
+function inferVerifiedAdEvidence(evidence,config=clinicConfig){
   const names=Array.isArray(evidence?.exact_names)?evidence.exact_names.filter(Boolean):[];
   if(names.length){
     const inferred=names.map(name=>inferConfiguredServiceFromText(name,config));
     // An ambiguous enriched name is not permission to guess from the cache.
-    return inferred.every(Boolean)&&new Set(inferred).size===1?inferred[0]:null;
+    return inferred.every(Boolean)&&new Set(inferred).size===1?{treatment:inferred[0],source:"enriched"}:{treatment:null,source:"conflict"};
   }
-  return inferConfiguredServiceFromText(evidence?.cached_name,config);
+  const treatment=inferConfiguredServiceFromText(evidence?.cached_name,config);
+  return treatment?{treatment,source:"cache"}:null;
 }
-
-async function resolveVerifiedReferralTreatment({originMessageId,contactId,adId},database=pool,config=clinicConfig){
+function inferVerifiedAdTreatment(evidence,config=clinicConfig){
+  return inferVerifiedAdEvidence(evidence,config)?.treatment||null;
+}
+async function lockReferral(database,originMessageId){
+  // A short transaction-scoped lock, shared by both writers. Separate
+  // statements after the lock acquire fresh READ COMMITTED snapshots.
+  await database.query("SELECT pg_advisory_xact_lock(441122, $1::integer)",[Number(originMessageId)]);
+}
+async function resolveVerifiedReferralEvidence({originMessageId,contactId,adId},database=pool,config=clinicConfig){
   if(!isNeutro(config)||!Number.isSafeInteger(Number(originMessageId))||
       !Number.isSafeInteger(Number(contactId))||!/^\d+$/u.test(String(adId||"")))return null;
   const result=await database.query(VERIFIED_AD_NAMES_SQL,[Number(originMessageId),Number(contactId),String(adId)]);
-  return inferVerifiedAdTreatment(result.rows?.[0],config);
+  return inferVerifiedAdEvidence(result.rows?.[0],config);
+}
+
+async function resolveVerifiedReferralTreatment(evidence,database=pool,config=clinicConfig){
+  return (await resolveVerifiedReferralEvidence(evidence,database,config))?.treatment||null;
 }
 
 // Update only a missing referral value, never the original headline, session,
 // lead preference, consent, sender identity or an existing treatment.
 // The optional cutoff is a second write-time safety check for manual backfill.
-async function fillMissingReferralTreatment({originMessageId,contactId,adId,treatment,expiredOnly=false},database=pool){
-  if(!treatment||!adId)return false;
+async function fillMissingReferralTreatment({originMessageId,contactId,adId,treatment,source="enriched",expiredOnly=false},database=pool){
+  if(!adId||!["cache","enriched","conflict"].includes(source)||(!treatment&&source!=="conflict"))return false;
   const result=await database.query(
     `UPDATE whatsapp_free_entry_referrals r
-     SET treatment_interest=$4
+     SET treatment_interest=$4,treatment_source=$6
      WHERE r.origin_message_id=$1 AND r.contact_id=$2 AND r.meta_ad_id=$3
        AND r.source_type='ad' AND NULLIF(BTRIM(r.treatment_interest),'') IS NULL
+       AND r.treatment_source IS NULL
        AND (NOT $5::boolean OR (
          r.recorded_at < NOW()-INTERVAL '8 days'
          AND EXISTS (SELECT 1 FROM messages m WHERE m.id=r.origin_message_id
@@ -58,7 +71,7 @@ async function fillMissingReferralTreatment({originMessageId,contactId,adId,trea
            AND COALESCE(m.source_created_at,m.created_at)<NOW()-INTERVAL '8 days')
        ))
      RETURNING origin_message_id`,
-    [Number(originMessageId),Number(contactId),String(adId),treatment,expiredOnly===true]
+    [Number(originMessageId),Number(contactId),String(adId),treatment,expiredOnly===true,source]
   );
   return result.rowCount===1;
 }
@@ -71,17 +84,17 @@ async function syncEnrichedReferralTreatment(attribution,details,database=pool,c
      !attribution.first_message_id||!attribution.lead_id||
      String(attribution.meta_ad_id||"")!==String(details?.adId||"")||
      !/^\d+$/u.test(String(details?.adId||"")))return false;
+  await lockReferral(database,attribution.first_message_id);
   const treatment=inferConfiguredServiceFromText(details.adName,config);
-  if(!treatment)return false;
   const result=await database.query(
     `UPDATE whatsapp_free_entry_referrals r
-     SET treatment_interest=$4
+     SET treatment_interest=$4,treatment_source=$5
      FROM leads l
      WHERE l.id=$1 AND l.contact_id=r.contact_id
        AND r.origin_message_id=$2 AND r.meta_ad_id=$3 AND r.source_type='ad'
-       AND NULLIF(BTRIM(r.treatment_interest),'') IS NULL
+       AND (r.treatment_source='cache' OR (r.treatment_source IS NULL AND NULLIF(BTRIM(r.treatment_interest),'') IS NULL))
      RETURNING r.origin_message_id`,
-    [Number(attribution.lead_id),Number(attribution.first_message_id),String(details.adId),treatment]
+    [Number(attribution.lead_id),Number(attribution.first_message_id),String(details.adId),treatment,treatment?"enriched":"conflict"]
   );
   return result.rowCount===1;
 }
@@ -105,18 +118,25 @@ async function recordIfQualifying(contactId, messageId, attribution, database=po
      RETURNING origin_message_id`,
     [Number(messageId),Number(contactId),ctwa,adId,adName || null,treatment]
   );
-  // Only newly recorded, otherwise unresolved Neutro referrals do an extra
-  // indexed lookup. Failure does not invalidate the actual ad-entry record.
+  // The initial insert is durable before the optional transaction. If
+  // enrichment sees no row before insertion, the locked lookup sees its
+  // committed result; if it runs later it corrects cache-derived evidence.
   if(result.rowCount===1&&!treatment&&isNeutro()&&/^\d+$/u.test(adId||"")){
+    let client;
     try{
-      const evidence={originMessageId:messageId,contactId,adId};
-      const verified=await resolveVerifiedReferralTreatment(evidence,database);
-      if(verified)await fillMissingReferralTreatment({...evidence,treatment:verified},database);
+      client=await database.connect();
+      await client.query("BEGIN");
+      await lockReferral(client,messageId);
+      const identity={originMessageId:messageId,contactId,adId};
+      const evidence=await resolveVerifiedReferralEvidence(identity,client);
+      if(evidence)await fillMissingReferralTreatment({...identity,...evidence},client);
+      await client.query("COMMIT");
     }catch(error){
+      if(client)await client.query("ROLLBACK").catch(()=>{});
       console.warn("[WhatsApp referral treatment] Verified ad metadata unavailable; leaving referral unchanged.");
-    }
+    }finally{client?.release();}
   }
   return result.rowCount===1;
 }
 
-module.exports={recordIfQualifying,syncEnrichedReferralTreatment,resolveVerifiedReferralTreatment,fillMissingReferralTreatment,inferVerifiedAdTreatment,isNeutro};
+module.exports={recordIfQualifying,syncEnrichedReferralTreatment,resolveVerifiedReferralTreatment,fillMissingReferralTreatment,inferVerifiedAdTreatment,resolveVerifiedReferralEvidence,lockReferral,isNeutro};
