@@ -1045,8 +1045,9 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.ok(end<src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end));
  assert.ok(src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end)<src.indexOf("const sendOutcome = await sendTrackedText(",end));
  const reply="Please ask our centre about the current price.";
- async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false}={}){
+ async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh"}={}){
   let calls=0,reviews=0;
+  const pricingStages=[];
   const audit=authority.createReplyOverrideAudit(()=>{});
   const treatment="脉冲波调理";
   const promotions=[{name:"脉冲波调理 First Trial",linkedService:treatment,sendOnPriceQuery:true,
@@ -1062,8 +1063,8 @@ test("actual server final wording boundary holds backend output and never bypass
   assert.equal(prices?.[0]?.price,"RM388");
   const decision={type:"price",treatment,source:"customer_delivered_result_price",directDeliveredPriceReference:true,clarifiedPriceService:treatment,prices};
   decision.packageTermsSnapshot=mediaAuthority.approvedPackageTermsSnapshot(decision,approvalPromotions);
-  const currentText=mixed?"一次多少？在哪里？":"一次多少";
-  const reference=verified?verifiedPrice.ensureVerifiedPriceReply({...facts,promotions:approvalPromotions,customerText:currentText,reply:treatment,treatment,pricingDecision:decision,priceRequested:true,priceOnlyResponse:true,language:"zh",aiFirstReplyAuthority:true}).reply:reply;
+  const currentText=customerText||(mixed?"一次多少？在哪里？":"一次多少");
+  const reference=verified?verifiedPrice.ensureVerifiedPriceReply({...facts,promotions:approvalPromotions,customerText:currentText,reply:treatment,treatment,pricingDecision:decision,priceRequested:true,priceOnlyResponse:true,language,aiFirstReplyAuthority:true}).reply:reply;
   const original="脉冲波调理 的首次体验价格是 RM388 😊";
   if(authored)audit.modelText(reference);
   if(modelCandidate)audit.modelText(original);
@@ -1075,10 +1076,12 @@ test("actual server final wording boundary holds backend output and never bypass
    hasClinicalMediaRisk:()=>unsafe,isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,
    verifiedPendingPriceAcknowledgment:require("../src/utils/verifiedPriceReply").verifiedPendingPriceAcknowledgment,
    guardUnfulfilledPriceQuote:require("../src/utils/verifiedPriceReply").guardUnfulfilledPriceQuote,
-   priceQuery:true,packageQuery:true,serviceQuery:true,serviceQuerySource:"model",
+   priceQuery:true,packageQuery:!semantic,serviceQuery:true,serviceQuerySource:"model",
+   modelPricingIntent:semantic?{structured:true,outcome:"normal",priceQuery:true,packageQuery:false,serviceQuery:true,treatment,...modelIntentOverride}:null,
+   recordPricingStage:(...args)=>pricingStages.push(args),
    verifiedAdOpeningUnavailable:false,canSendAutomatedReply:()=>!takeover,modelGetReply:audit.wrapModel(async()=>{calls++;if(verified&&!regenerate)throw Error("timeout");return regenerate;},x=>x),
    parseAiReplyResult:x=>x,finalizeModelOwnedWording:authority.finalizeModelOwnedWording,
-   require:path=>require(path.replace("./utils/","../src/utils/")),replyOverrideAudit:audit,mediaLanguage:verified?"zh":"en",channel:"whatsapp",
+   require:path=>require(path.replace("./utils/","../src/utils/")),replyOverrideAudit:audit,mediaLanguage:verified?language:"en",channel,
    text:verified?currentText:"How much?",contact:{id:5},savedInbound:{id:42},details:null,appointmentTurnContext:null,history:[],commercialHistory:[{role:"user",content:"How much?"}],reviewCorrectionInput:null,
    confirmedSingleBranchLocationAnswer:()=>null,confirmedBusinessHoursAnswer:()=>null,
    reviewContinuationTextOnly:false,verifiedPricingNonPriceGuidance:null,pelvicPackageComparison:null,comboOfferDecision:null,repeatVisitPriceReply:null,isBusinessLocationQuestion:()=>false,
@@ -1087,13 +1090,14 @@ test("actual server final wording boundary holds backend output and never bypass
    contactsRepo:{setAiReviewAttention:async()=>{reviews++;return recorded?{ai_review_id:1}:null;}}};
   if(correctionExhausted){for(let i=0;i<2;i++){try{await ctx.modelGetReply([],{});}catch{}}calls=0;}
   const result=await vm.runInNewContext("(async()=>{"+src.slice(start,end)+"\nreturn {reply};})()",ctx);
-  return {result,calls,reviews,ctx,decision,mediaAuthority,facts};
+  return {result,calls,reviews,ctx,decision,mediaAuthority,facts,pricingStages};
  }
  const unchanged=await run({authored:true});
  assert.equal(unchanged.result.reply,reply);assert.equal(unchanged.calls,0);assert.equal(unchanged.reviews,0);
  assert.equal((await run({exception:true})).reviews,0);
  const failed=await run();
  assert.equal(failed.reviews,1);assert.equal(failed.result.reply,undefined);
+ assert.deepEqual(failed.pricingStages,[[null,"final_non_model_wording_held","held_before_send"]]);
  const regenerated=await run({regenerate:{structured:true,outcome:"normal",text:reply,details:{}}});
  assert.equal(regenerated.result.reply,reply);assert.equal(regenerated.calls,1);assert.equal(regenerated.reviews,0);
  const pending="I’ll check the current price for Pulse Wave treatment with the clinic.".replace("’","'");
@@ -1104,6 +1108,28 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.equal(invalid.result.reply,undefined);assert.equal(invalid.reviews,1);
  const notRecorded=await run({stale:true,recorded:false,regenerate:{structured:true,outcome:"normal",text:pending,details:{}}});
  assert.equal(notRecorded.result.reply,undefined);assert.equal(notRecorded.reviews,1);
+ // Real production expressions are not accepted by the old standalone
+ // matcher. The structured current-turn decision must carry verified facts
+ // through a provider timeout on every shared inbound channel.
+ for(const channel of ["whatsapp","messenger","instagram"]){
+   for(const [customerText,language] of [["请问怎么收费？","zh"],["什么价钱","zh"],["请问收费多少呀","zh"],["How much would that cost me?","en"],["Berapa caj untuk rawatan ini?","ms"]]){
+     const recovered=await run({verified:true,semantic:true,channel,customerText,language});
+     assert.match(recovered.result.reply,/RM388/u,channel+" "+customerText);
+     assert.equal(recovered.reviews,0);
+     assert.equal(recovered.pricingStages.length,0);
+     const plan=recovered.mediaAuthority.finalizePricingMediaAuthority({...recovered.facts,
+       authorityRequired:true,approvedDecision:recovered.decision,reply:recovered.result.reply,naturalReplyAuthority:true});
+     assert.equal(plan.quoteStatus,"quoted");assert.equal(plan.reason,null);assert.equal(plan.solicitedPricing,true);
+   }
+ }
+ for(const options of [{semantic:false},{modelIntentOverride:{priceQuery:false}},
+   {modelIntentOverride:{treatment:"Other"}},{modelIntentOverride:{packageQuery:true}},
+   {modelIntentOverride:{pricingStage:"subsequent_session"}},{clinical:true},
+   {takeover:true},{expired:true},{wrongPrice:true},{wrongTrial:true},{changedReference:true},
+   {customerText:"什么价钱？在哪里？"},{customerText:"什么价钱，怎么做？"}]){
+   const held=await run({verified:true,semantic:true,customerText:"什么价钱",...options});
+   assert.equal(held.result.reply,undefined,JSON.stringify(options));
+ }
  for(const mode of ["observe","enabled"]){
    for(const options of [{},{equivalent:true},{correctionExhausted:true}]){
      const recovered=await run({verified:true,mode,...options});
