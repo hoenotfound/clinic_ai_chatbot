@@ -1205,3 +1205,78 @@ test("secondary generation exhaustion remains proven unsent, not a terminal sequ
  assert.match(source,/earlier_attempt\.error_code IN \('pre_provider_billing_deferred','secondary_ai_generation_deferred'\)/);
  assert.match(source,/WHEN defer_count>=8 THEN NOW\(\)\+INTERVAL '24 hours'/);
 });
+
+
+test("delivered social farewell from the Melaka conversation closes without commercial processing",()=>{
+  const {canHonorNoReply}=require("../src/utils/neutroAiReplyAuthority");
+  const config={businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:"observe"};
+  const closing="Hi, no worries at all if Melaka is a bit far for you right now 😊 If you happen to visit PJ or have any questions about 3D 小颜术 in the future, feel free to drop us a message anytime!";
+  const check=(customerText,prior=closing,extra={})=>canHonorNoReply({config,
+    parsed:{structured:true,outcome:"no_reply",details:{}},customerText,
+    history:[{role:"assistant",content:prior,pricingDeliveredBotMessage:true},{role:"user",content:customerText}],...extra});
+  assert.equal(check("Ok"),true);
+  assert.equal(check("Ok","Feel free to drop us a message to confirm your appointment."),false);
+  assert.equal(check("Ok","Feel free to drop us a message to choose your package."),false);
+  assert.equal(check("Ok",closing,{bookingContext:{status:"confirmed"}}),false);
+  assert.equal(check("Ok",closing,{parsed:{structured:true,outcome:"no_reply",priceQuery:true,details:{}}}),false);
+  assert.equal(check("Ok, how much?"),false);
+  assert.equal(check("可以，多少钱？"),false);
+  assert.equal(check("Ok",closing,{contact:{needs_attention:true}}),false);
+});
+
+test("contact courtesy is not a complimentary treatment offer but real claims stay guarded",()=>{
+  const {hasComplimentaryPriceClaim,isSafeUnquotedReply,ensureVerifiedPriceReply}=require("../src/utils/verifiedPriceReply");
+  const {hasCommercialReplyContent}=require("../src/utils/initialOfferReplyGuard");
+  for(const reply of ["Feel free to drop us a message anytime!","Feel free to contact us about the treatment.","Feel free to message us about 3D 小颜术."]){
+    assert.equal(hasComplimentaryPriceClaim(reply),false,reply);
+    assert.equal(hasCommercialReplyContent(reply),false,reply);
+    assert.equal(isSafeUnquotedReply(reply),true,reply);
+    const checked=ensureVerifiedPriceReply({customerText:"Ok",reply,pricingDecision:null,
+      priceRequested:false,language:"en",preserveNaturalReply:true,aiFirstReplyAuthority:true});
+    assert.equal(checked.reply,reply);
+    assert.equal(checked.restored,false);
+  }
+  for(const reply of ["Feel free to contact us. The treatment is free.","Feel free to message us for a free trial.","Feel free to contact us. The consultation is complimentary."]){
+    assert.equal(hasComplimentaryPriceClaim(reply),true,reply);
+    assert.equal(isSafeUnquotedReply(reply),false,reply);
+    const checked=ensureVerifiedPriceReply({customerText:"Ok",reply,pricingDecision:null,
+      priceRequested:false,language:"en",preserveNaturalReply:true,aiFirstReplyAuthority:true});
+    assert.notEqual(checked.reply,reply);
+  }
+  for(const reply of ["Feel free to contact us. The treatment costs RM488.","Feel free to contact us. I will send the promotion image."]){
+    assert.equal(isSafeUnquotedReply(reply),false,reply);
+    assert.notEqual(ensureVerifiedPriceReply({customerText:"Ok",reply,pricingDecision:null,
+      priceRequested:false,language:"en",preserveNaturalReply:true,aiFirstReplyAuthority:true}).reply,reply);
+  }
+});
+
+test("persisted clinical review accepts assessment plus one grounded missing fact across languages",async()=>{
+  const {resolveReviewAcknowledgement}=require("../src/utils/neutroAiReplyAuthority");
+  for(const [language,customerText,assessment,question,wrongTopic,unsafe,answered] of [
+    ["zh","子宫肌瘤的女士能做吗","需要先让中医师了解情况，再评估是否适合护理哦。","请问目前肌瘤大约有多大呢？","请问目前肿瘤有多大呢？","可以做脉冲波哦。","肌瘤3cm"],
+    ["en","Can women with uterine fibroids do pulse wave?","Individual suitability needs to be assessed by a doctor first.","What is the approximate size of the fibroids?","What is the approximate size of the tumour?","Yes, it is safe to proceed.","Fibroids are 3 cm"],
+    ["ms","Ada fibroid rahim, boleh buat pulse wave?","Kesesuaian individu perlu dinilai oleh doktor terlebih dahulu.","Berapa anggaran saiz fibroid rahim?","Berapa anggaran saiz tumor?","Boleh teruskan.","Saiz fibroid 3 cm"]
+  ]){
+    const draft=assessment+" "+question;
+    const context={structuredReview:true,persisted:true,customerText,draft};
+    const args={category:"clinical",language,allowGenericFallback:false,modelWordingOnly:true,context};
+    assert.equal((await resolveReviewAcknowledgement(args)).reply,draft,language);
+    for(const bad of [question,assessment+" "+wrongTopic,unsafe+" "+draft,draft+" "+unsafe,draft+" "+question]){
+      assert.notEqual((await resolveReviewAcknowledgement({...args,context:{...context,draft:bad}})).reply,bad,language+" "+bad);
+    }
+    assert.notEqual((await resolveReviewAcknowledgement({...args,context:{...context,persisted:false}})).reply,draft);
+    assert.notEqual((await resolveReviewAcknowledgement({...args,context:{...context,customerText:customerText+" "+answered}})).reply,draft);
+    assert.notEqual((await resolveReviewAcknowledgement({...args,context:{...context,history:[{role:"assistant",content:question},{role:"user",content:answered}]}})).reply,draft);
+    let calls=0;
+    const corrected=await resolveReviewAcknowledgement({...args,context:{...context,draft:"",allowCorrection:true},regenerate:async()=>{
+      calls++;return {structured:true,outcome:"review_required",reviewType:"clinical",text:draft};
+    }});
+    assert.equal(corrected.reply,draft);
+    assert.equal(corrected.source,"corrected_model");
+    assert.equal(calls,1);
+    const rejected=await resolveReviewAcknowledgement({...args,context:{...context,draft:"",allowCorrection:true},regenerate:async()=>({
+      structured:true,outcome:"review_required",reviewType:"clinical",bookingReady:true,text:draft
+    })});
+    assert.notEqual(rejected.reply,draft);
+  }
+});
