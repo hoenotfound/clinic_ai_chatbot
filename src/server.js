@@ -3875,7 +3875,7 @@ async function processIncomingMessage(
       if(naturalReplyAuthority && clinicalAcknowledgement &&
         modelOwnedOutgoingDecision({config:clinicConfig,audit:replyOverrideAudit,reply:clinicalAcknowledgement,
           language:mediaLanguage,exception:Boolean(urgentSafety||keywordReason||isActiveSafetyConcern(text)||
-            (category==="clinical"&&(isBreastLumpConcern(text)||rm68ClinicalConcern))))})==="hold"){
+            (category==="clinical"&&(isBreastLumpConcern(text)||rm68ClinicalConcern)))})==="hold"){
         clinicalAcknowledgement=null;
         replyOverrideAudit.note("review_non_model_wording_held");
       }
