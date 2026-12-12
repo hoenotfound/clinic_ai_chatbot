@@ -71,24 +71,16 @@ function secondaryManualApprovalAvailable(c) {
     !!secondaryAutomationActivation(process.env) &&
     secondaryUsesPrimaryClinicContent(process.env);
 }
-function secondaryAiIndicatorCandidate(c) {
-  return c.channel==="whatsapp" &&
-    c.whatsapp_sender_key==="neutro_secondary" &&
-    c.whatsapp_sender_state==="active" &&
-    c.whatsapp_sender_coexistence_enabled===true &&
-    c.mode==="ai" && c.needs_attention!==true &&
-    process.env.WHATSAPP_SECONDARY_AI_SEND_ENABLED==="true" &&
-    process.env.WHATSAPP_PAID_SECONDARY_AUTOMATION_MODE_ENABLED==="true" &&
-    secondaryUsesPrimaryClinicContent(process.env);
-}
+const {secondaryAiIndicatorCandidate,readInboxSecondaryAiEligibility:readEligibleInboxRows}=
+  require("../utils/inboxSecondaryAiIndicator");
 function secondaryAiForContact(c, eligibleIds) {
-  return secondaryAiIndicatorCandidate(c) && eligibleIds.has(Number(c.contact_id));
+  return secondaryAiIndicatorCandidate(c,process.env,secondaryUsesPrimaryClinicContent) &&
+    eligibleIds.has(Number(c.contact_id));
 }
-// The database result only contributes to a true badge when every local
-// prerequisite is met. Do not perform an eligibility query for other rows.
 function readInboxSecondaryAiEligibility(rows) {
-  const ids=rows.filter(secondaryAiIndicatorCandidate).map(c=>Number(c.contact_id));
-  return ids.length ? eligibleSecondaryAiReplyContactIds(ids) : Promise.resolve(new Set());
+  return readEligibleInboxRows(rows,{env:process.env,
+    usesPrimaryClinicContent:secondaryUsesPrimaryClinicContent,
+    readEligibility:eligibleSecondaryAiReplyContactIds});
 }
 
 const channelMessaging = require("../services/channelMessagingService");
