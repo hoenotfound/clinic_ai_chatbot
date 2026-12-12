@@ -1125,14 +1125,27 @@ test("actual server final wording boundary holds backend output and never bypass
   const branches=facialCase==="ad"?[{name:"Petaling Jaya (PJ)",address:"C-12-6, Dataran 3 Two Business Centre, Jalan 19, Section 19/1, 46300 Petaling Jaya, Selangor"}]:[];
   if(facialCase==="ad")reference=business.appendRequestedBusinessFacts({customerText:currentText,reply:reference,branches,language});
   const original="脉冲波调理 的首次体验价格是 RM388 😊";
-  if(authored)audit.modelText(reference);
+  const closedDraft=authored?"You're welcome! Feel free to ask if you have any questions 😊":"The treatment is free.";
+  if(closedTurn){
+    // Run the real upstream formatter, not a manufactured final reference.
+    // Safe social wording must survive, whereas an unsupported claim must
+    // still be removed. Both cases retain the ordinary final send validator.
+    const priced=verifiedPrice.ensureVerifiedPriceReply({...facts,customerText:currentText,
+      reply:closedDraft,pricingDecision:null,priceRequested:false,conversationHistory:commercialHistory,
+      language:"en",preserveNaturalReply:true,aiFirstReplyAuthority:true});
+    reference=priced.reply;
+    assert.equal(priced.restored,!authored);
+    if(authored)assert.equal(reference,closedDraft);
+    else assert.notEqual(reference,closedDraft);
+    audit.modelText(closedDraft);
+  }else if(authored)audit.modelText(reference);
   if(modelCandidate)audit.modelText(original);
   if(naturalMixedDraft)audit.modelText(naturalMixedDraft);
   const config={...facts,branches,businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:mode,
     automatedFollowUp:{complimentaryAssessmentExperienceEnabled:assessmentEnabled}};
   const optionalClosedTurn=closedTurn&&authority.canHonorNoReply({config,parsed:{structured:true,outcome:"normal",details:{}},customerText:currentText,history:commercialHistory,contact:{needs_attention:false},afterWordingFailure:true});
   const ctx={naturalReplyAuthority:true,flagged:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,optionalClosedTurn,
-   reply:referenceOverride??(changedReference?reference+" 不限次数":wrongPrice?reference.replace(expectedAmount,"RM999"):wrongTrial?treatment+"目前价格是 "+expectedAmount:equivalent?original:reference),languageCheckedModelReply:naturalMixedDraft|| (modelCandidate?original:null),clinicConfig:config,approvedPricingDecision:verified&&!noApproval?decision:stale?{treatment:"脉冲波调理",prices:[{name:"Main offer",price:"RM388"}]}:null,fixedAdFirstReply:exception?{reply}:null,
+   reply:referenceOverride??(changedReference?reference+" 不限次数":wrongPrice?reference.replace(expectedAmount,"RM999"):wrongTrial?treatment+"目前价格是 "+expectedAmount:equivalent?original:reference),languageCheckedModelReply:closedTurn?closedDraft:naturalMixedDraft|| (modelCandidate?original:null),clinicConfig:config,approvedPricingDecision:verified&&!noApproval?decision:stale?{treatment:"脉冲波调理",prices:[{name:"Main offer",price:"RM388"}]}:null,fixedAdFirstReply:exception?{reply}:null,
    finalApprovedQuoteStatus:verified?require("../src/utils/finalPricingMediaAuthority").finalApprovedQuoteStatus:()=> "safe_unquoted",approvedPackagePricesCurrent:verified?mediaAuthority.approvedPackagePricesCurrent:()=>false,bookingReady:false,twoTreatmentQuote:null,
    ensureVerifiedPriceReply:verifiedPrice.ensureVerifiedPriceReply,localizedPriceServiceName:verifiedPrice.localizedPriceServiceName,preserveVerifiedModelQuote:verifiedPrice.preserveVerifiedModelQuote,reviewRequired:clinical,rm68CampaignContinuationTextOnly:false,staffPriceConflict:false,rejectedModelPricing:false,unresolvedAssessmentPrice:false,
    hasClinicalMediaRisk:()=>unsafe,isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,
@@ -1164,12 +1177,12 @@ test("actual server final wording boundary holds backend output and never bypass
  for(const mode of ["observe","enabled"]){
    const closed=await run({closedTurn:true,mode});
    assert.equal(closed.ctx.optionalClosedTurn,true);
-   assert.equal(closed.result.reply,undefined);assert.equal(closed.reviews,0);assert.equal(closed.pricingStages.length,0);
+   assert.equal(closed.result.reply,undefined);assert.equal(closed.reviews,0);assert.equal(closed.pricingStages.length,0);assert.equal(closed.calls,0);
    for(const opts of [{closedTurnAttention:true},{closedTurnAction:true},{clinical:true},{unsafe:true}]){
      const held=await run({closedTurn:true,mode,...opts});assert.equal(held.reviews,1,JSON.stringify(opts));
    }
    const authoredClosure=await run({closedTurn:true,mode,authored:true});
-   assert.equal(authoredClosure.result.reply,reply);assert.equal(authoredClosure.reviews,0);
+   assert.equal(authoredClosure.result.reply,"You're welcome! Feel free to ask if you have any questions 😊");assert.equal(authoredClosure.reviews,0);assert.equal(authoredClosure.calls,0);
  }
  const regenerated=await run({regenerate:{structured:true,outcome:"normal",text:reply,details:{}}});
  assert.equal(regenerated.result.reply,reply);assert.equal(regenerated.calls,1);assert.equal(regenerated.reviews,0);
