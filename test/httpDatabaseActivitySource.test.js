@@ -74,3 +74,26 @@ test("nested actual worker scope overrides request label instead of misattributi
     assert.equal(currentDatabaseActivitySource(),"HTTP WhatsApp ingress");
   });
 });
+
+test("Inbox attribution separates fixed route families without logging contact identifiers",()=>{
+ const cases=[
+  ["/api/conversations/events","GET","HTTP Inbox realtime"],
+  ["/api/conversations/page","GET","HTTP Inbox list"],
+  ["/api/conversations/directory-search","GET","HTTP Inbox list"],
+  ["/api/conversations/9027/summary","GET","HTTP Inbox summary"],
+  ["/api/conversations/9027/attribution","GET","HTTP Inbox attribution"],
+  ["/api/conversations/9027/messages","GET","HTTP Inbox thread"],
+  ["/api/conversations/9027/messages/updates","GET","HTTP Inbox thread"],
+  ["/api/conversations/9027/messages/delivery-statuses","POST","HTTP Inbox delivery status"],
+  ["/api/conversations/9027/messages/44/media","GET","HTTP Inbox media"],
+  ["/api/conversations/9027/messages","POST","HTTP Inbox detail"],
+ ];
+ const labels=cases.map(([path,method,expected])=>{
+  const source=httpDatabaseActivitySource({path,method});
+  assert.equal(source,expected);return source;
+ });
+ const telemetry=summarizePoolActivity({bySource:labels.map(source=>({source,acquiredTotal:1,last5Minutes:1,last15Minutes:1}))});
+ assert.equal(telemetry.bySource.reduce((n,row)=>n+row.acquiredTotal,0),cases.length);
+ assert.equal(telemetry.bySource.some(row=>row.source==="other"),false);
+ assert.doesNotMatch(JSON.stringify(telemetry),/9027|\/api\//);
+});
