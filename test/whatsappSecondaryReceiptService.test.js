@@ -20,7 +20,8 @@ const env = {
 
 test("committed signed delivery-only receipts keep Inbox updates while reducing only repeated secondary checks",async()=>{
   const events=require("../src/utils/realtimeEvents");
-  const {secondaryEventRequiresWake}=require("../src/utils/secondaryDueTimeScheduler");
+  const {secondaryEventRequiresWake,createSecondaryDueScheduler}=require("../src/utils/secondaryDueTimeScheduler");
+  const {snapshotSecondaryDue}=require("../src/utils/refreshWakeDiagnostics");
   const {createSecondaryReceiptWakeProof}=require("../src/utils/secondaryReceiptWakeProof");
   const directEnv={...env,WHATSAPP_SECONDARY_SENDER_KEY:"neutro_secondary",
     WHATSAPP_SECONDARY_DELIVERY_ONLY:"true",NEUTRO_IDLE_MAINTENANCE_ALIGN_ENABLED:"true"};
@@ -53,6 +54,15 @@ test("committed signed delivery-only receipts keep Inbox updates while reducing 
     assert.equal(committed,true,"no scheduler hint before receipt commit");
     published.push(event);
   });
+  const wakeCounts=[0,0],sse=[];
+  const removeClient=events.addClient({write:chunk=>sse.push(chunk)});
+  const workers=["service","marketing"].map((lane,i)=>createSecondaryDueScheduler({
+    label:"Secondary WhatsApp "+lane+" followup scheduler",env:directEnv,events,database,
+    run:async()=>{throw Error("unexpected run");},readNextDue:async()=>{throw Error("unexpected read");},
+    createTimer:()=>({start(){},stop(){},state:()=>({stopped:false}),wake(){wakeCounts[i]++;return true;}}),
+  }));
+  workers.forEach(worker=>worker.start());
+  const before=snapshotSecondaryDue().receiptDecisions.counters.find(x=>x.key==="secondary_receipt|late_sent|skip")?.total||0;
   async function send(value){
     return receipt.recordSignedSecondaryStatusBatch(signed(body([status({status:value})])),{
       database,env:directEnv,wakeProof,onFailureAttention:async()=>{},
@@ -64,6 +74,9 @@ test("committed signed delivery-only receipts keep Inbox updates while reducing 
       assert.equal((await send(value)).accepted,true);
     }
     assert.equal(published.length,8,"every update still reaches Inbox");
+    assert.equal(sse.length,8,"all receipts reach browser SSE");
+    assert.deepEqual(wakeCounts,[5,5],"both subscribed workers ignore only proven repeats");
+    assert.equal(snapshotSecondaryDue().receiptDecisions.counters.find(x=>x.key==="secondary_receipt|late_sent|skip").total,before+1);
     assert.equal(published[2].deliveryStatus,"delivered","late sent cannot downgrade the Inbox");
     assert.deepEqual(published.map(event=>secondaryEventRequiresWake("conversation_changed",event,directEnv)),
       [true,true,false,false,false,true,true,true]);
@@ -73,7 +86,7 @@ test("committed signed delivery-only receipts keep Inbox updates while reducing 
     failCommit=true;
     assert.equal((await send("read")).accepted,false);
     assert.equal(published.length,8,"rolled-back receipt publishes nothing");
-  }finally{unsubscribe();}
+  }finally{workers.forEach(worker=>worker.stop());removeClient();unsubscribe();}
 });
 function status(overrides = {}) {
   return {
