@@ -4630,11 +4630,19 @@ async function processIncomingMessage(
         !fixedAdFirstReply&&!verifiedPricingNonPriceGuidance&&!locationFacts&&!hoursFacts&&
         !isBusinessLocationQuestion(text)&&!require("./utils/verifiedPricingBusinessFacts").standaloneBusinessHoursQuestion(text)&&
         !hasClinicalMediaRisk(text)&&!isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text));
-      // A standalone, approved single-offer price is a configured fact, not
-      // a new conversational script. Reuse the existing verified formatter
-      // when the final text independently matches its current price-only facts.
-      // Mixed requests, clinical review, booking and special offers stay on
-      // their existing stricter paths.
+      // The selected pricing authority already validates current customer intent
+      // and treatment/package identity. Do not require a second exact phrase
+      // match for a normal structured price enquiry. Retain the standalone
+      // path for independently approved legacy requests.
+      const currentModelPriceIntent=typeof modelPricingIntent==="undefined"?null:modelPricingIntent;
+      const verifiedCurrentAmountRequest=Boolean(aiPricingMode==="enabled"&&priceDecision&&
+        currentModelPriceIntent?.structured===true&&currentModelPriceIntent.outcome==="normal"&&
+        currentModelPriceIntent.priceQuery===true&&currentModelPriceIntent.packageQuery!==true&&
+        currentModelPriceIntent.pricingStage!=="subsequent_session"&&currentModelPriceIntent.promotionOption==null&&
+        (!currentModelPriceIntent.treatment||currentModelPriceIntent.treatment===priceDecision.treatment)&&
+        require("./utils/aiPricingIntentDecision").hasCustomerRequestedPriceReply({
+          customerText:text,pricingDecision:priceDecision,
+          allowOfferEnquiries:clinicConfig.aiPricingOfferEnquiriesEnabled===true}));
       const verifiedPriceFallback=()=>{
         if(!priceDecision||!livePrice||expectedQuote!=="quoted"||!priceQuery||
           priceDecision.type!=="price"||priceDecision.prices.length!==1||
@@ -4644,7 +4652,10 @@ async function processIncomingMessage(
           bookingReady||twoTreatmentQuote||comboOfferDecision||pelvicPackageComparison||repeatVisitPriceReply||
           fixedAdFirstReply||rm68CampaignContinuationTextOnly||staffPriceConflict||rejectedModelPricing||
           unresolvedAssessmentPrice||verifiedPricingNonPriceGuidance||locationFacts||hoursFacts||
-          !require("./utils/customerEnquiryEvidence").isStandalonePriceQuestion(text)||
+          (!verifiedCurrentAmountRequest&&!require("./utils/customerEnquiryEvidence").isStandalonePriceQuestion(text))||
+          require("./utils/verifiedPriceReply").hasAdditionalPriceFallbackQuestion(text)||
+          isBusinessLocationQuestion(text)||require("./utils/verifiedPricingBusinessFacts").standaloneBusinessHoursQuestion(text)||
+          details?.appointmentScheduling||details?.appointmentProposal||details?.appointmentPreference||
           hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isExplicitStaffRequest(text)||
           !approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now()))return null;
         const configured=ensureVerifiedPriceReply({...quoteContext,customerText:text,
@@ -4758,6 +4769,7 @@ async function processIncomingMessage(
             return {wasFirstMessage,keywordReason};
           }
         }
+        recordPricingStage(null,"final_non_model_wording_held","held_before_send");
         await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),"information",{unansweredOnly:true,adAttentionOnly:true});
         replyOverrideAudit.note("final_non_model_wording_held");
         replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"review_required"});
@@ -4890,16 +4902,16 @@ async function processIncomingMessage(
     // Function declaration and var are hoisted so the earlier cancellation
     // exit can record the same stage without a second write or a resend.
     var pricingStageRecorded;
-    function recordPricingStage(promoBundle,pricingMediaSkipReason){
+    function recordPricingStage(promoBundle,pricingMediaSkipReason,replyStatusOverride=null){
       if(pricingStageRecorded)return;
       pricingStageRecorded=true;
       // Store a stage summary only for pricing-related inbound turns.
-      // This optional write occurs after the text-send outcome is known and
-      // cannot affect accepted text, media sending or retry semantics.
+      // Record the known text outcome, including a final pre-send wording
+      // hold. Early calls must not read the not-yet-initialized send/plan.
       if (hasCustomerRequestedPriceReply({customerText:text,allowOfferEnquiries:clinicConfig.aiPricingOfferEnquiriesEnabled===true}) || staleModelPricing || priceQuery || packageQuery || pricingDecision || approvedPricingDecision ||
           twoTreatmentQuote || comboOfferDecision?.mode === "direct" ||
           shadowPriceException || scopedPackagePrice || numberedPricingSelection) {
-        const quotedApprovedPrices = finalPricingPlan.quoteStatus==="quoted";
+        const quotedApprovedPrices = !replyStatusOverride && finalPricingPlan.quoteStatus==="quoted";
         // Fire-and-catch the optional audit: Neon latency must never hold
         // up a WhatsApp/media send or delay an otherwise valid reply.
         void pricingDecisionAuditRepo.recordDecision({
@@ -4920,7 +4932,7 @@ async function processIncomingMessage(
             decisionSource: comboOfferDecision?.mode === "direct"
               ? "verified_combo_current_request"
               : twoTreatmentQuote?.source || approvedPricingDecision?.source || null,
-            replyStatus: sendOutcome.sendResult.cancelled ? "cancelled_before_send"
+            replyStatus: replyStatusOverride || (sendOutcome.sendResult.cancelled ? "cancelled_before_send"
               : !sendOutcome.sendResult.success ? "text_not_accepted"
               : twoTreatmentQuote ? "verified_two_treatment_prices_quoted"
               : comboOfferDecision?.mode === "direct" ? "verified_combo_price_quoted"
@@ -4929,7 +4941,7 @@ async function processIncomingMessage(
                 : finalPricingPlan.quoteStatus==="stale" ? "approved_price_changed"
                 : approvedPricingDecision.servicePrice && reply.includes(approvedPricingDecision.servicePrice)
                   ? "approved_service_price_quoted" : "approved_quote_not_found")
-                : "legacy_or_no_approved_price",
+                : "legacy_or_no_approved_price"),
             mediaStatus: promoBundle ? "selected" : "skipped",
             mediaReason: promoBundle ? null : pricingMediaSkipReason,
             mediaPackagesSelected: Math.min(3, promoBundle?.packages?.length || 0),
