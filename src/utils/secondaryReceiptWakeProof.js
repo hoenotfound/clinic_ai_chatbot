@@ -42,7 +42,9 @@ function createSecondaryReceiptWakeProof({now=Date.now,ttlMs=6*60*60*1000,maxEnt
       if(key!==null)delivered.delete(key);
       // Learn only after the first delivery event was published. Exceptions
       // discard proof so a later callback retries the ordinary wake.
-      notify(unchanged);
+      const decision=unchanged ? (input.message.providerStatus==="sent" ? "late_sent" : "repeated_delivery")
+        : valid ? "first_or_expired_delivery" : "unproven_or_adverse";
+      notify(unchanged,decision);
       if(valid){
         // Do not extend the lifetime on repeated reads.
         delivered.set(key,unchanged?prior:time);
