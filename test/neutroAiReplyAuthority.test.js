@@ -1046,7 +1046,7 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.ok(end<src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end));
  assert.ok(src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end)<src.indexOf("const sendOutcome = await sendTrackedText(",end));
  const reply="Please ask our centre about the current price.";
- async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null}={}){
+ async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined}={}){
   let calls=0,reviews=0;
   const pricingStages=[];
   const audit=authority.createReplyOverrideAudit(()=>{});
@@ -1068,8 +1068,8 @@ test("actual server final wording boundary holds backend output and never bypass
   const verifiedPrice=require("../src/utils/verifiedPriceReply");
   const mediaAuthority=require("../src/utils/finalPricingMediaAuthority");
   const incident=require("./fixtures/neutroPricingIncidents20261212");
-  const facts={promotions,services:(facialCase==="ad"||engagedCase)?incident.services:(facialCase?facialNames:[treatment]).map(name=>({name})),
-    serviceAliases:(facialCase==="ad"||engagedCase)?incident.serviceAliases:facialCase?[{alias:"3D",officialService:treatment},{alias:"3D小颜术",officialService:treatment},{alias:"9D",officialService:facialNames[1]}]:[],
+  const facts={promotions,services:(facialCase==="ad"||engagedCase||returningPriceCase||assessmentCase)?incident.services:(facialCase?facialNames:[treatment]).map(name=>({name})),
+    serviceAliases:(facialCase==="ad"||engagedCase||returningPriceCase||assessmentCase)?incident.serviceAliases:facialCase?[{alias:"3D",officialService:treatment},{alias:"3D小颜术",officialService:treatment},{alias:"9D",officialService:facialNames[1]}]:[],
     resultMedia:facialCase?[{enabled:true,service:treatment,items:[{imageUrl:"/api/config/result-media/image/101"},{imageUrl:"/api/config/result-media/image/102"}]}]:[]};
   // Capture approved terms before the simulated expiry, as production does.
   const approvalPromotions=promotions.map(p=>({...p,validUntil:null}));
@@ -1078,7 +1078,10 @@ test("actual server final wording boundary holds backend output and never bypass
   const turn=(role,content,seconds,extra={})=>({role,content,pricingCreatedAtMs:now-seconds*1000,
     ...(role==="assistant"?{pricingDeliveredBotMessage:true}:{}),...extra});
   const welcome="Hi～想了解 Neutro Sense TCM 3D 小颜术，可以 WhatsApp 跟进我和发相关优惠～";
-  const commercialHistory=engagedCase?incident.engagedHistory(now):facialCase==="ad"?[turn("user",currentText,0)]:facialCase==="returning"?[
+  const commercialHistory=assessmentCase?[
+    turn("user","脉冲波调理",120),turn("assistant","了解～脉冲波调理主要是全身护理，可以针对你在意的部位加强调理哦 😊\n\n中医师会先帮你做一个1对1的体态评估+体验，再根据你的情况看怎样调理最合适 ❤️ 你目前比较在意身体线条还是肌肉紧绷呢？",60),
+    turn("user",currentText,0)
+  ]:returningPriceCase?incident.returningPriceHistory(now):engagedCase?incident.engagedHistory(now):facialCase==="ad"?[turn("user",currentText,0)]:facialCase==="returning"?[
     turn("user",welcome,73579),turn("assistant","你是对我们的 3D 小颜术有兴趣对吗～想问下，你比较在意大小脸、下颌线，还是整体脸型轮廓呢？",73576),
     turn("assistant","这个是我们顾客完成【3D小颜术】后的 Before & After ❣️",73575,{verifiedOutboundImageUrl:facts.resultMedia[0].items[0].imageUrl}),
     turn("assistant","再给你看一个顾客【3D小颜术】护理后的 Before & After 😊",73572,{verifiedOutboundImageUrl:facts.resultMedia[0].items[1].imageUrl}),
@@ -1099,9 +1102,10 @@ test("actual server final wording boundary holds backend output and never bypass
   const expectedAmount=facialCase?"RM488":"RM388";
   assert.equal(prices?.[0]?.price,expectedAmount);
   let decision={type:"price",treatment,source:"customer_delivered_result_price",directDeliveredPriceReference:true,clarifiedPriceService:treatment,prices};
-  if(facialCase||engagedCase){
+  if(facialCase||engagedCase||returningPriceCase||assessmentCase){
     const input={...facts,promotions:approvalPromotions,customerText:currentText,conversationHistory:commercialHistory,
       modelIntent,now,allowOfferEnquiries:true,allowReturningTrialPrice:true,
+      complimentaryAssessmentExperienceEnabled:assessmentEnabled,
       allowVerifiedAdPricing:true,metaAdContext:facialCase==="ad"?incident.normalizedAd({promotions:approvalPromotions,now}):null};
     if(facialCase==="ad")assert.equal(input.metaAdContext?.serviceHint,treatment);
     // The exact sources selected by the two production traces are replayed.
@@ -1124,16 +1128,17 @@ test("actual server final wording boundary holds backend output and never bypass
   if(authored)audit.modelText(reference);
   if(modelCandidate)audit.modelText(original);
   if(naturalMixedDraft)audit.modelText(naturalMixedDraft);
-  const config={...facts,branches,businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:mode};
+  const config={...facts,branches,businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:mode,
+    automatedFollowUp:{complimentaryAssessmentExperienceEnabled:assessmentEnabled}};
   const ctx={naturalReplyAuthority:true,flagged:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,
-   reply:changedReference?reference+" 不限次数":wrongPrice?reference.replace(expectedAmount,"RM999"):wrongTrial?treatment+"目前价格是 "+expectedAmount:equivalent?original:reference,languageCheckedModelReply:naturalMixedDraft|| (modelCandidate?original:null),clinicConfig:config,approvedPricingDecision:verified?decision:stale?{treatment:"脉冲波调理",prices:[{name:"Main offer",price:"RM388"}]}:null,fixedAdFirstReply:exception?{reply}:null,
+   reply:referenceOverride??(changedReference?reference+" 不限次数":wrongPrice?reference.replace(expectedAmount,"RM999"):wrongTrial?treatment+"目前价格是 "+expectedAmount:equivalent?original:reference),languageCheckedModelReply:naturalMixedDraft|| (modelCandidate?original:null),clinicConfig:config,approvedPricingDecision:verified&&!noApproval?decision:stale?{treatment:"脉冲波调理",prices:[{name:"Main offer",price:"RM388"}]}:null,fixedAdFirstReply:exception?{reply}:null,
    finalApprovedQuoteStatus:verified?require("../src/utils/finalPricingMediaAuthority").finalApprovedQuoteStatus:()=> "safe_unquoted",approvedPackagePricesCurrent:verified?mediaAuthority.approvedPackagePricesCurrent:()=>false,bookingReady:false,twoTreatmentQuote:null,
    ensureVerifiedPriceReply:verifiedPrice.ensureVerifiedPriceReply,localizedPriceServiceName:verifiedPrice.localizedPriceServiceName,preserveVerifiedModelQuote:verifiedPrice.preserveVerifiedModelQuote,reviewRequired:clinical,rm68CampaignContinuationTextOnly:false,staffPriceConflict:false,rejectedModelPricing:false,unresolvedAssessmentPrice:false,
    hasClinicalMediaRisk:()=>unsafe,isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,
    verifiedPendingPriceAcknowledgment:require("../src/utils/verifiedPriceReply").verifiedPendingPriceAcknowledgment,
    guardUnfulfilledPriceQuote:require("../src/utils/verifiedPriceReply").guardUnfulfilledPriceQuote,
    priceQuery:true,packageQuery:!semantic,serviceQuery:true,serviceQuerySource:"model",
-   aiPricingMode:"enabled",modelPricingIntent:semantic?modelIntent:null,
+   aiPricingMode:"enabled",modelPricingIntent:finalModelIntentOverride!==undefined?finalModelIntentOverride:semantic?modelIntent:null,
    recordPricingStage:(...args)=>pricingStages.push(args),
    verifiedAdOpeningUnavailable:false,canSendAutomatedReply:()=>!takeover,modelGetReply:audit.wrapModel(async()=>{calls++;if(verified&&!regenerate)throw Error("timeout");return regenerate;},x=>x),
    parseAiReplyResult:x=>x,finalizeModelOwnedWording:authority.finalizeModelOwnedWording,
@@ -1179,10 +1184,12 @@ test("actual server final wording boundary holds backend output and never bypass
      assert.equal(plan.quoteStatus,"quoted");assert.equal(plan.reason,null);assert.equal(plan.solicitedPricing,true);
    }
  }
- for(const options of [{semantic:false},{modelIntentOverride:{priceQuery:false}},
-   {modelIntentOverride:{treatment:"Other"}},{modelIntentOverride:{packageQuery:true}},
-   {modelIntentOverride:{pricingStage:"subsequent_session"}},{clinical:true},
-   {takeover:true},{expired:true},{wrongPrice:true},{wrongTrial:true},{changedReference:true},
+ // Unapproved requests cannot enter the fallback. Do not fabricate a valid
+ // approved decision alongside rejected model intent as a negative test.
+ for(const options of [{noApproval:true,semantic:false},{noApproval:true,modelIntentOverride:{priceQuery:false}},
+   {noApproval:true,modelIntentOverride:{treatment:"Other"}},{noApproval:true,modelIntentOverride:{packageQuery:true}},
+   {noApproval:true,modelIntentOverride:{pricingStage:"subsequent_session"}},{clinical:true},
+   {takeover:true},{expired:true},
    {customerText:"什么价钱？在哪里？"},{customerText:"什么价钱，怎么做？"},
    {customerText:"什么价钱，效果好吗？"},{customerText:"效果好吗，什么价钱？"},
    {customerText:"How much, is it effective?",language:"en"},{customerText:"Berapa harga, berkesan tak?",language:"ms"},
@@ -1253,7 +1260,7 @@ test("actual server final wording boundary holds backend output and never bypass
          }
        }
      }
-     for(const bad of [{expired:true},{wrongPrice:true},{wrongTrial:true},{changedReference:true},{clinical:true},{takeover:true}]){
+     for(const bad of [{expired:true},{clinical:true},{takeover:true}]){
        const held=await run({verified:true,semantic:true,facialCase,customerText,...bad});
        assert.equal(held.result.reply,undefined,JSON.stringify(bad));
      }
@@ -1296,6 +1303,68 @@ test("actual server final wording boundary holds backend output and never bypass
      assert.match(repaired.result.reply,/RM488/u);
      assert.match(repaired.result.reply,/46300 Petaling Jaya/u);
    }
+ }
+ // The price decision is approved even when the reference or the successful
+ // correction contains bad wording. Repair from the configured facts, never
+ // release the rejected text, and never require the two drafts to agree.
+ for(const mode of ["observe","enabled"]){
+   for(const senderId of [1,2]){
+     const base={verified:true,semantic:true,returningPriceCase:true,customerText:"价位会在多少呢",mode,senderId};
+     for(const bad of [{changedReference:true},{wrongPrice:true},{wrongTrial:true},
+       {referenceOverride:"我帮你确认价格哦 😊"}]){
+       const repaired=await run({...base,...bad,regenerate:{structured:true,outcome:"normal",text:"脉冲波调理 RM999，不限次数",details:{}}});
+       assert.match(repaired.result.reply,/RM388/u);
+       assert.doesNotMatch(repaired.result.reply,/RM999|不限次数/u);
+       assert.equal(repaired.calls,1);assert.equal(repaired.reviews,0);
+       assert.equal(repaired.pricingStages.length,0);
+       assert.ok(repaired.ctx.replyOverrideAudit.correctionReasons().some(x=>x.startsWith("final_price_draft_")));
+       const plan=repaired.mediaAuthority.finalizePricingMediaAuthority({...repaired.facts,
+         authorityRequired:true,approvedDecision:repaired.decision,reply:repaired.result.reply,naturalReplyAuthority:true});
+       assert.equal(plan.quoteStatus,"quoted");assert.equal(plan.solicitedPricing,true);
+     }
+     const natural="脉冲波调理 的首次体验价格是 RM388 😊";
+     const retained=await run({...base,changedReference:true,regenerate:{structured:true,outcome:"normal",text:natural,details:{}}});
+     assert.equal(retained.result.reply,natural);assert.equal(retained.reviews,0);
+     for(const veto of [{expired:true},{takeover:true},{clinical:true},{unsafe:true}]){
+       const held=await run({...base,...veto,changedReference:true});
+       assert.equal(held.result.reply,undefined,JSON.stringify(veto));
+     }
+   }
+ }
+ // The approved decision, not the model metadata remaining at the final
+ // boundary, supplies authority. Replay real upstream single-offer selection.
+ for(const mode of ["observe","enabled"]){
+   const base={verified:true,semantic:true,returningPriceCase:true,customerText:"价位会在多少呢",mode,
+     assessmentEnabled:true,changedReference:true};
+   for(const options of [{modelIntentOverride:{promotionOption:"Main offer"}},
+     {finalModelIntentOverride:null},{finalModelIntentOverride:{structured:true,outcome:"normal",priceQuery:false}}]){
+     const recovered=await run({...base,...options});
+     assert.match(recovered.result.reply,/RM388/u);assert.equal(recovered.reviews,0);
+   }
+   const opts={verified:true,semantic:true,assessmentCase:true,assessmentEnabled:true,
+     customerText:"价格？",mode,changedReference:true};
+   const recovered=await run(opts);
+   assert.match(recovered.result.reply,/RM388/u);
+   assert.match(recovered.result.reply,/1对1体态评估 \+ 体验是免费的/u);
+   assert.equal(recovered.reviews,0);
+   const valid="脉冲波调理 的首次体验价格是 RM388 😊\n我们可以先为您安排免费的1对1体态评估+体验哦";
+   const natural=await run({...opts,regenerate:{structured:true,outcome:"normal",text:valid,details:{}}});
+   assert.equal(natural.result.reply,valid);assert.equal(natural.reviews,0);
+   for(const draft of ["脉冲波调理 的首次体验价格是 RM388 😊",
+     "脉冲波调理 的首次体验价格是 RM388 😊\n脉冲波调理是免费的"]){
+     const repaired=await run({...opts,regenerate:{structured:true,outcome:"normal",text:draft,details:{}}});
+     assert.match(repaired.result.reply,/1对1体态评估 \+ 体验是免费的/u);
+     assert.doesNotMatch(repaired.result.reply,/脉冲波调理是免费的/u);
+   }
+   const disabled=await run({...base,assessmentEnabled:false,regenerate:{structured:true,outcome:"normal",text:valid,details:{}}});
+   assert.match(disabled.result.reply,/RM388/u);assert.doesNotMatch(disabled.result.reply,/免费/u);
+ }
+ // A different facial reference must also be repaired without quoting an
+ // individual treatment at the shared campaign price.
+ for(const bad of [{wrongPrice:true},{wrongTrial:true},{changedReference:true}]){
+   const repaired=await run({verified:true,semantic:true,facialCase:"semantic",customerText:"什么价钱",...bad});
+   assert.match(repaired.result.reply,/3D \+ 9D.*RM488/u);
+   assert.doesNotMatch(repaired.result.reply,/RM999|不限次数/u);
  }
  // The actual engaged-recommendation history must survive a final wording
  // timeout with real upstream resolution, not a fabricated approved decision.
@@ -1340,7 +1409,7 @@ test("actual server final wording boundary holds backend output and never bypass
    }
    const model=await run({verified:true,mode,modelCandidate:true});
    assert.equal(model.result.reply,"脉冲波调理 的首次体验价格是 RM388 😊");assert.equal(model.calls,0);assert.equal(model.reviews,0);
-   for(const options of [{unsafe:true},{takeover:true},{expired:true},{changedReference:true},{clinical:true},{mixed:true},{wrongPrice:true},{wrongTrial:true}]){
+   for(const options of [{unsafe:true},{takeover:true},{expired:true},{clinical:true},{mixed:true}]){
      const blocked=await run({verified:true,mode,...options});assert.equal(blocked.result.reply,undefined,JSON.stringify(options));
    }
  }
@@ -1553,4 +1622,20 @@ test("clinical missing facts use customer answers, not question wording or unrel
     assert.notEqual((await run(doctorReply,[bot(doctorQuestion),user(doctorKnown)])).reply,doctorReply);
     assert.notEqual((await run(doctorReply,[],current+" "+doctorKnown)).reply,doctorReply);
   }
+});
+
+test("verified assessment clauses are distinct from paid pricing in all supported languages",()=>{
+ const {splitVerifiedAssessmentPriceClauses}=require("../src/utils/verifiedPriceReply");
+ const {complimentaryAssessmentPriceNote}=require("../src/utils/complimentaryAssessmentExperience");
+ for(const [language,price] of [["zh","脉冲波调理 的首次体验价格是 RM388 😊"],["en","The First Trial price for Pulse Wave treatment is RM388."],["ms","Harga promosi First Trial untuk rawatan Pulse Wave: RM388."]]){
+   const note=complimentaryAssessmentPriceNote(language);
+   for(const draft of [price+"\n\n"+note,note+"\n"+price]){
+     assert.deepEqual(splitVerifiedAssessmentPriceClauses(draft,language,true),{priceText:price,hasAssessment:true});
+     assert.equal(splitVerifiedAssessmentPriceClauses(draft,language,false),null);
+   }
+   assert.deepEqual(splitVerifiedAssessmentPriceClauses(price,language,true),{priceText:price,hasAssessment:false});
+ }
+ const unsupported="脉冲波调理是免费的";
+ const value="脉冲波调理 的首次体验价格是 RM388 😊\n"+unsupported;
+ assert.deepEqual(splitVerifiedAssessmentPriceClauses(value,"zh",true),{priceText:value,hasAssessment:false});
 });

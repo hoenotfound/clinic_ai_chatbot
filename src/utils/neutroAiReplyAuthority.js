@@ -811,14 +811,22 @@ async function finalizeModelOwnedWording({config,audit,reply,language,exception=
       verifiedCopyContext:null,replyCorrectionContext:context
     }));
     const draft=String(parsed?.text||"").trim();
-    if((!canSend||canSend()===true)&&
-      validWordingCorrection(parsed,authorizedActions)&&
-      !require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language)&&
-      valid(draft)){
-      audit?.modelText?.(draft);
-      return {reply:draft,source:"model_regenerated"};
+    if(!canSend||canSend()===true){
+      if(!validWordingCorrection(parsed,authorizedActions)){
+        if(correctionContext?.pricing)audit?.note?.("final_price_correction_action_mismatch");
+      }else if(require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language)){
+        if(correctionContext?.pricing)audit?.note?.("final_price_correction_language_mismatch");
+      }else if(valid(draft)){
+        audit?.modelText?.(draft);
+        return {reply:draft,source:"model_regenerated"};
+      }
     }
-  }catch(error){/* A failed wording correction cannot invalidate independently verified facts. */}
+  }catch(error){
+    // A failed wording correction cannot invalidate independently verified
+    // facts. Record a bounded diagnostic without logging provider text.
+    if(correctionContext?.pricing)audit?.note?.(error?.code==="AI_REPLY_CORRECTION_LIMIT"
+      ?"final_price_correction_budget_exhausted":"final_price_correction_failed");
+  }
   return noSafeModel();
 }
 // Reuse a confirmed clinical-review veto only for this inbound turn.

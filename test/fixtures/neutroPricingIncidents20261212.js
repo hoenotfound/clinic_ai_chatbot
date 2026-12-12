@@ -69,4 +69,50 @@ function normalizedAd({promotions,now=Date.now(),...overrides}={}){
   {...adCreative,attributed_at:new Date(now-1000).toISOString(),...overrides},
   {services,aliases:serviceAliases,promotions});
 }
-module.exports={adCreative,services,serviceAliases,engagedHistory,normalizedAd};
+// Returning price enquiry following delivered automated follow-ups.
+const returningPriceTurns=[
+  {
+    "role": "user",
+    "content": "Hi～我对 Neutro Sense TCM 黄金脉冲技术有兴趣，可以跟进我，有优惠也发我看看 😊",
+    "offsetMs": 47850407
+  },
+  {
+    "role": "assistant",
+    "content": "您好亲爱的 😊\n\nNeutro Sense TCM 的脉冲波调理属于全身护理，结合传统中医调理理念与现代脉冲设备辅助护理，帮助身体放松。中医师会根据你的身体状况和需求，加强指定部位的护理。\n\n✨ 可咨询的护理方向：\n• 身体线条及体态管理\n• 肌肉紧绷、僵硬及疲劳放松\n• 产后体态护理及日常养生（需先评估适合度）\n\n亲爱的，你目前最想了解的是身体线条、肌肉放松，还是产后体态护理呢？💕",
+    "offsetMs": 47848012,
+    "pricingDeliveredBotMessage": true
+  },
+  {
+    "role": "assistant",
+    "content": "这是 Neutro Sense 脉冲波调理顾客的 Before & After 参考图 😊\n这是个别护理案例，实际变化因人而异，无法保证每个人都有相同效果。",
+    "offsetMs": 47845983,
+    "pricingDeliveredBotMessage": true
+  },
+  {
+    "role": "assistant",
+    "content": "再分享一组 Neutro Sense 脉冲波调理的顾客 Before & After 参考图 😊\n图片仅供个别案例参考，是否适合调理及实际变化需由中医师评估。",
+    "offsetMs": 47842458,
+    "pricingDeliveredBotMessage": true
+  },
+  {
+    "role": "assistant",
+    "content": "Hi～你之前想了解脉冲波调理对吗 😊 中医师会先了解你最在意的部位，再评估适合的护理方式。你比较想知道当天的流程，还是到店怎样评估呢？",
+    "offsetMs": 15454115,
+    "pricingDeliveredBotMessage": true
+  },
+  {
+    "role": "assistant",
+    "content": "您好 😊 如果您想继续了解脉冲波调理，我们可以先说明护理流程和到店评估怎样安排。您比较想先了解哪一部分呢？",
+    "offsetMs": 1052066,
+    "pricingDeliveredBotMessage": true
+  },
+  {
+    "role": "user",
+    "content": "价位会在多少呢",
+    "offsetMs": 0
+  }
+];
+function returningPriceHistory(now=Date.now()){
+ return returningPriceTurns.map(({offsetMs,...turn})=>({...turn,pricingCreatedAtMs:now-offsetMs}));
+}
+module.exports={adCreative,services,serviceAliases,engagedHistory,normalizedAd,returningPriceHistory};
