@@ -404,3 +404,20 @@ test("address and phone context does not conceal unrelated treatment prices", ()
     assert.deepEqual(checkReply(enquiry, reply), { reply, replaced: false }, reply);
   }
 });
+
+
+test("contact courtesy is preserved by the actual AI-first pricing formatter without permitting free offers",()=>{
+ const {ensureVerifiedPriceReply,hasComplimentaryPriceClaim,isSafeUnquotedReply}=require("../src/utils/verifiedPriceReply");
+ const history=[{role:"assistant",content:"If you happen to visit PJ or have questions in the future, feel free to drop us a message anytime!",pricingDeliveredBotMessage:true},{role:"user",content:"Ok"}];
+ const input={customerText:"Ok",conversationHistory:history,pricingDecision:null,priceRequested:false,language:"en",preserveNaturalReply:true,aiFirstReplyAuthority:true};
+ for(const reply of ["You're welcome! Feel free to ask if you have any questions 😊","No problem, feel free to reply anytime 😊","Feel free to tell us if you have any questions.","Feel free to contact us anytime."]){
+   assert.equal(hasComplimentaryPriceClaim(reply),false,reply);
+   assert.equal(ensureVerifiedPriceReply({...input,reply}).reply,reply);
+   assert.equal(ensureVerifiedPriceReply({...input,reply}).restored,false);
+ }
+ for(const reply of ["Feel free to ask about our free treatment.","Feel free to reply. Your session is free.","Feel free to tell us if you want a complimentary paid treatment.","Feel free to ask. No payment required."]){
+   assert.equal(hasComplimentaryPriceClaim(reply),true,reply);
+   assert.equal(isSafeUnquotedReply(reply),false,reply);
+   assert.equal(ensureVerifiedPriceReply({...input,reply}).restored,true,reply);
+ }
+});
