@@ -4740,6 +4740,11 @@ async function processIncomingMessage(
             return priceReject("offer_changed");
           const ordinary=priceDecision?configuredOrdinaryPrice():null;
           if(ordinary){
+            // Keep a genuinely authored, unchanged quote that already passed
+            // the upstream fact/action guards. Independent recovery must not
+            // impose a new wording whitelist on normal accepted replies.
+            if(!ordinary.mixed&&draft===reference&&expectedQuote==="quoted"&&
+              replyOverrideAudit.modelAuthored(draft))return true;
             const valid=ordinary.mixed
               ?require("./utils/verifiedPricingBusinessFacts").verifyMixedPriceLocationDraft(
                 draft,locationFacts,value=>matchesOrdinaryPrice(value,ordinary.configured))
