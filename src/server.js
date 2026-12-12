@@ -4720,8 +4720,15 @@ async function processIncomingMessage(
           reply:name&&name!==priceDecision.treatment?value.replace(name,priceDecision.treatment):value,
           treatment:priceDecision.treatment,prices:priceDecision.prices,firstTrialQuote:trial}));
       };
+      // A verified closed social turn has no answer obligation. Keep all
+      // final validators and prefer acceptable model wording, but do not
+      // spend a correction call solely to replace an optional acknowledgement.
+      const canCloseOptionalTurn=optionalClosedTurn&&!approvedPricingDecision&&!flagged&&!reviewRequired&&!bookingReady&&
+        !priceQuery&&!packageQuery&&!serviceQuery&&!reviewContinuationTextOnly&&!fixedAdFirstReply&&!rm68CampaignContinuationTextOnly&&
+        !details?.appointmentScheduling&&!details?.appointmentProposal&&!details?.appointmentPreference&&!details?.appointmentIntent&&
+        !contact.needs_attention&&!hasClinicalMediaRisk(text)&&!isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text);
       const chosen=await finalizeModelOwnedWording({config:clinicConfig,audit:replyOverrideAudit,
-        verifiedFallback:verifiedPriceFallback,
+        optionalReply:canCloseOptionalTurn,verifiedFallback:verifiedPriceFallback,
         reply:reference,language:mediaLanguage,exception:Boolean(fixedAdFirstReply&&!verifiedAdOpeningUnavailable&&
           reference===fixedAdFirstReply.reply),
         candidate:languageCheckedModelReply,canSend:canSendAutomatedReply,getReply:modelGetReply,parseReply:parseAiReplyResult,
@@ -4820,12 +4827,8 @@ async function processIncomingMessage(
         }});
       if(!chosen.reply){
         if(canSendAutomatedReply&& !canSendAutomatedReply())return {wasFirstMessage,keywordReason};
-        if(replyOverrideAudit.correctionReasons().includes("supersededOptionalAppointmentInvite")||
-          (optionalClosedTurn&&!approvedPricingDecision&&!flagged&&!reviewRequired&&!bookingReady&&!priceQuery&&!packageQuery&&!serviceQuery&&
-            !reviewContinuationTextOnly&&!fixedAdFirstReply&&!rm68CampaignContinuationTextOnly&&!details?.appointmentScheduling&&
-            !details?.appointmentProposal&&!details?.appointmentPreference&&!details?.appointmentIntent&&
-            !contact.needs_attention&&!hasClinicalMediaRisk(text)&&!isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text))){
-          if(optionalClosedTurn)replyOverrideAudit.note("verified_social_closure_after_wording_hold");
+        if(replyOverrideAudit.correctionReasons().includes("supersededOptionalAppointmentInvite")||canCloseOptionalTurn){
+          if(canCloseOptionalTurn)replyOverrideAudit.note("verified_social_closure_after_wording_hold");
           replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"no_reply"});
           return {wasFirstMessage,keywordReason};
         }
