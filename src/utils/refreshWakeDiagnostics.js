@@ -6,6 +6,7 @@
 const nowMinute = () => Math.floor(Date.now() / 60000);
 const rows = new Map();
 const secondaryDueRows = new Map();
+const secondaryReceiptRows = new Map();
 const STARTED_AT = new Date().toISOString();
 const MAX_KEYS = 512;
 
@@ -140,6 +141,13 @@ function recordSecondaryDueDecision(lane, decision) {
   }
 }
 
+// Receipt proof decisions are separate from actual worker wake/run counts.
+const RECEIPT_DECISIONS=new Set(["late_sent","repeated_delivery","first_or_expired_delivery","unproven_or_adverse"]);
+function recordSecondaryReceiptDecision(decision, outcome) {
+  if (RECEIPT_DECISIONS.has(decision) && ["skip","wake"].includes(outcome))
+    count("secondary_receipt|"+decision+"|"+outcome,secondaryReceiptRows);
+}
+
 function snapshotRows(store) {
   const minute = nowMinute();
   const buckets = [...store].map(([key, row]) => {
@@ -158,9 +166,10 @@ function snapshotRows(store) {
     last15Minutes: buckets.reduce((s,x)=>s+x.last15Minutes,0), counters: buckets };
 }
 const snapshot = () => snapshotRows(rows);
-const snapshotSecondaryDue = () => snapshotRows(secondaryDueRows);
+const snapshotSecondaryDue = () => ({...snapshotRows(secondaryDueRows),
+  receiptDecisions:snapshotRows(secondaryReceiptRows)});
 
 module.exports = { recordWorkerWake, recordPresentationWakeSkip, recordInboxFullList,
   recordInboxRevisionCheck, recordInboxRevisionFallback, recordSseLifecycle,
-  recordSecondaryDueDecision, snapshotSecondaryDue,
+  recordSecondaryDueDecision, snapshotSecondaryDue, recordSecondaryReceiptDecision,
   snapshot, classifyChannel, INBOX_REASONS };
