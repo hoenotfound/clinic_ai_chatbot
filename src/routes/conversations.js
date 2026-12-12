@@ -71,16 +71,16 @@ function secondaryManualApprovalAvailable(c) {
     !!secondaryAutomationActivation(process.env) &&
     secondaryUsesPrimaryClinicContent(process.env);
 }
+const {secondaryAiIndicatorCandidate,readInboxSecondaryAiEligibility:readEligibleInboxRows}=
+  require("../utils/inboxSecondaryAiIndicator");
 function secondaryAiForContact(c, eligibleIds) {
-  return c.channel==="whatsapp" &&
-    c.whatsapp_sender_key==="neutro_secondary" &&
-    c.whatsapp_sender_state==="active" &&
-    c.whatsapp_sender_coexistence_enabled===true &&
-    c.mode==="ai" && c.needs_attention!==true &&
-    process.env.WHATSAPP_SECONDARY_AI_SEND_ENABLED==="true" &&
-    process.env.WHATSAPP_PAID_SECONDARY_AUTOMATION_MODE_ENABLED==="true" &&
-    secondaryUsesPrimaryClinicContent(process.env) &&
+  return secondaryAiIndicatorCandidate(c,process.env,secondaryUsesPrimaryClinicContent) &&
     eligibleIds.has(Number(c.contact_id));
+}
+function readInboxSecondaryAiEligibility(rows) {
+  return readEligibleInboxRows(rows,{env:process.env,
+    usesPrimaryClinicContent:secondaryUsesPrimaryClinicContent,
+    readEligibility:eligibleSecondaryAiReplyContactIds});
 }
 
 const channelMessaging = require("../services/channelMessagingService");
@@ -1029,11 +1029,8 @@ router.get("/", async (req, res) => {
     if (wal) res.locals.inboxWalProof = { wal, permittedIds };
     const allowedSet = permittedIds === null ? null : new Set(permittedIds.map(Number));
     const eligibleIds=await withDatabaseActivitySource("Inbox secondary eligibility",
-      () => eligibleSecondaryAiReplyContactIds(
-        conversations.filter(c=>c.whatsapp_sender_key==="neutro_secondary" &&
-          c.mode==="ai" && c.needs_attention!==true)
-          .map(c=>Number(c.contact_id))
-      ));
+      () => readInboxSecondaryAiEligibility(conversations.filter(c=>
+        allowedSet===null || allowedSet.has(Number(c.contact_id)))));
     const mapped = conversations.filter((c) =>
       allowedSet === null || allowedSet.has(Number(c.contact_id))).map(c => {
       const secondary = c.channel === "whatsapp" &&
@@ -1087,10 +1084,7 @@ async function handleInboxPage(req,res) {
       const byId=new Map(rows.map(row=>[Number(row.contact_id),row]));
       const ordered=model.ids.map(id=>byId.get(id)).filter(Boolean);
       const eligibleIds=await withDatabaseActivitySource("Inbox page secondary eligibility",
-        ()=>eligibleSecondaryAiReplyContactIds(
-          ordered.filter(row=>row.whatsapp_sender_key==="neutro_secondary" &&
-            row.mode==="ai" && row.needs_attention!==true)
-            .map(row=>Number(row.contact_id))));
+        ()=>readInboxSecondaryAiEligibility(ordered));
       const items=ordered.map(row=>{
         const secondary=row.channel==="whatsapp" &&
           row.whatsapp_sender_id!=null &&
@@ -1161,7 +1155,8 @@ router.get("/:contactId/summary", async (req, res) => {
       }));
     if (!rows.length) return res.status(404).json({ error: "Conversation not in active Inbox." });
     const c = rows[0];
-    const eligibleIds=await eligibleSecondaryAiReplyContactIds([Number(c.contact_id)]);
+    const eligibleIds=await withDatabaseActivitySource("Inbox secondary eligibility",
+      ()=>readInboxSecondaryAiEligibility([c]));
     const secondary = c.channel === "whatsapp" &&
       c.whatsapp_sender_id != null &&
       Boolean(c.whatsapp_sender_phone_number_id) &&

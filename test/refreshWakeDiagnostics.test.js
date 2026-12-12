@@ -216,3 +216,17 @@ test("presentation wake counters are lane-specific, bounded and contain no raw e
  assert.equal(total("presentation_wake_skip|primary|content_or_media"),0);
  assert.doesNotMatch(JSON.stringify(snapshot()),/PRIVATE_PRESENTATION|123456789/);
 });
+
+ test("receipt proof diagnostics preserve fixed categories separately from worker due counts",()=>{
+ const {recordSecondaryReceiptDecision,snapshotSecondaryDue}=require("../src/utils/refreshWakeDiagnostics");
+ const before=snapshotSecondaryDue();
+ for(const [decision,outcome] of [["late_sent","skip"],["repeated_delivery","skip"],
+  ["first_or_expired_delivery","wake"],["unproven_or_adverse","wake"]])
+  recordSecondaryReceiptDecision(decision,outcome);
+ recordSecondaryReceiptDecision("private-customer-fixture","wake");
+ recordSecondaryReceiptDecision("late_sent","private-customer-fixture");
+ const after=snapshotSecondaryDue();
+ assert.equal(after.receiptDecisions.last5Minutes,before.receiptDecisions.last5Minutes+4);
+ assert.equal(after.last5Minutes,before.last5Minutes);
+ assert.doesNotMatch(JSON.stringify(after),/private-customer-fixture/);
+});

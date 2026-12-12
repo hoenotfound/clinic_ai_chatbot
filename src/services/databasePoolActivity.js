@@ -8,7 +8,8 @@ const {
   currentDatabaseActivitySource,
 } = require("../utils/databaseActivityContext");
 
-const MAX_SOURCES = 32;
+// Allow room for the expanded fixed Inbox labels; overflow remains bounded.
+const MAX_SOURCES = 64;
 const WINDOW_MINUTES = 60;
 
 function createPoolActivityTracker(database, { now = Date.now } = {}) {

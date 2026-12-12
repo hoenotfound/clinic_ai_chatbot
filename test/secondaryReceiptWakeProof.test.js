@@ -62,3 +62,22 @@ test("failed publication never establishes or preserves skip proof",()=>{
   assert.throws(()=>proof.publish(original,()=>{throw Error("publication failed");}));
   assert.equal(publish(proof,original),false);
 });
+
+ test("late sent ticks retain existing proof but never establish or renew it",()=>{
+  let now=0;
+  const proof=createSecondaryReceiptWakeProof({now:()=>now,ttlMs:100});
+  const delivered=input();
+  const late=input({message:{...delivered.message,providerStatus:"sent",delivery_error:null}});
+  assert.equal(publish(proof,late),false,"no prior delivery proof");
+  assert.equal(publish(proof,delivered),false,"first confirmed delivery wakes");
+  now=50;
+  assert.equal(publish(proof,late),true,"persisted delivered state did not change");
+  assert.equal(publish(proof,delivered),true,"late sent did not erase delivery proof");
+  now=100;
+  assert.equal(publish(proof,late),false,"late sent never renews proof");
+  assert.equal(publish(proof,delivered),false,"expired proof is not relearned from sent");
+  assert.equal(publish(proof,input({message:{...late.message,delivery_status:"sent"}})),false);
+  assert.equal(publish(proof,delivered),false,"downgrade invalidates proof");
+  assert.equal(publish(proof,input({message:{...late.message,receiptPricingBillable:true}})),false);
+  assert.equal(publish(proof,delivered),false,"billing transition invalidates proof");
+});
