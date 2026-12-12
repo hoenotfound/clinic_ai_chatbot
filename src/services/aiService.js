@@ -68,7 +68,7 @@ function withTimeout(promise, timeoutMs, label, { onTimeout = null } = {}) {
         err.code = "AI_TIMEOUT";
         reject(err);
         try {
-          onTimeout?.();
+          onTimeout?.(err);
         } catch {
           // Timeout cleanup is best-effort and must never mask AI_TIMEOUT.
         }
@@ -124,7 +124,7 @@ async function runCandidate(
         }),
         attemptTimeoutMs,
         attemptLabel,
-        { onTimeout: () => controller.abort() }
+        { onTimeout: (error) => controller.abort(error) }
       );
       validateAiSurfaceResult(raw, options);
       candidate.reportOutcome?.({ status: "ready", failureKind: null });
@@ -412,6 +412,18 @@ function getAiReplyPolicy(env = process.env) {
       30_000
     ),
   };
+}
+
+function getBoundedReplyPolicy(normalPolicy,options={}){
+  if(options.replyCorrectionContext){
+    const globalBudgetMs=Math.min(normalPolicy.globalBudgetMs,12000);
+    return {...normalPolicy,globalBudgetMs,
+      fallbackProviderReserveMs:Math.min(normalPolicy.fallbackProviderReserveMs,Math.floor(globalBudgetMs/2),6000)};
+  }
+  if(options.neutralReplyKind||options.verifiedCopyContext)
+    return {...normalPolicy,globalBudgetMs:Math.min(normalPolicy.globalBudgetMs,8000),
+      fallbackProviderReserveMs:Math.min(normalPolicy.fallbackProviderReserveMs,1500)};
+  return normalPolicy;
 }
 
 function computeProviderBudgetMs(remainingBudgetMs, hasLaterProvider, reserveMs) {
@@ -743,13 +755,11 @@ async function getReplyWithEnv(
   const hasClaude = Boolean(env.ANTHROPIC_API_KEY);
   const preferredProvider = getProviderPreference(env);
   const normalPolicy = getAiReplyPolicy(env);
-  // Neutral greetings/recovery need no long fallback chain. Use the same
-  // provider orchestration but cap the total wall-clock budget. A safe
-  // pre-existing fallback is immediately available to the caller.
-  const policy = (options.neutralReplyKind || options.verifiedCopyContext || options.replyCorrectionContext)
-    ? {...normalPolicy,globalBudgetMs:Math.min(normalPolicy.globalBudgetMs,8000),
-       fallbackProviderReserveMs:Math.min(normalPolicy.fallbackProviderReserveMs,1500)}
-    : normalPolicy;
+  // Keep neutral greetings and copy personalization on their short budget.
+  // A substantive final correction needs enough time for the second provider
+  // to generate structured output. Do not exceed the normal configured budget
+  // or add attempts; reserve at most half of this bounded correction window.
+  const policy = getBoundedReplyPolicy(normalPolicy,options);
   const startedAtMs = clock();
 
   if (!hasGemini && !hasClaude) {
@@ -902,6 +912,7 @@ module.exports = {
   credentialFingerprint,
   geminiModelHealthKey,
   getAiReplyPolicy,
+  getBoundedReplyPolicy,
   getCandidateHealthDescriptors,
   getEffectiveGeminiMinKeyWindowMs,
   getGeminiApiKeys,
