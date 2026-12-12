@@ -80,7 +80,11 @@ async function trackClaudeRequest(operation, options = {}) {
     recordClaudeUsage(response, { ...options, latencyMs: Date.now() - startedAt });
     return response;
   } catch (error) {
-    recordClaudeFailure(error, { ...options, latencyMs: Date.now() - startedAt });
+    // The routing timer owns the deadline. Some fetch implementations return
+    // a generic abort/network error rather than the signal's typed reason.
+    const reason=options.signal?.aborted?options.signal.reason:null;
+    const failure=reason?.code==="AI_TIMEOUT"?reason:error;
+    recordClaudeFailure(failure, { ...options, latencyMs: Date.now() - startedAt });
     throw error;
   }
 }
