@@ -1046,7 +1046,7 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.ok(end<src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end));
  assert.ok(src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end)<src.indexOf("const sendOutcome = await sendTrackedText(",end));
  const reply="Please ask our centre about the current price.";
- async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined}={}){
+ async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,closedTurn=false,closedTurnAttention=false,closedTurnAction=false}={}){
   let calls=0,reviews=0;
   const pricingStages=[];
   const audit=authority.createReplyOverrideAudit(()=>{});
@@ -1073,7 +1073,7 @@ test("actual server final wording boundary holds backend output and never bypass
     resultMedia:facialCase?[{enabled:true,service:treatment,items:[{imageUrl:"/api/config/result-media/image/101"},{imageUrl:"/api/config/result-media/image/102"}]}]:[]};
   // Capture approved terms before the simulated expiry, as production does.
   const approvalPromotions=promotions.map(p=>({...p,validUntil:null}));
-  const currentText=customerText||(mixed?"一次多少？在哪里？":"一次多少");
+  const currentText=closedTurn?"Ok":customerText||(mixed?"一次多少？在哪里？":"一次多少");
   const now=Date.now();
   const turn=(role,content,seconds,extra={})=>({role,content,pricingCreatedAtMs:now-seconds*1000,
     ...(role==="assistant"?{pricingDeliveredBotMessage:true}:{}),...extra});
@@ -1096,7 +1096,7 @@ test("actual server final wording boundary holds backend output and never bypass
     turn("assistant","这个是我们顾客完成【3D小颜术】后的 Before & After ❣️",157,{verifiedOutboundImageUrl:facts.resultMedia[0].items[0].imageUrl}),
     turn("assistant","再给你看一个顾客【3D小颜术】护理后的 Before & After 😊",153,{verifiedOutboundImageUrl:facts.resultMedia[0].items[1].imageUrl}),
     turn("user",currentText,0)
-  ]:[{role:"user",content:"How much?"}];
+  ]:closedTurn?[turn("assistant","Hi, no worries at all if Melaka is a bit far for you right now 😊 If you happen to visit PJ or have any questions about 3D 小颜术 in the future, feel free to drop us a message anytime!",19),turn("user","Ok",0)]:[{role:"user",content:"How much?"}];
   const modelIntent={structured:true,outcome:"normal",priceQuery:true,packageQuery:false,serviceQuery:true,treatment,...modelIntentOverride};
   const prices=verifiedPrice.verifiedPricesForService(treatment,approvalPromotions);
   const expectedAmount=facialCase?"RM488":"RM388";
@@ -1130,20 +1130,21 @@ test("actual server final wording boundary holds backend output and never bypass
   if(naturalMixedDraft)audit.modelText(naturalMixedDraft);
   const config={...facts,branches,businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:mode,
     automatedFollowUp:{complimentaryAssessmentExperienceEnabled:assessmentEnabled}};
-  const ctx={naturalReplyAuthority:true,flagged:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,
+  const optionalClosedTurn=closedTurn&&authority.canHonorNoReply({config,parsed:{structured:true,outcome:"normal",details:{}},customerText:currentText,history:commercialHistory,contact:{needs_attention:false},afterWordingFailure:true});
+  const ctx={naturalReplyAuthority:true,flagged:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,optionalClosedTurn,
    reply:referenceOverride??(changedReference?reference+" 不限次数":wrongPrice?reference.replace(expectedAmount,"RM999"):wrongTrial?treatment+"目前价格是 "+expectedAmount:equivalent?original:reference),languageCheckedModelReply:naturalMixedDraft|| (modelCandidate?original:null),clinicConfig:config,approvedPricingDecision:verified&&!noApproval?decision:stale?{treatment:"脉冲波调理",prices:[{name:"Main offer",price:"RM388"}]}:null,fixedAdFirstReply:exception?{reply}:null,
    finalApprovedQuoteStatus:verified?require("../src/utils/finalPricingMediaAuthority").finalApprovedQuoteStatus:()=> "safe_unquoted",approvedPackagePricesCurrent:verified?mediaAuthority.approvedPackagePricesCurrent:()=>false,bookingReady:false,twoTreatmentQuote:null,
    ensureVerifiedPriceReply:verifiedPrice.ensureVerifiedPriceReply,localizedPriceServiceName:verifiedPrice.localizedPriceServiceName,preserveVerifiedModelQuote:verifiedPrice.preserveVerifiedModelQuote,reviewRequired:clinical,rm68CampaignContinuationTextOnly:false,staffPriceConflict:false,rejectedModelPricing:false,unresolvedAssessmentPrice:false,
    hasClinicalMediaRisk:()=>unsafe,isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,
    verifiedPendingPriceAcknowledgment:require("../src/utils/verifiedPriceReply").verifiedPendingPriceAcknowledgment,
    guardUnfulfilledPriceQuote:require("../src/utils/verifiedPriceReply").guardUnfulfilledPriceQuote,
-   priceQuery:true,packageQuery:!semantic,serviceQuery:true,serviceQuerySource:"model",
+   priceQuery:!closedTurn||closedTurnAction,packageQuery:!closedTurn&&!semantic,serviceQuery:!closedTurn,serviceQuerySource:"model",
    aiPricingMode:"enabled",modelPricingIntent:finalModelIntentOverride!==undefined?finalModelIntentOverride:semantic?modelIntent:null,
    recordPricingStage:(...args)=>pricingStages.push(args),
    verifiedAdOpeningUnavailable:false,canSendAutomatedReply:()=>!takeover,modelGetReply:audit.wrapModel(async()=>{calls++;if(verified&&!regenerate)throw Error("timeout");return regenerate;},x=>x),
    parseAiReplyResult:x=>x,finalizeModelOwnedWording:authority.finalizeModelOwnedWording,
    require:path=>require(path.replace("./utils/","../src/utils/")),replyOverrideAudit:audit,mediaLanguage:verified?language:"en",channel,
-   text:verified?currentText:"How much?",contact:{id:5,whatsapp_sender_id:senderId},savedInbound:{id:42},details:null,appointmentTurnContext:null,history:commercialHistory,commercialHistory,reviewCorrectionInput:null,
+   text:verified||closedTurn?currentText:"How much?",contact:{id:5,whatsapp_sender_id:senderId,needs_attention:closedTurnAttention},savedInbound:{id:42},details:null,appointmentTurnContext:null,history:commercialHistory,commercialHistory,reviewCorrectionInput:null,
    confirmedSingleBranchLocationAnswer:facialCase==="ad"?business.confirmedSingleBranchLocationAnswer:()=>null,confirmedBusinessHoursAnswer:()=>null,
    verifyLocationDraft:business.verifyLocationDraft,
    reviewContinuationTextOnly:false,verifiedPricingNonPriceGuidance:null,pelvicPackageComparison:null,comboOfferDecision:null,repeatVisitPriceReply:null,isBusinessLocationQuestion:facialCase==="ad"?business.isBusinessLocationQuestion:()=>false,
@@ -1160,6 +1161,16 @@ test("actual server final wording boundary holds backend output and never bypass
  const failed=await run();
  assert.equal(failed.reviews,1);assert.equal(failed.result.reply,undefined);
  assert.deepEqual(failed.pricingStages,[[null,"final_non_model_wording_held","held_before_send"]]);
+ for(const mode of ["observe","enabled"]){
+   const closed=await run({closedTurn:true,mode});
+   assert.equal(closed.ctx.optionalClosedTurn,true);
+   assert.equal(closed.result.reply,undefined);assert.equal(closed.reviews,0);assert.equal(closed.pricingStages.length,0);
+   for(const opts of [{closedTurnAttention:true},{closedTurnAction:true},{clinical:true},{unsafe:true}]){
+     const held=await run({closedTurn:true,mode,...opts});assert.equal(held.reviews,1,JSON.stringify(opts));
+   }
+   const authoredClosure=await run({closedTurn:true,mode,authored:true});
+   assert.equal(authoredClosure.result.reply,reply);assert.equal(authoredClosure.reviews,0);
+ }
  const regenerated=await run({regenerate:{structured:true,outcome:"normal",text:reply,details:{}}});
  assert.equal(regenerated.result.reply,reply);assert.equal(regenerated.calls,1);assert.equal(regenerated.reviews,0);
  const pending="I’ll check the current price for Pulse Wave treatment with the clinic.".replace("’","'");
@@ -1638,4 +1649,14 @@ test("verified assessment clauses are distinct from paid pricing in all supporte
  const unsupported="脉冲波调理是免费的";
  const value="脉冲波调理 的首次体验价格是 RM388 😊\n"+unsupported;
  assert.deepEqual(splitVerifiedAssessmentPriceClauses(value,"zh",true),{priceText:value,hasAssessment:false});
+});
+
+
+test("failed optional wording may end only an independently verified social closing",()=>{
+ const {canHonorNoReply}=require("../src/utils/neutroAiReplyAuthority");
+ const prior="Hi, no worries at all if Melaka is a bit far for you right now 😊 If you happen to visit PJ or have any questions about 3D 小颜术 in the future, feel free to drop us a message anytime!";
+ const input={config:{businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled"},parsed:{structured:true,outcome:"normal",details:{}},customerText:"Ok",history:[{role:"assistant",content:prior,pricingDeliveredBotMessage:true},{role:"user",content:"Ok"}],contact:{needs_attention:false},afterWordingFailure:true};
+ assert.equal(canHonorNoReply(input),true);
+ for(const override of [{isFirstMessage:true},{contact:{needs_attention:true}},{bookingContext:{status:"pending"}},{urgentSafety:true},{recoveryPromptProof:true},{parsed:{...input.parsed,priceQuery:true}},{parsed:{...input.parsed,reviewRequired:true}},{parsed:{...input.parsed,details:{appointmentPreference:"tomorrow"}}},{history:[{...input.history[0],pricingDeliveredBotMessage:false},input.history[1]]},{history:[{...input.history[0],content:"Would you like to book?"},input.history[1]]},{history:[{...input.history[0],content:"Please select a treatment"},input.history[1]]}])assert.equal(canHonorNoReply({...input,...override}),false,JSON.stringify(override));
+ for(const text of ["多少钱","其他护理","明天","OK, please book","Thanks, how much?"])assert.equal(canHonorNoReply({...input,customerText:text,history:[input.history[0],{role:"user",content:text}]}),false,text);
 });
