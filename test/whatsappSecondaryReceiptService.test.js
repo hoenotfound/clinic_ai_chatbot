@@ -26,7 +26,7 @@ test("committed signed delivery-only receipts keep Inbox updates while reducing 
   const directEnv={...env,WHATSAPP_SECONDARY_SENDER_KEY:"neutro_secondary",
     WHATSAPP_SECONDARY_DELIVERY_ONLY:"true",NEUTRO_IDLE_MAINTENANCE_ALIGN_ENABLED:"true"};
   const published=[],queries=[];
-  let saved="sent",committed=false,failCommit=false;
+  let saved="sent",committed=false,failCommit=false,deliveryOnly=true;
   const client={release(){},async query(sql,params=[]){
     queries.push(sql);
     if(sql==="BEGIN")committed=false;
@@ -37,7 +37,7 @@ test("committed signed delivery-only receipts keep Inbox updates while reducing 
     if(sql.includes("SELECT id FROM whatsapp_sender_accounts"))return{rows:[{id:7}],rowCount:1};
     if(sql===receipt.MATCH_SECONDARY_ATTEMPT_SQL)return{rows:[{
       reservation_id:"reservation",sender_id:7,message_id:41,contact_id:9,
-      attempt_state:"accepted",delivery_only:true,
+      attempt_state:"accepted",delivery_only:deliveryOnly,
     }],rowCount:1};
     if(sql.includes("INSERT INTO whatsapp_sender_status_receipts"))return{rows:[{fingerprint:params[0]}],rowCount:1};
     if(sql.includes("UPDATE messages SET")){
@@ -63,9 +63,9 @@ test("committed signed delivery-only receipts keep Inbox updates while reducing 
   }));
   workers.forEach(worker=>worker.start());
   const before=snapshotSecondaryDue().receiptDecisions.counters.find(x=>x.key==="secondary_receipt|late_sent|skip")?.total||0;
-  async function send(value){
-    return receipt.recordSignedSecondaryStatusBatch(signed(body([status({status:value})])),{
-      database,env:directEnv,wakeProof,onFailureAttention:async()=>{},
+  async function send(value,pricing){
+    return receipt.recordSignedSecondaryStatusBatch(signed(body([status({status:value,...(pricing?{pricing}:{})})])),{
+      database,env:{...directEnv,WHATSAPP_SECONDARY_DELIVERY_ONLY:String(deliveryOnly)},wakeProof,onFailureAttention:async()=>{},
       onFailedVideoCacheInvalidation:async()=>{},
     });
   }
@@ -83,9 +83,19 @@ test("committed signed delivery-only receipts keep Inbox updates while reducing 
     assert.equal(queries.filter(sql=>sql.includes("INSERT INTO whatsapp_sender_status_receipts")).length,8);
     assert.equal(queries.filter(sql=>sql.includes("UPDATE messages SET")).length,8);
     assert.equal(queries.filter(sql=>sql.startsWith("SELECT")).length,8,"no additional reads for wake proof");
+    // Simulate switching to billing-aware mode with a signed unexpected charge.
+    deliveryOnly=false;
+    const billing=await send("sent",{type:"regular",billable:true,category:"marketing"});
+    assert.equal(billing.accepted,true);assert.equal(billing.held,1);
+    assert.equal(published[8].followUpStateUnchanged,undefined);
+    assert.ok(queries.some(sql=>sql.includes("INSERT INTO whatsapp_sender_billing_alarms")));
+    deliveryOnly=true;
+    assert.equal((await send("read")).accepted,true);
+    assert.equal(published[9].followUpStateUnchanged,undefined,"billing transition invalidated delivery proof");
+    assert.deepEqual(wakeCounts,[7,7]);
     failCommit=true;
     assert.equal((await send("read")).accepted,false);
-    assert.equal(published.length,8,"rolled-back receipt publishes nothing");
+    assert.equal(published.length,10,"rolled-back receipt publishes nothing");
   }finally{workers.forEach(worker=>worker.stop());removeClient();unsubscribe();}
 });
 function status(overrides = {}) {
