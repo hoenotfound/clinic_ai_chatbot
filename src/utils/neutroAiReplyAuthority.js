@@ -530,9 +530,9 @@ function hasOpenCustomerPrompt(value){
 }
 // The model selects closure. Independent evidence only limits unsafe silence.
 function canHonorNoReply({config,parsed,customerText,history=[],contact,isFirstMessage,
-  keywordReason,marketingStopQuestion,bookingContext,recoveryPromptProof,urgentSafety}={}){
+  keywordReason,marketingStopQuestion,bookingContext,recoveryPromptProof,urgentSafety,afterWordingFailure=false}={}){
   if(!usesNaturalReplyAuthority(config)||parsed?.structured!==true||
-     parsed.outcome!=="no_reply"||parsed.flagged||parsed.bookingReady||
+     parsed.outcome!==(afterWordingFailure?"normal":"no_reply")||parsed.flagged||parsed.reviewRequired||parsed.bookingReady||
      parsed.serviceQuery||parsed.priceQuery||parsed.packageQuery||
      parsed.details?.appointmentScheduling||parsed.details?.appointmentProposal||
      parsed.details?.appointmentPreference||parsed.details?.businessLocationOnly||
@@ -565,6 +565,9 @@ function canHonorNoReply({config,parsed,customerText,history=[],contact,isFirstM
   // may make an emoji an acceptance rather than a social closing.
   if (/(?:预约|預約|安排|确认空档|確認空檔|付款|订金|訂金|押金|\b(?:book(?:ing)?|appointment|slot|payment|deposit|temujanji|janji temu|bayaran)\b)/iu.test(String(previous.content||"")))return false;
   if(closing && closingAck(text))return true;
+  // A failed optional response is not a new model no_reply decision. Only
+  // a delivered explicit social ending plus an acknowledgement qualifies.
+  if(afterWordingFailure)return false;
   // Require a short social closing, not arbitrary message content. This is
   // a restrictive safety boundary, never a standalone keyword ignore rule.
   return /^(?:thanks|thank you|terima kasih|谢谢|謝謝|多谢|多謝|tq|thx)(?:\s*(?:very much|so much|很多|您|你|ya))?[.!。！\s]*$/iu.test(text);
