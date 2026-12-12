@@ -621,11 +621,34 @@ test("substantive wording correction reserves usable fallback time without chang
  const normal=getAiReplyPolicy({});
  assert.deepEqual(getBoundedReplyPolicy(normal,{}),normal);
  const corrected=getBoundedReplyPolicy(normal,{replyCorrectionContext:{reasons:["ensureVerifiedPriceReply"]}});
- assert.deepEqual(corrected,{globalBudgetMs:12000,fallbackProviderReserveMs:6000});
- assert.equal(computeProviderBudgetMs(corrected.globalBudgetMs,true,corrected.fallbackProviderReserveMs),6000);
+ assert.deepEqual(corrected,{globalBudgetMs:12000,fallbackProviderReserveMs:5500});
+ assert.equal(computeProviderBudgetMs(corrected.globalBudgetMs,true,corrected.fallbackProviderReserveMs),6500);
+ for(const budget of [1000,4000,8000,9000,12000,30000])for(const reserve of [0,500,1500,10000]){
+   const normal={globalBudgetMs:budget,fallbackProviderReserveMs:reserve};
+   const old=getBoundedReplyPolicy(normal,{neutralReplyKind:"greeting"});
+   const next=getBoundedReplyPolicy(normal,{replyCorrectionContext:{}});
+   assert.ok(computeProviderBudgetMs(next.globalBudgetMs,true,next.fallbackProviderReserveMs)>=computeProviderBudgetMs(old.globalBudgetMs,true,old.fallbackProviderReserveMs));
+   assert.ok(next.globalBudgetMs<=budget&&next.fallbackProviderReserveMs<=reserve);
+ }
  for(const opts of [{neutralReplyKind:"greeting"},{verifiedCopyContext:{kind:"ad_opening"}}])assert.deepEqual(getBoundedReplyPolicy(normal,opts),{globalBudgetMs:8000,fallbackProviderReserveMs:1500});
  const shorter={globalBudgetMs:4000,fallbackProviderReserveMs:800};
  assert.deepEqual(getBoundedReplyPolicy(shorter,{replyCorrectionContext:{}}),shorter);
  const noReserve={globalBudgetMs:30000,fallbackProviderReserveMs:0};
  assert.deepEqual(getBoundedReplyPolicy(noReserve,{replyCorrectionContext:{}}),{globalBudgetMs:12000,fallbackProviderReserveMs:0});
+});
+
+
+test("actual correction routing preserves the original Gemini window and extends Claude's remaining deadline",async()=>{
+ let now=0;
+ const calls=[];
+ const env=flashLiteEnv({AI_REPLY_GLOBAL_BUDGET_MS:"30000",AI_REPLY_FALLBACK_PROVIDER_RESERVE_MS:"10000",AI_REPLY_TIMEOUT_MS:"18000",GEMINI_REPLY_GLOBAL_BUDGET_MS:"25000",GEMINI_REPLY_PREFERRED_TIMEOUT_MS:"10000",GEMINI_REPLY_FALLBACK_TIMEOUT_MS:"12000",GEMINI_REPLY_FALLBACK_MODEL_RESERVE_MS:"10000",GEMINI_REPLY_PRIMARY_MODEL_MIN_BUDGET_MS:"10000",GEMINI_REPLY_MIN_KEY_WINDOW_MS:"3000"});
+ await withReplyMocks(async (_m,_o,_key,model)=>{
+   calls.push(model);now+=3250;
+   throw Object.assign(new Error("generation timed out"),{code:"AI_TIMEOUT"});
+ },async (_m,_o,_key,_workspace,control)=>{
+   calls.push(["claude",control.timeoutMs]);return VALID_REPLY;
+ },async()=>{
+   assert.equal(await getReplyWithEnv([],{...testReplyOptions,replyCorrectionContext:{reasons:["ensureVerifiedPriceReply"]}},env,{clock:()=>now}),VALID_REPLY);
+   assert.deepEqual(calls,["gemini-3.8-flash","gemini-3.5-flash-lite",["claude",5500]]);
+ });
 });
