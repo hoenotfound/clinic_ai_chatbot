@@ -40,9 +40,11 @@ test("committed signed delivery-only receipts keep Inbox updates while reducing 
     }],rowCount:1};
     if(sql.includes("INSERT INTO whatsapp_sender_status_receipts"))return{rows:[{fingerprint:params[0]}],rowCount:1};
     if(sql.includes("UPDATE messages SET")){
-      if(params[3]==="read" || saved!=="read")saved=params[3];
+      // Mirror the monotonic UPDATE for out-of-order sent/failed callbacks.
+      if(params[3]==="read" || (params[3]==="delivered" && saved!=="read") ||
+        (["sent","failed"].includes(params[3]) && !["read","delivered"].includes(saved)))saved=params[3];
       return{rows:[{id:41,contact_id:9,role:"assistant",is_automated_follow_up:false,
-        delivery_status:saved,whatsapp_message_id:params[2]}],rowCount:1};
+        delivery_status:saved,delivery_error:null,whatsapp_message_id:params[2]}],rowCount:1};
     }
     return{rows:[],rowCount:1};
   }};
@@ -58,18 +60,19 @@ test("committed signed delivery-only receipts keep Inbox updates while reducing 
     });
   }
   try{
-    for(const value of ["sent","delivered","read","read","failed","read"]){
+    for(const value of ["sent","delivered","sent","read","read","failed","sent","read"]){
       assert.equal((await send(value)).accepted,true);
     }
-    assert.equal(published.length,6,"every update still reaches Inbox");
+    assert.equal(published.length,8,"every update still reaches Inbox");
+    assert.equal(published[2].deliveryStatus,"delivered","late sent cannot downgrade the Inbox");
     assert.deepEqual(published.map(event=>secondaryEventRequiresWake("conversation_changed",event,directEnv)),
-      [true,true,false,false,true,true]);
-    assert.equal(queries.filter(sql=>sql.includes("INSERT INTO whatsapp_sender_status_receipts")).length,6);
-    assert.equal(queries.filter(sql=>sql.includes("UPDATE messages SET")).length,6);
-    assert.equal(queries.filter(sql=>sql.startsWith("SELECT")).length,6,"no additional reads for wake proof");
+      [true,true,false,false,false,true,true,true]);
+    assert.equal(queries.filter(sql=>sql.includes("INSERT INTO whatsapp_sender_status_receipts")).length,8);
+    assert.equal(queries.filter(sql=>sql.includes("UPDATE messages SET")).length,8);
+    assert.equal(queries.filter(sql=>sql.startsWith("SELECT")).length,8,"no additional reads for wake proof");
     failCommit=true;
     assert.equal((await send("read")).accepted,false);
-    assert.equal(published.length,6,"rolled-back receipt publishes nothing");
+    assert.equal(published.length,8,"rolled-back receipt publishes nothing");
   }finally{unsubscribe();}
 });
 function status(overrides = {}) {
