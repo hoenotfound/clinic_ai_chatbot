@@ -285,6 +285,20 @@ function verifiedMetaAdPriceAnchor({
     });
   }
   if (!metaAdContext) return null;
+  // A first inbound may independently request the address and the advertised
+  // price. Scope only the exact price clause to the existing ad proof; the
+  // complete customer message must still pass safety and ownership checks.
+  const mixed=require("./verifiedPricingBusinessFacts").splitPriceLocationQuestion(customerText);
+  if(mixed){
+    const turns=Array.isArray(conversationHistory)?conversationHistory:[];
+    if(turns.length!==1||turns[0]?.role!=="user"||
+       String(turns[0].content||"").trim()!==String(customerText||"").trim()||
+       hasClinicalMediaRisk(customerText)||SPECIFIC_ADMIN_FEE.test(customerText)||
+       REFUSAL.test(customerText)||RESET.test(customerText))return null;
+    return verifiedMetaAdPriceAnchor({customerText:mixed.priceText,
+      conversationHistory:[{...turns[0],content:mixed.priceText}],services,serviceAliases,
+      promotions,metaAdContext,allowCreativeEcho,now});
+  }
   const hasHint = ["creative", "ad_name"].includes(metaAdContext.serviceHintSource);
   if (metaAdContext.serviceHintSource && !hasHint) return null;
   const activeNames = new Set(getActivePromotions(promotions, new Date(now))
@@ -654,9 +668,15 @@ function engagedRecommendationAnchor({turns, treatment, candidates, current, now
     !hasClinicalMediaRisk(t.content) && !UNRELATED.test(t.content) &&
     !hasExplicitPriceRequest(t.content) &&
     !/^\s*(?:thanks?|thank you|terima kasih|谢谢|謝謝|ok(?:ay)?|好的|明白了|了解了)[\s.!！。]*$/iu.test(t.content);
+  // Both *concerns* can be selected after one recommended treatment.
+  // The caller already checks that the delivered prompt names no competing
+  // paid service. Do not interpret "both treatments" as a single price.
+  const bothConcerns=/^(?:(?:两|兩|二|2)\s*(?:种|種|个|個|方面)?\s*都(?:在意|有|想改善|是|需要)?|都在意|两方面都在意|兩方面都在意|both(?: concerns| issues)?|kedua-dua(?: masalah)?)[\s.!！。😊]*$/iu;
+  const concernChoice=/(?:在意|困扰|困擾|想改善|concern|bother|masalah|risau)[^?？\n]{0,140}(?:还是|還是|或者|\bor\b|\batau\b)/iu;
   const engaged=(answer,question)=>meaningful(answer) &&
     !/[?？]/u.test(answer.content) && /[?？]/u.test(question) &&
-    (overlaps(answer.content,question) || (affirmative.test(answer.content)&&polar.test(question)));
+    (overlaps(answer.content,question) || (affirmative.test(answer.content)&&polar.test(question)) ||
+      (bothConcerns.test(answer.content)&&concernChoice.test(question)));
   // A literal answer to the preceding concern question is not a new
   // pricing enquiry even if the model mistakenly marks it commercial.
   if (!hasExplicitPriceRequest(current) &&
@@ -1201,12 +1221,17 @@ function resolveModelLedPricingDecision({
       services,serviceAliases});
     const established=!anchor&&isGenericEnglishAmountQuestion(original)
       ? resolveEstablishedTreatmentPrice({customerText:original,session:conversationHistory,services,serviceAliases,now}) : null;
+    const candidates=serviceCandidates(services,serviceAliases);
+    const recommendation=!anchor&&!established&&intent.priceQuery===true&&intent.packageQuery!==true
+      ? services.filter(service=>engagedRecommendationAnchor({turns:conversationHistory,
+        treatment:service.name,candidates,current:original,now})>=0) : [];
+    const recoveredRecommendation=recommendation.length===1?recommendation[0]:null;
     // Recover missing metadata only from an explicit current customer-named
     // price enquiry. Contextual recovery without model intent still uses
     // directDeliveredPriceReference and its existing verified media proof.
-    if ((intent.priceQuery === true && (anchor || established)) ||
+    if ((intent.priceQuery === true && (anchor || established || recoveredRecommendation)) ||
         (intent.packageQuery !== true && anchor?.source === "current_customer"))
-      intent = {...intent,priceQuery:true,treatment:anchor?.treatment||established.name};
+      intent = {...intent,priceQuery:true,treatment:anchor?.treatment||established?.name||recoveredRecommendation.name};
   }
   if (!intent || intent.structured !== true || intent.outcome !== "normal" ||
       intent.pricingStage === "subsequent_session" ||
@@ -1275,6 +1300,8 @@ function resolveModelLedPricingDecision({
     // invalidates the older anchor. Never infer treatment solely from an ad,
     // CRM label, isolated assistant recommendation or model guess.
     anchorIndex=-1;
+    const recommendationAnchor=intent.priceQuery===true&&hasCurrentPriceAmountRequest(current)
+      ?engagedRecommendationAnchor({turns,treatment:intent.treatment,candidates,current,now}):-1;
     for (let i=turns.length-2;i>=0;i--) {
       const turn=turns[i], at=turn?.pricingCreatedAtMs;
       if (!Number.isFinite(at) || at>now+60_000) return null;
@@ -1287,7 +1314,12 @@ function resolveModelLedPricingDecision({
         ? permission.text : rawPrior;
       if (!prior || RESET.test(prior) || REFUSAL.test(prior) ||
           AD_NEGATED_TOPIC.test(prior) || AD_BROAD_TOPIC.test(prior) ||
-          hasClinicalMediaRisk(prior)) return null;
+          hasClinicalMediaRisk(prior)) {
+        // A verified newer recommendation after a nonclinical topic reset
+        // establishes a new thread. Never cross a safety concern or refusal.
+        if(recommendationAnchor>i && prior && !REFUSAL.test(prior)&&!hasClinicalMediaRisk(prior))break;
+        return null;
+      }
       const mentioned=[...new Set(findServicesInText(prior,candidates))];
       if (!mentioned.length) continue;
       if (mentioned.length!==1 || mentioned[0]!==intent.treatment ||
@@ -1297,7 +1329,7 @@ function resolveModelLedPricingDecision({
     }
     const recommendationOnly=anchorIndex<0;
     if (recommendationOnly) {
-      anchorIndex=engagedRecommendationAnchor({turns,treatment:intent.treatment,candidates,current,now});
+      anchorIndex=recommendationAnchor>=0?recommendationAnchor:engagedRecommendationAnchor({turns,treatment:intent.treatment,candidates,current,now});
       if (anchorIndex<0 && directReference?.treatment===intent.treatment) {
         anchorIndex=directReference.index;
         usedDirectReference=true;

@@ -4618,7 +4618,8 @@ async function processIncomingMessage(
       const priceDecision=approvedPricingDecision?.prices?.length?approvedPricingDecision:null;
       const expectedQuote=priceDecision?finalApprovedQuoteStatus(reference,priceDecision,quoteContext):null;
       const livePrice=priceDecision&&approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now());
-      const locationFacts=confirmedSingleBranchLocationAnswer({customerText:text,branches:clinicConfig.branches,
+      const mixedPriceLocation=require("./utils/verifiedPricingBusinessFacts").splitPriceLocationQuestion(text);
+      const locationFacts=confirmedSingleBranchLocationAnswer({customerText:mixedPriceLocation?.locationText||text,branches:clinicConfig.branches,
         language:mediaLanguage,resolvedLanguage:mediaLanguage,omitInvitation:true});
       const hoursFacts=confirmedBusinessHoursAnswer({customerText:text,hours:clinicConfig.hours,language:mediaLanguage});
       // A changed offer is not permission to quote the old price, but the
@@ -4644,6 +4645,8 @@ async function processIncomingMessage(
           customerText:text,pricingDecision:priceDecision,
           allowOfferEnquiries:clinicConfig.aiPricingOfferEnquiriesEnabled===true}));
       const verifiedPriceFallback=()=>{
+        const mixed=Boolean(mixedPriceLocation&&locationFacts&&priceDecision?.source==="meta_ad"&&
+          verifiedCurrentAmountRequest);
         if(!priceDecision||!livePrice||expectedQuote!=="quoted"||!priceQuery||
           priceDecision.type!=="price"||priceDecision.prices.length!==1||
           priceDecision.prices[0].name!=="Main offer"||priceDecision.prices[0].afterVoucher||
@@ -4651,18 +4654,19 @@ async function processIncomingMessage(
           priceDecision.pendingClinicalContinuation||reviewRequired||reviewContinuationTextOnly||
           bookingReady||twoTreatmentQuote||comboOfferDecision||pelvicPackageComparison||repeatVisitPriceReply||
           fixedAdFirstReply||rm68CampaignContinuationTextOnly||staffPriceConflict||rejectedModelPricing||
-          unresolvedAssessmentPrice||verifiedPricingNonPriceGuidance||locationFacts||hoursFacts||
+          unresolvedAssessmentPrice||verifiedPricingNonPriceGuidance||(!mixed&&locationFacts)||hoursFacts||
           (!verifiedCurrentAmountRequest&&!require("./utils/customerEnquiryEvidence").isStandalonePriceQuestion(text))||
-          require("./utils/verifiedPriceReply").hasAdditionalPriceFallbackQuestion(text)||
-          isBusinessLocationQuestion(text)||require("./utils/verifiedPricingBusinessFacts").standaloneBusinessHoursQuestion(text)||
+          (!mixed&&require("./utils/verifiedPriceReply").hasAdditionalPriceFallbackQuestion(text))||
+          (!mixed&&isBusinessLocationQuestion(text))||require("./utils/verifiedPricingBusinessFacts").standaloneBusinessHoursQuestion(text)||
           details?.appointmentScheduling||details?.appointmentProposal||details?.appointmentPreference||
           hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isExplicitStaffRequest(text)||
           !approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now()))return null;
-        const configured=ensureVerifiedPriceReply({...quoteContext,customerText:text,
+        const configured=ensureVerifiedPriceReply({...quoteContext,customerText:mixed?mixedPriceLocation.priceText:text,
           reply:priceDecision.treatment,treatment:priceDecision.treatment,pricingDecision:priceDecision,
           priceRequested:true,priceOnlyResponse:true,resultMedia:clinicConfig.resultMedia,
           conversationHistory:commercialHistory,language:mediaLanguage,aiFirstReplyAuthority:true}).reply;
         if(finalApprovedQuoteStatus(configured,priceDecision,quoteContext)!=="quoted")return null;
+        if(mixed)return [configured,locationFacts.reply].join("\n\n");
         // The configured formatter establishes the trial scope, not the
         // wording of the rejected draft. Accept harmless layout/courtesy
         // changes or a strictly validated equivalent price-only answer.
@@ -4709,6 +4713,13 @@ async function processIncomingMessage(
           if(priceDecision && (!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now())||
               finalApprovedQuoteStatus(draft,priceDecision,quoteContext)!==expectedQuote||
               expectedQuote==="unverified"))return false;
+          // For a verified mixed enquiry both facts must survive. Validate
+          // the exact configured complete fallback or a model equivalent,
+          // not just a numerically correct quote that omits the address.
+          if(mixedPriceLocation&&priceDecision&&locationFacts){
+            const complete=verifiedPriceFallback();
+            return Boolean(complete&&require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(draft,complete,mediaLanguage));
+          }
           if(draft===reference)return true;
           if(replyOverrideAudit.correctionReasons().includes("supersededOptionalAppointmentInvite"))return false;
           const simpleQuote=priceDecision?.prices?.length &&

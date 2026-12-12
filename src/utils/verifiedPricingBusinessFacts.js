@@ -45,7 +45,7 @@ function standaloneLocationQuestion(customerText, modelLocationOnly = false) {
   if(first && detectExplicitLanguagePreference(first[1])) q=first[2].trim();
   q=q.replace(/[?？。.!！\s]+$/gu,"").trim();
   const zh=/^(?:请问|請問|想问|想問|你好|您好)?[\s，,]*(?:(?:你们|你們|你家|贵店|貴店|(?:你们|你們)?(?:的)?(?:诊所|診所|门店|門店|中心|分行|店面|店铺|店舖|店))?(?:的)?(?:地址|地点|地點)(?:是(?:什么|甚麼)|在哪(?:里|裡|儿|兒)?|在哪里|在哪裡|呢|在哪里呢)?|(?:你们|你們|你家|贵店|貴店|(?:你们|你們)?(?:的)?(?:诊所|診所|门店|門店|中心|分行|店面|店铺|店舖|店))(?:是)?(?:在哪(?:里|裡|儿|兒)?|哪里|哪裡|怎么去|怎麼去)(?:呢|呀|啊)?|(?:可以|能)(?:给|給|发|發)(?:我)?(?:你们的|你們的)?地址(?:吗|嗎)?)$/u;
-  const en=/^(?:hi[, ]+|hello[, ]+)?(?:(?:please |can you |could you )?(?:share|send|give)(?: me)? (?:your |the |clinic )?address(?: please)?|(?:your |the |clinic |our )?(?:address|location)(?: please)?|where (?:are you(?: located)?|is (?:your |the |this )?(?:clinic|centre|center|branch|outlet|shop|store|business)(?: located)?|can i find you)(?: please)?)$/iu;
+  const en=/^(?:hi[, ]+|hello[, ]+)?(?:(?:please |can you |could you )?(?:share|send|give)(?: me)? (?:your |the |clinic )?address(?: please)?|(?:your |the |clinic |our )?(?:address|location)(?: please)?|where (?:are you(?: located)?|is (?:your |the |this )?(?:clinic|centre|center|branch|outlet|shop|store|business)(?: located)?|is your (?:location|address)|can i find you)(?: please)?)$/iu;
   const ms=/^(?:(?:boleh (?:tahu|share|bagi|beri|hantar) )?(?:alamat|lokasi)(?: (?:klinik|clinic|pusat|cawangan|kedai|anda|awak|kamu))?|(?:klinik|clinic|pusat|cawangan|kedai) (?:di mana|dimana|kat mana)|(?:di mana|dimana|kat mana) (?:lokasi |alamat )?(?:klinik|clinic|pusat|cawangan|kedai))$/iu;
   if(zh.test(q)||en.test(q)||ms.test(q)) return true;
   // A complete colloquial location question, not an arbitrary "where" token.
@@ -138,6 +138,31 @@ function singleBranchLocationFacts(branches, language = "zh") {
 // treatment location ("my pain is located here") to authorize this response.
 // When a question also asks for a package price, leave the combined answer to
 // the normal verified pricing path.
+// Split only two independently complete requests. Never discard a third
+// question, clinical detail or booking request to manufacture price consent.
+function splitPriceLocationQuestion(value){
+  const text=String(value||"").normalize("NFKC").trim();
+  if(!text||text.length>180)return null;
+  const clauses=(text.match(/[^?。;\n]+[?。;\n]*/gu)||[]).map(s=>s.trim().replace(/[;\n]+$/gu,"").trim()).filter(Boolean);
+  if(clauses.length!==2)return null;
+  const location=clauses.filter(q=>standaloneLocationQuestion(q));
+  if(location.length!==1)return null;
+  const price=clauses.find(q=>q!==location[0]);
+  const evidence=require("./customerEnquiryEvidence");
+  if(!evidence.hasExplicitPriceRequest(price)||
+     !require("./aiPricingIntentDecision").hasCurrentPriceAmountRequest(price)||
+     require("./verifiedPriceReply").hasAdditionalPriceFallbackQuestion(price)||
+     isBusinessLocationQuestion(price)||HOURS_QUESTION.test(price)||
+     /(?:预约|預約|订金|訂金|押金|\b(?:appointment|booking|deposit|refund|cancel|parking|payment)\b)/iu.test(price))return null;
+  // Do not interpret an arbitrary question appended to a price phrase as
+  // a complete amount request. A narrow per-session form also covers the
+  // familiar speech/typing error "per section".
+  const amountOnly=evidence.isStandalonePriceQuestion(price)||
+    evidence.isGenericChineseFeeQuestion(price)||
+    /^(?:how much(?: is it)?(?: (?:per|for) (?:one |a |1 )?(?:session|section|treatment))?)[\s?!.]*$/iu.test(price);
+  return amountOnly?{priceText:price,locationText:location[0]}:null;
+}
+
 function confirmedSingleBranchLocationAnswer({
   customerText = "", branches = [], language = "zh", modelLocationOnly = false, resolvedLanguage = null, omitInvitation = false,
 } = {}) {
@@ -386,4 +411,4 @@ function correctUnsupportedBranchReply({customerText="",reply="",branches=[],lan
 }
 
 module.exports = { appendRequestedBusinessFacts, correctUnsupportedBranchReply,
-  isBusinessLocationQuestion, confirmedSingleBranchLocationAnswer, verifyLocationDraft, standaloneLocationQuestion, singleBranchLocationFacts, standaloneBusinessHoursQuestion, confirmedBusinessHoursAnswer, verifyBusinessHoursDraft };
+  isBusinessLocationQuestion, splitPriceLocationQuestion, confirmedSingleBranchLocationAnswer, verifyLocationDraft, standaloneLocationQuestion, singleBranchLocationFacts, standaloneBusinessHoursQuestion, confirmedBusinessHoursAnswer, verifyBusinessHoursDraft };
