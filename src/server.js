@@ -4645,7 +4645,7 @@ async function processIncomingMessage(
         require("./utils/aiPricingIntentDecision").hasCustomerRequestedPriceReply({
           customerText:text,pricingDecision:priceDecision,
           allowOfferEnquiries:clinicConfig.aiPricingOfferEnquiriesEnabled===true}));
-      const verifiedPriceFallback=()=>{
+      const configuredOrdinaryPrice=()=>{
         const mixed=Boolean(mixedPriceLocation&&locationFacts&&priceDecision?.source==="meta_ad"&&
           verifiedCurrentAmountRequest);
         if(!priceDecision||!livePrice||expectedQuote!=="quoted"||!priceQuery||
@@ -4667,6 +4667,12 @@ async function processIncomingMessage(
           priceRequested:true,priceOnlyResponse:true,resultMedia:clinicConfig.resultMedia,
           conversationHistory:commercialHistory,language:mediaLanguage,aiFirstReplyAuthority:true}).reply;
         if(finalApprovedQuoteStatus(configured,priceDecision,quoteContext)!=="quoted")return null;
+        return {configured,mixed};
+      };
+      const verifiedPriceFallback=()=>{
+        const verified=configuredOrdinaryPrice();
+        if(!verified)return null;
+        const {configured,mixed}=verified;
         if(mixed)return [configured,locationFacts.reply].join("\n\n");
         // The configured formatter establishes the trial scope, not the
         // wording of the rejected draft. Accept harmless layout/courtesy
@@ -4714,22 +4720,29 @@ async function processIncomingMessage(
           if(priceDecision && (!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now())||
               finalApprovedQuoteStatus(draft,priceDecision,quoteContext)!==expectedQuote||
               expectedQuote==="unverified"))return false;
-          // For a verified mixed enquiry both facts must survive. Validate
-          // the exact configured complete fallback or a model equivalent,
-          // not just a numerically correct quote that omits the address.
+          // For a verified mixed enquiry independently validate the price
+          // and address claims, without imposing a particular sentence or
+          // paragraph layout on the model's reply.
           if(mixedPriceLocation&&priceDecision&&locationFacts){
-            const complete=verifiedPriceFallback();
-            if(!complete)return false;
-            const equivalent=require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent;
-            if(equivalent(draft,complete,mediaLanguage))return true;
-            // Allow either fact order and the existing independently
-            // validated natural address wording, not only the fallback copy.
-            const paragraphs=String(draft||"").trim().split(/\r?\n[ \t]*\r?\n/u);
-            const quote=complete.split("\n\n")[0];
-            if(paragraphs.length!==2)return false;
-            const addressIndex=paragraphs.findIndex(part=>verifyLocationDraft(part,locationFacts,
-              {allowNeutralCourtesy:true})==="verified_address_only");
-            return addressIndex>=0&&equivalent(paragraphs[1-addressIndex],quote,mediaLanguage);
+            const verified=configuredOrdinaryPrice();
+            if(!verified?.mixed)return false;
+            const {configured}=verified;
+            const {verifiedRoutineEquivalent,comboDraftMatches}=require("./utils/verifiedSpecialReply");
+            const priceUtil=require("./utils/verifiedPriceReply");
+            const shared=priceUtil.verifiedSharedFacialOffer(clinicConfig.promotions);
+            const trial=/(?:first\s*trial|首次体验|首次體驗|初次体验|初次體驗|体验优惠价|體驗優惠價|percubaan pertama)/iu.test(configured);
+            const name=localizedPriceServiceName(priceDecision.treatment,mediaLanguage);
+            const validatePrice=value=>{
+              if(finalApprovedQuoteStatus(value,priceDecision,quoteContext)!=="quoted")return false;
+              if(verifiedRoutineEquivalent(value,configured,mediaLanguage))return true;
+              if(shared&&shared.services.includes(priceDecision.treatment))
+                return comboDraftMatches(value,{...shared,mode:"direct",reply:configured});
+              return Boolean(preserveVerifiedModelQuote({
+                reply:name&&name!==priceDecision.treatment?value.replace(name,priceDecision.treatment):value,
+                treatment:priceDecision.treatment,prices:priceDecision.prices,firstTrialQuote:trial}));
+            };
+            return require("./utils/verifiedPricingBusinessFacts").verifyMixedPriceLocationDraft(
+              draft,locationFacts,validatePrice);
           }
           if(draft===reference)return true;
           if(replyOverrideAudit.correctionReasons().includes("supersededOptionalAppointmentInvite"))return false;

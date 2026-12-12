@@ -1209,17 +1209,9 @@ test("price-only repair does not append orphaned greeting or unrequested draft f
 
 test("engaged concern choice on Pulse Wave produces verified pricing without a named customer treatment",async()=>{
  const pulse="脉冲波调理",q="什么价格呢";
- const rows=[
-  ["user","其他护理",35160000],["assistant","请问你对我们的那一个护理有兴趣呢？",35100000],
-  ["user","瘦身",3435000],["assistant","关于瘦身塑形方面，我们主要有脉冲波调理（也就是中医智能减脂），属于全身护理配合针对性加强；另外如果主要是小腹凸出或久坐体态问题，也可以从骨盆和体态调理来了解 😊 请问你目前主要是在意全身减重，还是腹部、腰臀等局部线条呢？",3430000],
-  ["user","全身",3403000],["assistant","如果是整体想瘦身，我们的脉冲波调理（中医智能减脂）属于全身护理疗程，结合中医理念与仪器辅助，中医师也会按你的情况在指定部位加强线条管理 😊 不过它主要着重在局部线条和身体调理，不是直接保证减多少kg的减重疗程哦～\n\n你可以先让中医师了解你的情况，看看怎样的调理方向比较适合你。你平时主要是想改善紧绷水肿，还是比较在意体态线条呢？",3398000],
-  ["user","2种都在意",42000],["assistant","了解～脉冲波调理在这两方面都很适合了解哦 😊 它是全身性的护理，能帮助放松身体紧绷疲劳，同时中医师也会根据你在意的部位针对性加强线条调理与经络养生。\n\n我们可以先为你安排让中医师做1对1的咨询与评估，了解你的身体状态后再看适合怎样搭配调理 ❤️ 请问你一般比较方便安排平日还是周末过来呢？",35000],
-  ["user",q,0]
- ];
- const history=rows.map(([role,content,ms])=>({...turn(role,content,ms),...(role==="assistant"?{pricingDeliveredBotMessage:true}:{})}));
- const a=args(q,pulse,{services:[...services,{name:pulse},{name:"徒手体态调理"},{name:"1对1体态评估"}],
-  serviceAliases:[...serviceAliases,{alias:"骨盆",officialService:"骨盆调理"},{alias:"中医智能减脂",officialService:pulse},
-   {alias:"身体评估",officialService:"1对1体态评估"},{alias:"体态评估",officialService:"1对1体态评估"}],
+ const incident=require("./fixtures/neutroPricingIncidents20261212");
+ const history=incident.engagedHistory(now);
+ const a=args(q,pulse,{services:incident.services,serviceAliases:incident.serviceAliases,
   promotions:[...promotions,promo(pulse,388)],conversationHistory:history});
  for(const treatment of [pulse,null]){
    const d=resolveModelLedPricingDecision({...a,modelIntent:{...a.modelIntent,treatment}});
@@ -1247,8 +1239,10 @@ test("first-inbound two-clause ad price and location requires fresh unique creat
  const q="Where is your location ?\nHow much per section ?",name=services[0].name;
  const {splitPriceLocationQuestion}=require("../src/utils/verifiedPricingBusinessFacts");
  assert.deepEqual(splitPriceLocationQuestion(q),{locationText:"Where is your location ?",priceText:"How much per section ?"});
- const a=args(q,name,{conversationHistory:[turn("user",q,0)],priceQuery:true,treatment:name,allowVerifiedAdPricing:true,
-  metaAdContext:{serviceHint:name,serviceHintSource:"creative",headline:"3D 小颜术",body:"了解 3D 小颜术",attributedAt:new Date(now-1000).toISOString()}});
+ const incident=require("./fixtures/neutroPricingIncidents20261212");
+ const a=args(q,name,{services:incident.services,serviceAliases:incident.serviceAliases,conversationHistory:[turn("user",q,0)],priceQuery:true,treatment:name,allowVerifiedAdPricing:true,
+  metaAdContext:incident.normalizedAd({promotions,now})});
+ assert.equal(a.metaAdContext?.serviceHint,name);
  const d=resolveAiPricingDecision(a);
  assert.equal(d?.source,"meta_ad");assert.equal(d.treatment,name);
  assert.equal(resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:d}).reason,"approved");

@@ -241,6 +241,23 @@ function verifyLocationDraft(reply, facts, {allowNeutralCourtesy=false} = {}) {
   return "extra_or_unverified_text";
 }
 
+// Both facts must independently validate. Try natural sentence, line and
+// conjunction boundaries; do not prescribe the order or paragraph layout.
+// The address validator requires the full configured address exactly once,
+// and the supplied price validator rejects any unsupported remaining claims.
+function verifyMixedPriceLocationDraft(reply,facts,validatePrice){
+  const value=String(reply||"").trim();
+  if(!value||value.length>1800||!facts?.verifiedAddress||typeof validatePrice!=="function")return false;
+  const location=part=>verifyLocationDraft(part,facts,{allowNeutralCourtesy:true})==="verified_address_only";
+  for(const boundary of value.matchAll(/[\r\n;；。！？]+|[.!?](?=\s|$)|[,，]\s*|\s+(?:and|dan|以及|另外)\s+/giu)){
+    const left=value.slice(0,boundary.index).trim();
+    const right=value.slice(boundary.index+boundary[0].length).trim();
+    if(!left||!right)continue;
+    if((location(left)&&validatePrice(right))||(location(right)&&validatePrice(left)))return true;
+  }
+  return false;
+}
+
 // Recognize only independent operating-hours clauses, not treatment
 // durations, prices, clinical information or customer appointment proposals.
 // Unrecognized mixed sentences are not safe to delete wholesale.
@@ -411,4 +428,4 @@ function correctUnsupportedBranchReply({customerText="",reply="",branches=[],lan
 }
 
 module.exports = { appendRequestedBusinessFacts, correctUnsupportedBranchReply,
-  isBusinessLocationQuestion, splitPriceLocationQuestion, confirmedSingleBranchLocationAnswer, verifyLocationDraft, standaloneLocationQuestion, singleBranchLocationFacts, standaloneBusinessHoursQuestion, confirmedBusinessHoursAnswer, verifyBusinessHoursDraft };
+  isBusinessLocationQuestion, splitPriceLocationQuestion, confirmedSingleBranchLocationAnswer, verifyLocationDraft, verifyMixedPriceLocationDraft, standaloneLocationQuestion, singleBranchLocationFacts, standaloneBusinessHoursQuestion, confirmedBusinessHoursAnswer, verifyBusinessHoursDraft };
