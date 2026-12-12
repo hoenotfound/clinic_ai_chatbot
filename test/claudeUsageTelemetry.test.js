@@ -45,3 +45,19 @@ test("Claude tracking wrapper preserves successful response and propagates origi
     (error) => error === providerError
   );
 });
+
+
+test("generic network rejection after typed routing timeout remains a timeout",()=>{
+ const controller=new AbortController();
+ const timeout=Object.assign(new Error("deadline"),{code:"AI_TIMEOUT"});
+ const networkError=new TypeError("fetch failed");
+ assert.equal(claudeFailureUsageEvent(networkError,{signal:controller.signal}).failureKind,"provider_error");
+ controller.abort(timeout);
+ const result=claudeFailureUsageEvent(networkError,{signal:controller.signal});
+ assert.equal(result.failureKind,"timeout");
+ assert.equal(result.responseDisposition,"aborted_without_usage");
+ const auth=Object.assign(new Error("unauthorized"),{status:401});
+ assert.equal(claudeFailureUsageEvent(auth).failureKind,"authentication");
+ const cancel=new AbortController();cancel.abort();
+ assert.equal(claudeFailureUsageEvent(networkError,{signal:cancel.signal}).failureKind,"provider_error");
+});
