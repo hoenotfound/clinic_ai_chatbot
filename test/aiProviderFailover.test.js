@@ -8,6 +8,7 @@ const {
   DEFAULT_AI_GLOBAL_BUDGET_MS,
   computeProviderBudgetMs,
   getAiReplyPolicy,
+  getBoundedReplyPolicy,
   getReplyWithEnv,
   getRuntimeGeminiModelHealth,
   resetGeminiModelHealth,
@@ -385,6 +386,7 @@ test("provider timeout passes a bounded request timeout and abort signal to Clau
     `expected Claude timeout to stay within the 40ms provider budget, got ${requestControl.timeoutMs}ms`
   );
   assert.equal(requestControl.signal.aborted, true);
+  assert.equal(requestControl.signal.reason.code,"AI_TIMEOUT");
 });
 
 test("fallback-provider retries cannot extend beyond their assigned provider budget", async (t) => {
@@ -612,4 +614,18 @@ test("a corrective Flash-Lite timeout stops recovery without penalizing credenti
     ]);
     assert.deepEqual(getRuntimeCandidateHealth(), []);
   });
+});
+
+
+test("substantive wording correction reserves usable fallback time without changing normal or neutral budgets",()=>{
+ const normal=getAiReplyPolicy({});
+ assert.deepEqual(getBoundedReplyPolicy(normal,{}),normal);
+ const corrected=getBoundedReplyPolicy(normal,{replyCorrectionContext:{reasons:["ensureVerifiedPriceReply"]}});
+ assert.deepEqual(corrected,{globalBudgetMs:12000,fallbackProviderReserveMs:6000});
+ assert.equal(computeProviderBudgetMs(corrected.globalBudgetMs,true,corrected.fallbackProviderReserveMs),6000);
+ for(const opts of [{neutralReplyKind:"greeting"},{verifiedCopyContext:{kind:"ad_opening"}}])assert.deepEqual(getBoundedReplyPolicy(normal,opts),{globalBudgetMs:8000,fallbackProviderReserveMs:1500});
+ const shorter={globalBudgetMs:4000,fallbackProviderReserveMs:800};
+ assert.deepEqual(getBoundedReplyPolicy(shorter,{replyCorrectionContext:{}}),shorter);
+ const noReserve={globalBudgetMs:30000,fallbackProviderReserveMs:0};
+ assert.deepEqual(getBoundedReplyPolicy(noReserve,{replyCorrectionContext:{}}),{globalBudgetMs:12000,fallbackProviderReserveMs:0});
 });
