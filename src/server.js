@@ -1563,6 +1563,7 @@ async function processIncomingMessage(
       {reuseVeto:naturalReplyAuthority}
     );
     let originalModelReply = null;
+    let optionalClosedTurn = false;
     let acceptedSalesDecision = null;
     let languageCheckedModelReply = null;
     let reviewCorrectionInput = null;
@@ -1935,6 +1936,10 @@ async function processIncomingMessage(
           reviewCorrectionInput={history:modelReplyHistory,options:{...replyOptions,replyLanguage:mediaLanguage,languageRequestCandidate:null,generateFirstIntro:false,isFirstMessage:false}};
         }
         acceptedSalesDecision={...languageCheckedReply,priorNonCustomer};
+        optionalClosedTurn=!languageCheckedReply.languageCorrectionFailed&&canHonorNoReply({
+          config:clinicConfig,parsed:languageCheckedReply,customerText:text,history:commercialHistory,
+          contact,isFirstMessage,keywordReason,marketingStopQuestion,bookingContext,recoveryPromptProof,urgentSafety,
+          afterWordingFailure:true});
         if(languageCheckedReply.structured===true&&!languageCheckedReply.languageCorrectionFailed&&
           ["normal","booking_ready"].includes(languageCheckedReply.outcome))
           replyOverrideAudit.acceptGeneratedText(languageCheckedModelReply);
@@ -4815,7 +4820,12 @@ async function processIncomingMessage(
         }});
       if(!chosen.reply){
         if(canSendAutomatedReply&& !canSendAutomatedReply())return {wasFirstMessage,keywordReason};
-        if(replyOverrideAudit.correctionReasons().includes("supersededOptionalAppointmentInvite")){
+        if(replyOverrideAudit.correctionReasons().includes("supersededOptionalAppointmentInvite")||
+          (optionalClosedTurn&&!approvedPricingDecision&&!flagged&&!reviewRequired&&!bookingReady&&!priceQuery&&!packageQuery&&!serviceQuery&&
+            !reviewContinuationTextOnly&&!fixedAdFirstReply&&!rm68CampaignContinuationTextOnly&&!details?.appointmentScheduling&&
+            !details?.appointmentProposal&&!details?.appointmentPreference&&!details?.appointmentIntent&&
+            !contact.needs_attention&&!hasClinicalMediaRisk(text)&&!isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text))){
+          if(optionalClosedTurn)replyOverrideAudit.note("verified_social_closure_after_wording_hold");
           replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"no_reply"});
           return {wasFirstMessage,keywordReason};
         }
