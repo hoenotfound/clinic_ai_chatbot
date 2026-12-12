@@ -4618,7 +4618,8 @@ async function processIncomingMessage(
       const priceDecision=approvedPricingDecision?.prices?.length?approvedPricingDecision:null;
       const expectedQuote=priceDecision?finalApprovedQuoteStatus(reference,priceDecision,quoteContext):null;
       const livePrice=priceDecision&&approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now());
-      const mixedPriceLocation=require("./utils/verifiedPricingBusinessFacts").splitPriceLocationQuestion(text);
+      const mixedPriceLocation=priceDecision?.source==="meta_ad"
+        ?require("./utils/verifiedPricingBusinessFacts").splitPriceLocationQuestion(text):null;
       const locationFacts=confirmedSingleBranchLocationAnswer({customerText:mixedPriceLocation?.locationText||text,branches:clinicConfig.branches,
         language:mediaLanguage,resolvedLanguage:mediaLanguage,omitInvitation:true});
       const hoursFacts=confirmedBusinessHoursAnswer({customerText:text,hours:clinicConfig.hours,language:mediaLanguage});
@@ -4718,7 +4719,17 @@ async function processIncomingMessage(
           // not just a numerically correct quote that omits the address.
           if(mixedPriceLocation&&priceDecision&&locationFacts){
             const complete=verifiedPriceFallback();
-            return Boolean(complete&&require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(draft,complete,mediaLanguage));
+            if(!complete)return false;
+            const equivalent=require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent;
+            if(equivalent(draft,complete,mediaLanguage))return true;
+            // Allow either fact order and the existing independently
+            // validated natural address wording, not only the fallback copy.
+            const paragraphs=String(draft||"").trim().split(/\r?\n[ \t]*\r?\n/u);
+            const quote=complete.split("\n\n")[0];
+            if(paragraphs.length!==2)return false;
+            const addressIndex=paragraphs.findIndex(part=>verifyLocationDraft(part,locationFacts,
+              {allowNeutralCourtesy:true})==="verified_address_only");
+            return addressIndex>=0&&equivalent(paragraphs[1-addressIndex],quote,mediaLanguage);
           }
           if(draft===reference)return true;
           if(replyOverrideAudit.correctionReasons().includes("supersededOptionalAppointmentInvite"))return false;

@@ -1077,7 +1077,7 @@ test("actual server final wording boundary holds backend output and never bypass
   const turn=(role,content,seconds,extra={})=>({role,content,pricingCreatedAtMs:now-seconds*1000,
     ...(role==="assistant"?{pricingDeliveredBotMessage:true}:{}),...extra});
   const welcome="Hi～想了解 Neutro Sense TCM 3D 小颜术，可以 WhatsApp 跟进我和发相关优惠～";
-  const commercialHistory=facialCase==="returning"?[
+  const commercialHistory=facialCase==="ad"?[turn("user",currentText,0)]:facialCase==="returning"?[
     turn("user",welcome,73579),turn("assistant","你是对我们的 3D 小颜术有兴趣对吗～想问下，你比较在意大小脸、下颌线，还是整体脸型轮廓呢？",73576),
     turn("assistant","这个是我们顾客完成【3D小颜术】后的 Before & After ❣️",73575,{verifiedOutboundImageUrl:facts.resultMedia[0].items[0].imageUrl}),
     turn("assistant","再给你看一个顾客【3D小颜术】护理后的 Before & After 😊",73572,{verifiedOutboundImageUrl:facts.resultMedia[0].items[1].imageUrl}),
@@ -1100,23 +1100,30 @@ test("actual server final wording boundary holds backend output and never bypass
   let decision={type:"price",treatment,source:"customer_delivered_result_price",directDeliveredPriceReference:true,clarifiedPriceService:treatment,prices};
   if(facialCase){
     const input={...facts,promotions:approvalPromotions,customerText:currentText,conversationHistory:commercialHistory,
-      modelIntent,now,allowOfferEnquiries:true,allowReturningTrialPrice:true};
+      modelIntent,now,allowOfferEnquiries:true,allowReturningTrialPrice:true,
+      allowVerifiedAdPricing:true,metaAdContext:facialCase==="ad"?{
+        serviceHint:treatment,serviceHintSource:"creative",headline:"3D 小颜术",body:"了解 3D 小颜术",
+        attributedAt:new Date(now-1000).toISOString()}:null};
     // The exact sources selected by the two production traces are replayed.
     // Independently run both current-turn resolvers and the real approval gate.
     const candidate=facialCase==="returning"
       ?require("../src/utils/shadowPriceException").resolveShadowPriceException(input)
+      :facialCase==="ad"?require("../src/utils/aiPricingIntentDecision").resolveAiPricingDecision({...input,priceQuery:true,treatment})
       :require("../src/utils/aiPricingIntentDecision").resolveModelLedPricingDecision(input);
-    assert.equal(candidate?.source,facialCase==="returning"?"customer_returning_treatment_price":"model_led_customer_context",currentText);
+    assert.equal(candidate?.source,facialCase==="returning"?"customer_returning_treatment_price":facialCase==="ad"?"meta_ad":"model_led_customer_context",currentText);
     const checked=require("../src/utils/approvedPricingDecision").resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate});
     assert.equal(checked.reason,"approved",currentText);
     decision=checked.decision;
     assert.equal(decision.sharedOfferKey,"neutro-facial-xmas-cny-2026-2027");
   }else decision.packageTermsSnapshot=mediaAuthority.approvedPackageTermsSnapshot(decision,approvalPromotions);
-  const reference=verified?verifiedPrice.ensureVerifiedPriceReply({...facts,promotions:approvalPromotions,customerText:currentText,conversationHistory:commercialHistory,reply:treatment,treatment,pricingDecision:decision,priceRequested:true,priceOnlyResponse:true,language,aiFirstReplyAuthority:true}).reply:reply;
+  let reference=verified?verifiedPrice.ensureVerifiedPriceReply({...facts,promotions:approvalPromotions,customerText:currentText,conversationHistory:commercialHistory,reply:treatment,treatment,pricingDecision:decision,priceRequested:true,priceOnlyResponse:true,language,aiFirstReplyAuthority:true}).reply:reply;
+  const business=require("../src/utils/verifiedPricingBusinessFacts");
+  const branches=facialCase==="ad"?[{name:"Petaling Jaya (PJ)",address:"C-12-6, Dataran 3 Two Business Centre, Jalan 19, Section 19/1, 46300 Petaling Jaya, Selangor"}]:[];
+  if(facialCase==="ad")reference=business.appendRequestedBusinessFacts({customerText:currentText,reply:reference,branches,language});
   const original="脉冲波调理 的首次体验价格是 RM388 😊";
   if(authored)audit.modelText(reference);
   if(modelCandidate)audit.modelText(original);
-  const config={...facts,businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:mode};
+  const config={...facts,branches,businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:mode};
   const ctx={naturalReplyAuthority:true,flagged:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,
    reply:changedReference?reference+" 不限次数":wrongPrice?reference.replace(expectedAmount,"RM999"):wrongTrial?treatment+"目前价格是 "+expectedAmount:equivalent?original:reference,languageCheckedModelReply:modelCandidate?original:null,clinicConfig:config,approvedPricingDecision:verified?decision:stale?{treatment:"脉冲波调理",prices:[{name:"Main offer",price:"RM388"}]}:null,fixedAdFirstReply:exception?{reply}:null,
    finalApprovedQuoteStatus:verified?require("../src/utils/finalPricingMediaAuthority").finalApprovedQuoteStatus:()=> "safe_unquoted",approvedPackagePricesCurrent:verified?mediaAuthority.approvedPackagePricesCurrent:()=>false,bookingReady:false,twoTreatmentQuote:null,
@@ -1131,8 +1138,9 @@ test("actual server final wording boundary holds backend output and never bypass
    parseAiReplyResult:x=>x,finalizeModelOwnedWording:authority.finalizeModelOwnedWording,
    require:path=>require(path.replace("./utils/","../src/utils/")),replyOverrideAudit:audit,mediaLanguage:verified?language:"en",channel,
    text:verified?currentText:"How much?",contact:{id:5,whatsapp_sender_id:senderId},savedInbound:{id:42},details:null,appointmentTurnContext:null,history:commercialHistory,commercialHistory,reviewCorrectionInput:null,
-   confirmedSingleBranchLocationAnswer:()=>null,confirmedBusinessHoursAnswer:()=>null,
-   reviewContinuationTextOnly:false,verifiedPricingNonPriceGuidance:null,pelvicPackageComparison:null,comboOfferDecision:null,repeatVisitPriceReply:null,isBusinessLocationQuestion:()=>false,
+   confirmedSingleBranchLocationAnswer:facialCase==="ad"?business.confirmedSingleBranchLocationAnswer:()=>null,confirmedBusinessHoursAnswer:()=>null,
+   verifyLocationDraft:business.verifyLocationDraft,
+   reviewContinuationTextOnly:false,verifiedPricingNonPriceGuidance:null,pelvicPackageComparison:null,comboOfferDecision:null,repeatVisitPriceReply:null,isBusinessLocationQuestion:facialCase==="ad"?business.isBusinessLocationQuestion:()=>false,
    naturalAppointmentReplyConflict:()=>null,unsupportedSlotLimitClaim:()=>false,validatedOrdinaryQuote:null,
    verifiedUnquotedPricingReply:null,originalModelReply:null,wasFirstMessage:false,
    contactsRepo:{setAiReviewAttention:async()=>{reviews++;return recorded?{ai_review_id:1}:null;}}};
@@ -1250,6 +1258,21 @@ test("actual server final wording boundary holds backend output and never bypass
      }
    }
  }finally{runtimeConfig.trustAdminConfiguredContent=oldTrust;}
+ // First inbound from a verified facial ad: provider timeout must answer
+ // BOTH questions, not simply emit a price or a welcome.
+ for(const mode of ["observe","enabled"]){
+   const options={verified:true,semantic:true,facialCase:"ad",
+     customerText:"Where is your location ?\nHow much per section ?",language:"en",mode};
+   const recovered=await run(options);
+   assert.match(recovered.result.reply,/3D \+ 9D.*RM488/u);
+   assert.match(recovered.result.reply,/C-12-6, Dataran 3 Two Business Centre/u);
+   assert.equal(recovered.reviews,0);
+   const plan=recovered.mediaAuthority.finalizePricingMediaAuthority({...recovered.facts,
+     authorityRequired:true,approvedDecision:recovered.decision,reply:recovered.result.reply,naturalReplyAuthority:true});
+   assert.equal(plan.quoteStatus,"quoted");assert.equal(plan.solicitedPricing,true);
+   const cancelled=await run({...options,takeover:true});
+   assert.equal(cancelled.result.reply,undefined);
+ }
  for(const mode of ["observe","enabled"]){
    for(const options of [{},{equivalent:true},{correctionExhausted:true}]){
      const recovered=await run({verified:true,mode,...options});
