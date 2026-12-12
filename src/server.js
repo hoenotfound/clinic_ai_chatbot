@@ -4632,19 +4632,17 @@ async function processIncomingMessage(
         !fixedAdFirstReply&&!verifiedPricingNonPriceGuidance&&!locationFacts&&!hoursFacts&&
         !isBusinessLocationQuestion(text)&&!require("./utils/verifiedPricingBusinessFacts").standaloneBusinessHoursQuestion(text)&&
         !hasClinicalMediaRisk(text)&&!isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text));
-      // The selected pricing authority already validates current customer intent
-      // and treatment/package identity. Do not require a second exact phrase
-      // match for a normal structured price enquiry. Retain the standalone
-      // path for independently approved legacy requests.
-      const currentModelPriceIntent=typeof modelPricingIntent==="undefined"?null:modelPricingIntent;
-      const verifiedCurrentAmountRequest=Boolean(aiPricingMode==="enabled"&&priceDecision&&
-        currentModelPriceIntent?.structured===true&&currentModelPriceIntent.outcome==="normal"&&
-        currentModelPriceIntent.priceQuery===true&&currentModelPriceIntent.packageQuery!==true&&
-        currentModelPriceIntent.pricingStage!=="subsequent_session"&&currentModelPriceIntent.promotionOption==null&&
-        (!currentModelPriceIntent.treatment||currentModelPriceIntent.treatment===priceDecision.treatment)&&
-        require("./utils/aiPricingIntentDecision").hasCustomerRequestedPriceReply({
-          customerText:text,pricingDecision:priceDecision,
-          allowOfferEnquiries:clinicConfig.aiPricingOfferEnquiriesEnabled===true}));
+      // Only the upstream approved current-turn price decision supplies
+      // commercial authority. The live priceQuery flag can still revoke
+      // permission after approval (review, booking or other later veto).
+      // Do not re-read the model's raw package, treatment or intent fields.
+      const approvedOrdinaryRequest=Boolean(aiPricingMode==="enabled"&&priceDecision?.type==="price"&&
+        priceQuery&& !["customer_concern_both","confirmed_prior_quote"].includes(priceDecision.source));
+      const assessmentEnabled=clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true;
+      const assessmentUtil=require("./utils/complimentaryAssessmentExperience");
+      const requiredAssessment=Boolean(priceDecision&&assessmentEnabled&&
+        assessmentUtil.verifiedRoutineAssessmentPriceService({customerText:text,conversationHistory:commercialHistory,
+          services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,enabled:true})===priceDecision.treatment);
       // The approved current-turn decision is the fact contract. The prior
       // draft is evidence of neither the price nor the wording required to
       // recover it. Record bounded reason codes, never customer/model text.
@@ -4654,7 +4652,7 @@ async function processIncomingMessage(
       };
       const configuredOrdinaryPrice=()=>{
         const mixed=Boolean(mixedPriceLocation&&locationFacts&&priceDecision?.source==="meta_ad"&&
-          verifiedCurrentAmountRequest);
+          approvedOrdinaryRequest);
         if(!priceDecision)return null;
         const unavailable=reason=>{priceReject(reason);return null;};
         if(!livePrice||!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now()))
@@ -4670,7 +4668,10 @@ async function processIncomingMessage(
           unresolvedAssessmentPrice||details?.appointmentScheduling||details?.appointmentProposal||details?.appointmentPreference||
           replyOverrideAudit.correctionReasons().includes("supersededOptionalAppointmentInvite"))
           return unavailable("protected_action_or_quote");
-        if(!verifiedCurrentAmountRequest&&!require("./utils/customerEnquiryEvidence").isStandalonePriceQuestion(text))
+        // Preserve the prior legacy standalone path, but never broaden
+        // ambiguous concern/previous-quote special decisions here.
+        if(["customer_concern_both","confirmed_prior_quote"].includes(priceDecision.source)||
+          (!approvedOrdinaryRequest&&!require("./utils/customerEnquiryEvidence").isStandalonePriceQuestion(text)))
           return unavailable("request_not_verified");
         if(verifiedPricingNonPriceGuidance||(!mixed&&locationFacts)||hoursFacts||
           (!mixed&&require("./utils/verifiedPriceReply").hasAdditionalPriceFallbackQuestion(text))||
@@ -4679,10 +4680,12 @@ async function processIncomingMessage(
         const configured=ensureVerifiedPriceReply({...quoteContext,customerText:mixed?mixedPriceLocation.priceText:text,
           reply:priceDecision.treatment,treatment:priceDecision.treatment,pricingDecision:priceDecision,
           priceRequested:true,priceOnlyResponse:true,resultMedia:clinicConfig.resultMedia,
-          conversationHistory:commercialHistory,language:mediaLanguage,aiFirstReplyAuthority:true}).reply;
-        if(finalApprovedQuoteStatus(configured,priceDecision,quoteContext)!=="quoted")
+          conversationHistory:commercialHistory,language:mediaLanguage,aiFirstReplyAuthority:true,
+          complimentaryAssessmentExperienceEnabled:assessmentEnabled}).reply;
+        const complete=requiredAssessment?[configured,assessmentUtil.complimentaryAssessmentPriceNote(mediaLanguage)].join("\n\n"):configured;
+        if(finalApprovedQuoteStatus(complete,priceDecision,quoteContext)!=="quoted")
           return unavailable("configured_quote_invalid");
-        return {configured,mixed};
+        return {configured:complete,mixed};
       };
       const verifiedPriceFallback=()=>{
         const verified=configuredOrdinaryPrice();
@@ -4694,6 +4697,14 @@ async function processIncomingMessage(
       const matchesOrdinaryPrice=(value,configured)=>{
         if(finalApprovedQuoteStatus(value,priceDecision,quoteContext)!=="quoted")return false;
         const {verifiedRoutineEquivalent,comboDraftMatches}=require("./utils/verifiedSpecialReply");
+        if(verifiedRoutineEquivalent(value,configured,mediaLanguage))return true;
+        // Separate verified assessment sentences from the paid quote. This
+        // does not make the paid treatment free or authorize a new action.
+        const priceUtil=require("./utils/verifiedPriceReply");
+        const split=value=>priceUtil.splitVerifiedAssessmentPriceClauses(value,mediaLanguage,assessmentEnabled);
+        const actual=split(value),expected=split(configured);
+        if(!actual||!expected||(requiredAssessment&&!actual.hasAssessment))return false;
+        value=actual.priceText;configured=expected.priceText;
         if(verifiedRoutineEquivalent(value,configured,mediaLanguage))return true;
         const shared=require("./utils/verifiedPriceReply").verifiedSharedFacialOffer(clinicConfig.promotions);
         if(shared&&shared.services.includes(priceDecision.treatment))
@@ -4744,7 +4755,8 @@ async function processIncomingMessage(
             // the upstream fact/action guards. Independent recovery must not
             // impose a new wording whitelist on normal accepted replies.
             if(!ordinary.mixed&&draft===reference&&expectedQuote==="quoted"&&
-              replyOverrideAudit.modelAuthored(draft))return true;
+              replyOverrideAudit.modelAuthored(draft)&&
+              (!requiredAssessment||require("./utils/verifiedPriceReply").splitVerifiedAssessmentPriceClauses(draft,mediaLanguage,assessmentEnabled)?.hasAssessment))return true;
             const valid=ordinary.mixed
               ?require("./utils/verifiedPricingBusinessFacts").verifyMixedPriceLocationDraft(
                 draft,locationFacts,value=>matchesOrdinaryPrice(value,ordinary.configured))

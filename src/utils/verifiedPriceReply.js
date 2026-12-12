@@ -415,6 +415,16 @@ function hasOnlyVerifiedComplimentaryAssessmentClaims(reply,language,enabled){
   return claims.length>0 && claims.every(clause=>verifiedComplimentaryAssessmentInvitation(clause,language)) &&
     clauses.filter(clause=>!hasComplimentaryPriceClaim(clause)).every(clause=>isSafeUnquotedReply(clause));
 }
+// Extract only complete, independently verified assessment statements.
+ // Leave every other clause in the paid quote for its existing validator
+ // (including shared BUY 1 FREE 1 terms). No money-bearing clause is stripped.
+function splitVerifiedAssessmentPriceClauses(reply,language,enabled){
+  const clauses=String(reply||"").split(/\n+|(?<=[。！？!?])\s*|(?<=\.)\s+/u).map(s=>s.trim()).filter(Boolean);
+  const assessment=clauses.filter(clause=>verifiedComplimentaryAssessmentInvitation(clause,language));
+  if(assessment.length&&enabled!==true)return null;
+  const priceText=clauses.filter(clause=>!assessment.includes(clause)).join("\n");
+  return priceText?{priceText,hasAssessment:assessment.length>0}:null;
+}
 // An accepted neutral reply need not repeat all approved prices before the
 // already-authorized artwork can be selected. Never bypass mismatch for
 // an actual monetary, free, offer or unconfirmed-delivery claim.
@@ -1248,4 +1258,4 @@ function guardUnfulfilledPriceQuote(reply,language="zh",{validateMediaPromise=fa
   return {...quote,mediaChanged:media.changed,afterMediaReply};
 }
 
-module.exports = { verifiedPendingPriceAcknowledgment, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, hasAdditionalPriceFallbackQuestion, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
+module.exports = { verifiedPendingPriceAcknowledgment, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, splitVerifiedAssessmentPriceClauses, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, hasAdditionalPriceFallbackQuestion, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
