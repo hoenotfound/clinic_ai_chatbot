@@ -93,7 +93,7 @@ const { isUnanswerableCustomerReply, isIncompleteAnswer } = require("./utils/aiS
 const {recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,resolveReviewAcknowledgement,canHonorNoReply,salesFollowUpIntent,persistSalesFollowUpIntent,createReplyOverrideAudit,createClinicalReviewEvidenceReader,modelOwnedOutgoingDecision,finalizeModelOwnedWording}=require("./utils/neutroAiReplyAuthority");
 const { resolveNeutroFacialDeviceReview } = require("./utils/neutroFacialDeviceReview");
 const { isSimpleGreeting, safeGreetingReply } = require("./utils/simpleGreetingReviewRecovery");
-const { planNeutroReviewContinuation, nonUrgentUrinaryAcknowledgement } =
+const { planNeutroReviewContinuation, canDiscussUrinaryCare } =
   require("./utils/neutroReviewContinuation");
 const {
   resolveResultMediaForReply,
@@ -2026,23 +2026,33 @@ async function processIncomingMessage(
         clinicalAcknowledgement = null;
       }
 
-      // A confirmed urinary-leakage report needs staff clinical review even
-      // when the model incorrectly returned a normal or information outcome.
-      // Genuine urgent events and explicit staff ownership remain separate.
+      // Urinary leakage is a consultation concern, not automatic clearance
+      // or a reason to replace the model's wording. A safe general discussion
+      // is text-only; genuine clinical uncertainty still needs review.
       if (clinicConfig.businessType === "tcm_clinic" &&
           isUrinaryLeakageConcern(text) && !keywordReason && !urgentSafety &&
           !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text) &&
           (!flagged || reviewRequired)) {
-        flagged = true;
-        reviewRequired = true;
-        reviewType = "clinical";
-        bookingReady = false;
-        priceQuery = false;
-        packageQuery = false;
+        const ordinaryDiscussion = naturalReplyAuthority && !flagged && !reviewRequired &&
+          modelPricingIntent?.structured === true && modelPricingIntent.outcome === "normal" &&
+          !bookingReady && !priceQuery && !packageQuery &&
+          !details?.appointmentScheduling && !details?.appointmentProposal && !details?.appointmentPreference &&
+          canDiscussUrinaryCare({customerText:text,reply:aiReply,language:mediaLanguage});
+        if (!ordinaryDiscussion) {
+          flagged = true;
+          reviewRequired = true;
+          reviewType = "clinical";
+          bookingReady = false;
+          priceQuery = false;
+          packageQuery = false;
+          clinicalAcknowledgement = null;
+        } else {
+          // A general symptom discussion never authorises media or actions.
+          reviewContinuationTextOnly = true;
+        }
         serviceQuery = false;
         serviceQuerySource = null;
         details = null;
-        clinicalAcknowledgement = null;
       }
 
       // A model can miss a clear complaint, refund or legal escalation.
@@ -3568,9 +3578,9 @@ async function processIncomingMessage(
       }
     }
 
-    // A non-urgent urinary symptom merits one staff review, not complete
-    // silence. Use fixed non-diagnostic copy; never trust generated medical
-    // reassurance or mark the clinical review as resolved.
+    // A non-urgent urinary symptom merits one staff review when clinical
+    // uncertainty remains; use the shared model-owned acknowledgement path.
+    // The existing breast-specific safety acknowledgement is unchanged.
     if (flagged && reviewRequired && reviewType === "clinical" &&
         !clinicalAcknowledgement && !keywordReason && !urgentSafety &&
         !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text) &&
@@ -3582,7 +3592,7 @@ async function processIncomingMessage(
           : mediaLanguage === "en"
             ? "For a breast lump or nodule, we cannot confirm whether the RM68 care is suitable through chat. Please seek a medical evaluation first. Our staff will review your enquiry. 💚"
             : "关于乳房结节或肿块，我们不能仅通过聊天判断是否适合 RM68 护理。建议先由医生检查，我们也会请工作人员跟进您的咨询。💚")
-        : nonUrgentUrinaryAcknowledgement(text, mediaLanguage);
+        : null;
     }
 
     // An unverified screening capability requires a staff answer. Send a
@@ -3831,7 +3841,7 @@ async function processIncomingMessage(
           modelPricingIntent.outcome==="review_required" &&
           modelPricingIntent.reviewType===category && !languageReviewRequired;
         const specialtySafety=category==="clinical" &&
-          (isBreastLumpConcern(text) || rm68ClinicalConcern || isUrinaryLeakageConcern(text));
+          (isBreastLumpConcern(text) || rm68ClinicalConcern);
         // An ordinary information review is not mandatory safety copy.
         // Do not prepend a scripted acknowledgement to a valid model reply.
         const requiredSafetyText=(specialtySafety||(!modelOwnedWording&&category==="information"))?clinicalAcknowledgement:null;
@@ -3865,7 +3875,7 @@ async function processIncomingMessage(
       if(naturalReplyAuthority && clinicalAcknowledgement &&
         modelOwnedOutgoingDecision({config:clinicConfig,audit:replyOverrideAudit,reply:clinicalAcknowledgement,
           language:mediaLanguage,exception:Boolean(urgentSafety||keywordReason||isActiveSafetyConcern(text)||
-            (category==="clinical"&&(isBreastLumpConcern(text)||rm68ClinicalConcern||isUrinaryLeakageConcern(text))))})==="hold"){
+            (category==="clinical"&&(isBreastLumpConcern(text)||rm68ClinicalConcern))))})==="hold"){
         clinicalAcknowledgement=null;
         replyOverrideAudit.note("review_non_model_wording_held");
       }
@@ -4737,6 +4747,8 @@ async function processIncomingMessage(
           requiresInformationReview:staleOrdinaryQuote},
         validate:draft=>{
           // Validate the actual outgoing text, not its authorship marker.
+          if(isUrinaryLeakageConcern(text)&&!canDiscussUrinaryCare({customerText:text,reply:draft,language:mediaLanguage}))
+            return priceReject("draft_urinary_clinical_boundary");
           if(require("./utils/aiSilentReviewPolicy").isIncompleteAnswer(draft,text))return priceReject("draft_incomplete");
           if(naturalAppointmentReplyConflict(draft,appointmentTurnContext,details||{})||
             unsupportedSlotLimitClaim(draft,text,(Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),new Date(savedInbound.created_at||Date.now())))return priceReject("draft_appointment_conflict");

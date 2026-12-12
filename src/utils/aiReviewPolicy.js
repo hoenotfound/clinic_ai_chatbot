@@ -119,6 +119,15 @@ function hasClinicalMediaRisk(customerText) {
     Boolean(checkKeywordTriggers(value));
 }
 
+// Only omit the recognised urinary phrase to check for a separate risk.
+// The existing media/follow-up detector continues to recognise leakage.
+function hasOtherUrinaryClinicalRisk(customerText) {
+  const rest=String(customerText||"").normalize("NFKC").replace(
+    new RegExp(URINARY_LEAKAGE_CONCERN.source,"giu")," ");
+  return hasClinicalMediaRisk(rest) ||
+    /(?:突然|新出现|新出現|麻木|无力|無力|尿不出|排尿困难|排尿困難|子宫下垂|子宮下垂|发烧|發燒|血尿|出血|\b(?:sudden|new onset|numbness|weakness|retention|unable to urinate|blood in urine|fever|prolapse|bleeding|kebas|lemah|demam|darah|tidak boleh kencing)\b)/iu.test(rest);
+}
+
 // Never trust an unsupported/unclear category as permission for unsolicited
 // sales automation. Allow informational follow-ups only for clear admin queries.
 function categorizeAiReview(customerText, proposedCategory,{trustStructuredInformation=false}={}) {
@@ -204,6 +213,7 @@ function clinicalFollowUpAnchorAllowedSql(alias="c", inboundAlias="inbound") {
 module.exports = {
   isUrinaryLeakageConcern,
   isBreastLumpConcern,
+  hasOtherUrinaryClinicalRisk,
   categorizeAiReview,
   hasClinicalMediaRisk,
   followUpAttentionAllowedSql,

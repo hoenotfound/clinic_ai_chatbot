@@ -149,3 +149,11 @@ test("Neutro AI-led prompt does not infer individual postpartum recovery from el
   assert.match(prompt,/Use clinical review for actual recovery\/safety questions, not routine wellness enquiries/);
  }
 });
+
+test("reviewed urinary policy retains medical evaluation and distinguishes consultation from treatment",()=>{
+  const g=proposal.guardrails.join("\n"), e=proposal.triggers.join("\n");
+  assert.match(g,/Urinary leakage.*medical evaluation/);
+  assert.match(g,/Never claim manual pelvic care or Package A\/B improves or treats incontinence/);
+  assert.match(e,/do not hand off solely for mentioning leakage/);
+  assert.match(e,/personal suitability.*appropriate medical review/);
+});
