@@ -14,6 +14,14 @@ function httpDatabaseActivitySource(req = {}) {
   }
   if (path === "/meta-webhook") return "HTTP Meta webhook";
   if (path === "/api/conversations") return "HTTP Inbox list";
+  if (path === "/api/conversations/events") return "HTTP Inbox realtime";
+  if (path === "/api/conversations/page" || path === "/api/conversations/directory-search") return "HTTP Inbox list";
+  if (/^\/api\/conversations\/\d+\/summary\/?$/.test(path)) return "HTTP Inbox summary";
+  if (/^\/api\/conversations\/\d+\/attribution\/?$/.test(path)) return "HTTP Inbox attribution";
+  if (/^\/api\/conversations\/\d+\/messages\/delivery-statuses\/?$/.test(path)) return "HTTP Inbox delivery status";
+  if (/^\/api\/conversations\/\d+\/messages(?:\/updates)?\/?$/.test(path) &&
+      (req.method === "GET" || req.method === "HEAD")) return "HTTP Inbox thread";
+  if (/^\/api\/conversations\/\d+\/messages\/\d+\/media\/?$/.test(path)) return "HTTP Inbox media";
   if (path.startsWith("/api/conversations/")) return "HTTP Inbox detail";
   if (path === "/api/pipeline" || path.startsWith("/api/pipeline/") ||
       path === "/api/sales-follow-up" || path.startsWith("/api/sales-follow-up/")) {
