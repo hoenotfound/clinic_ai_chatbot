@@ -29,6 +29,8 @@ const SAFE_POOL_SOURCES = new Set([
   "HTTP Inbox media",
   "Inbox contact summary",
   "Inbox page secondary eligibility",
+  "Inbox page index",
+  "Inbox page hydration",
   "HTTP pipeline API",
   "HTTP configuration API",
   "HTTP auth API",
@@ -71,10 +73,20 @@ function summarizePoolActivity(snapshot = {}) {
     }
     totals.set(source, item);
   }
-  const bySource = [...totals.values()]
-    .sort((a, b) => b.last15Minutes - a.last15Minutes ||
-      b.last5Minutes - a.last5Minutes || b.acquiredTotal - a.acquiredTotal)
-    .slice(0, 16);
+  const sortSources = (a,b) => b.last15Minutes - a.last15Minutes ||
+    b.last5Minutes - a.last5Minutes || b.acquiredTotal - a.acquiredTotal;
+  let bySource = [...totals.values()].sort(sortSources);
+  if (bySource.length > 32) {
+    // Reserve one row for unknown and lower-volume categories. All three
+    // counters remain reconcilable even if more than 32 sources are active.
+    const named = bySource.filter(row=>row.source!=="other");
+    const other = {...(totals.get("other") || {source:"other",last5Minutes:0,
+      last15Minutes:0,acquiredTotal:0})};
+    for (const row of named.slice(31)) {
+      for (const key of ["last5Minutes","last15Minutes","acquiredTotal"]) other[key]+=row[key];
+    }
+    bySource=[...named.slice(0,31),other].sort(sortSources);
+  }
   return {
     acquiredTotal: safeCount(snapshot.acquiredTotal),
     connectedTotal: safeCount(snapshot.connectedTotal),
