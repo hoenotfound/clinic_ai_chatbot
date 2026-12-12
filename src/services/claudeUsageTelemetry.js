@@ -45,7 +45,12 @@ function claudeFailureUsageEvent(error, {
   contactId = null,
   leadId = null,
   latencyMs = null,
+  signal = null,
 } = {}) {
+  // A fetch implementation may obscure the typed router deadline behind
+  // a generic network error. Only the router's explicit timeout is proof.
+  const reason=signal?.aborted?signal.reason:null;
+  if(reason?.code==="AI_TIMEOUT")error=reason;
   const code = String(error?.code || error?.name || "").toLowerCase();
   const aborted = /abort|timeout/.test(code) || error?.cause?.name === "AbortError";
   return {
@@ -80,11 +85,7 @@ async function trackClaudeRequest(operation, options = {}) {
     recordClaudeUsage(response, { ...options, latencyMs: Date.now() - startedAt });
     return response;
   } catch (error) {
-    // The routing timer owns the deadline. Some fetch implementations return
-    // a generic abort/network error rather than the signal's typed reason.
-    const reason=options.signal?.aborted?options.signal.reason:null;
-    const failure=reason?.code==="AI_TIMEOUT"?reason:error;
-    recordClaudeFailure(failure, { ...options, latencyMs: Date.now() - startedAt });
+    recordClaudeFailure(error, { ...options, latencyMs: Date.now() - startedAt });
     throw error;
   }
 }
