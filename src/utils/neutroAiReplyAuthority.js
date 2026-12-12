@@ -769,7 +769,7 @@ function validWordingCorrection(parsed,authorized){
   return true;
 }
 async function finalizeModelOwnedWording({config,audit,reply,language,exception=false,
-  candidate,canSend,getReply,parseReply,customerText,contactId,channel,validate,history,replyOptions,correctionContext,authorizedActions,verifiedFallback}={}){
+  candidate,canSend,getReply,parseReply,customerText,contactId,channel,validate,history,replyOptions,correctionContext,authorizedActions,verifiedFallback,optionalReply=false}={}){
   const source=modelOwnedOutgoingDecision({config,audit,reply,language,exception});
   if(source==="legacy")return {reply,source};
   if(resolveAiReplyAuthorityMode(config)==="observe")audit?.note?.("final_model_authority_observed_"+source);
@@ -799,6 +799,7 @@ async function finalizeModelOwnedWording({config,audit,reply,language,exception=
     }
     return {reply:null,source:"staff_review_no_safe_model"};
   };
+  if(optionalReply)return noSafeModel();
   if(!usesNaturalReplyAuthority(config)||String(reply||"").length>1800||
     audit?.modelCallCount?.()>=2||typeof getReply!=="function"||
     typeof parseReply!=="function"||typeof validate!=="function"||
