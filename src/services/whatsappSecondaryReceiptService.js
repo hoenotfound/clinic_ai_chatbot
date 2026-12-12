@@ -10,6 +10,7 @@ const { automatedSecondaryReceiptDoesNotChangeEligibility } =
   require("../utils/secondaryFollowUpReceiptPolicy");
 const {createSecondaryReceiptWakeProof}=require("../utils/secondaryReceiptWakeProof");
 const receiptWakeProof=createSecondaryReceiptWakeProof();
+const {recordSecondaryReceiptDecision}=require("../utils/refreshWakeDiagnostics");
 
 // Real Meta WAMIDs may use Base64 characters and up to two trailing padding =.
 // Never accept embedded padding, arbitrary symbols or an unbounded ID.
@@ -836,7 +837,8 @@ async function recordSignedSecondaryStatusBatch({
             scope:verifiedScope, env,
           });
         wakeProof.publish({message,scope:verifiedScope,env,direct:direct && ordinaryBatch},
-          repeatDelivery=>realtimeEvents.publish("conversation_changed", {
+          (repeatDelivery,decision)=>{
+          realtimeEvents.publish("conversation_changed", {
           ...verifiedScope,
           contactId: message.contact_id,
           messageId: message.id,
@@ -845,7 +847,11 @@ async function recordSignedSecondaryStatusBatch({
           whatsappMessageId: message.whatsapp_message_id,
           ...(followUpStateUnchanged || repeatDelivery ? {followUpStateUnchanged:true} : {}),
           reason: "delivery_status",
-        }));
+        });
+          // Only fixed aggregate labels; telemetry must not affect publication.
+          try { recordSecondaryReceiptDecision(decision,
+            followUpStateUnchanged || repeatDelivery ? "skip" : "wake"); } catch (_) {}
+        });
       } catch { /* Realtime is best effort after durable Meta receipt. */ }
     }
     return {

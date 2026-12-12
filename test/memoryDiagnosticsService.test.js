@@ -160,3 +160,25 @@ test("pool telemetry allows only literal known source names and bounds untrusted
   assert.doesNotMatch(JSON.stringify(data), /60123456789|private|token|secret/);
   assert.equal(memory.summarizePoolActivity({ acquiredTotal: -1 }).acquiredTotal, null);
 });
+
+ test("expanded pool report preserves every counter when more than 32 categories exist",()=>{
+ const labels=["unattributed","HTTP WhatsApp ingress","HTTP Meta webhook","HTTP Inbox list",
+ "HTTP Inbox detail","HTTP Inbox realtime","HTTP Inbox summary","HTTP Inbox attribution",
+ "HTTP Inbox delivery status","HTTP Inbox thread","HTTP Inbox media","Inbox contact summary",
+ "Inbox page secondary eligibility","Inbox page index","Inbox page hydration","HTTP pipeline API",
+ "HTTP configuration API","HTTP auth API","HTTP other API","HTTP promo media","HTTP health","HTTP other",
+ "Inbox full conversation list","Inbox secondary eligibility","Automated follow-up worker",
+ "Secondary WhatsApp service followup scheduler","Secondary WhatsApp marketing followup scheduler",
+ "WhatsApp extended follow-up scheduler","Staff waiting alert worker","Lead scoring worker",
+ "Meta Ads enrichment worker","Meta Ads Insights sync","Meta comment recovery worker",
+ "Inbound processing recovery","WhatsApp delivery-status recovery","private fixture"];
+ const bySource=labels.map((source,i)=>({source,acquiredTotal:i+3,last5Minutes:i,last15Minutes:i+1}));
+ const total=key=>bySource.reduce((sum,row)=>sum+row[key],0);
+ const result=memory.summarizePoolActivity({bySource,acquiredTotal:total("acquiredTotal"),
+  last5Minutes:total("last5Minutes"),last15Minutes:total("last15Minutes")});
+ assert.equal(result.bySource.length,32);
+ assert.equal(result.bySource.filter(row=>row.source==="other").length,1);
+ for(const key of ["acquiredTotal","last5Minutes","last15Minutes"])
+  assert.equal(result.bySource.reduce((sum,row)=>sum+row[key],0),result[key]);
+ assert.doesNotMatch(JSON.stringify(result),/private fixture/);
+});
