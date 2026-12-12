@@ -1205,3 +1205,59 @@ test("price-only repair does not append orphaned greeting or unrequested draft f
  const result=ensureVerifiedPriceReply({...input,treatment:decision.treatment,pricingDecision:decision,priceRequested:true,aiFirstReplyAuthority:true,preserveNaturalReply:true,language:"en",reply:"Hi!\nFor our pelvic adjustment, we have these promotional packages available:\nPackage A RM999\nIncludes pelvic adjustment and posture alignment.\nOur practitioner will first assess your posture and concerns.\nAre you looking to address any specific concerns?"});
  assert.match(result.reply,/RM388/);assert.match(result.reply,/RM268/);assert.doesNotMatch(result.reply,/RM999|Hi!|Are you looking|Includes pelvic/);assert.match(result.reply,/Our practitioner will first assess your posture and concerns\./);
 });
+
+
+test("engaged concern choice on Pulse Wave produces verified pricing without a named customer treatment",async()=>{
+ const pulse="脉冲波调理",q="什么价格呢";
+ const incident=require("./fixtures/neutroPricingIncidents20261212");
+ const history=incident.engagedHistory(now);
+ const a=args(q,pulse,{services:incident.services,serviceAliases:incident.serviceAliases,
+  promotions:[...promotions,promo(pulse,388)],conversationHistory:history});
+ for(const treatment of [pulse,null]){
+   const d=resolveModelLedPricingDecision({...a,modelIntent:{...a.modelIntent,treatment}});
+   assert.equal(d?.treatment,pulse,String(treatment));
+   assert.equal(d.prices[0].price,"RM388");
+   const approval=resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:d});
+   assert.equal(approval.reason,"approved");
+   const media=await resolvePricePromotionForReply({...a,aiPricingEnabled:true,pricingDecision:approval.decision,treatment:pulse,
+     verifiedServiceFromText:pulse,textSendSucceeded:true,contactId:1,wasPromoRecentlySent:async()=>false,hasUnconfirmedMediaDelivery:async()=>false,now:new Date(now)});
+   assert.equal(media?.packages?.length,1);
+ }
+ for(const kind of ["competing","noEngagement","unverified","clinical","wrongModel","notPrice"]){
+   const b={...a,conversationHistory:history.map(t=>({...t})),modelIntent:{...a.modelIntent}};
+   if(kind==="competing")b.conversationHistory[5].content+=" 或者我们还有骨盆调理。";
+   if(kind==="noEngagement")b.conversationHistory[6].content="谢谢";
+   if(kind==="unverified")b.conversationHistory[5].pricingDeliveredBotMessage=false;
+   if(kind==="clinical")b.conversationHistory[6].content="我怀孕了";
+   if(kind==="wrongModel")b.modelIntent.treatment="骨盆调理";
+   if(kind==="notPrice")b.customerText=b.conversationHistory.at(-1).content="多久？";
+   assert.equal(resolveModelLedPricingDecision(b),null,kind);
+ }
+});
+
+test("first-inbound two-clause ad price and location requires fresh unique creative and complete customer scope",()=>{
+ const q="Where is your location ?\nHow much per section ?",name=services[0].name;
+ const {splitPriceLocationQuestion}=require("../src/utils/verifiedPricingBusinessFacts");
+ assert.deepEqual(splitPriceLocationQuestion(q),{locationText:"Where is your location ?",priceText:"How much per section ?"});
+ const incident=require("./fixtures/neutroPricingIncidents20261212");
+ const a=args(q,name,{services:incident.services,serviceAliases:incident.serviceAliases,conversationHistory:[turn("user",q,0)],priceQuery:true,treatment:name,allowVerifiedAdPricing:true,
+  metaAdContext:incident.normalizedAd({promotions,now})});
+ assert.equal(a.metaAdContext?.serviceHint,name);
+ const d=resolveAiPricingDecision(a);
+ assert.equal(d?.source,"meta_ad");assert.equal(d.treatment,name);
+ assert.equal(resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:d}).reason,"approved");
+ for(const kind of ["noAd","expiredAd","ambiguous","untrusted","extraQuestion","deposit","notPrice","history"]){
+   const b={...a,metaAdContext:{...a.metaAdContext},conversationHistory:[...a.conversationHistory]};
+   if(kind==="noAd")b.metaAdContext=null;
+   if(kind==="expiredAd")b.metaAdContext.attributedAt=new Date(now-30*86400000).toISOString();
+   if(kind==="ambiguous")b.metaAdContext.body+=" 9D 逆龄抗衰";
+   if(kind==="untrusted")b.metaAdContext.serviceHintSource="crm";
+   if(kind==="extraQuestion")b.customerText=q+"\nDoes it hurt?";
+   if(kind==="deposit")b.customerText="Where is your location?\nHow much deposit?";
+   if(kind==="notPrice")b.customerText="Where is your location?\nHow long?";
+   if(b.customerText!==q)b.conversationHistory=[turn("user",b.customerText,0)];
+   if(kind==="history")b.conversationHistory.unshift(turn("user","9D 逆龄抗衰",1000));
+   const candidate=resolveAiPricingDecision(b);
+   assert.notEqual(candidate?.source,"meta_ad",kind);
+ }
+});
