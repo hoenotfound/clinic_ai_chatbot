@@ -1623,3 +1623,19 @@ test("clinical missing facts use customer answers, not question wording or unrel
     assert.notEqual((await run(doctorReply,[],current+" "+doctorKnown)).reply,doctorReply);
   }
 });
+
+test("verified assessment clauses are distinct from paid pricing in all supported languages",()=>{
+ const {splitVerifiedAssessmentPriceClauses}=require("../src/utils/verifiedPriceReply");
+ const {complimentaryAssessmentPriceNote}=require("../src/utils/complimentaryAssessmentExperience");
+ for(const [language,price] of [["zh","脉冲波调理 的首次体验价格是 RM388 😊"],["en","The First Trial price for Pulse Wave treatment is RM388."],["ms","Harga promosi First Trial untuk rawatan Pulse Wave: RM388."]]){
+   const note=complimentaryAssessmentPriceNote(language);
+   for(const draft of [price+"\n\n"+note,note+"\n"+price]){
+     assert.deepEqual(splitVerifiedAssessmentPriceClauses(draft,language,true),{priceText:price,hasAssessment:true});
+     assert.equal(splitVerifiedAssessmentPriceClauses(draft,language,false),null);
+   }
+   assert.deepEqual(splitVerifiedAssessmentPriceClauses(price,language,true),{priceText:price,hasAssessment:false});
+ }
+ const unsupported="脉冲波调理是免费的";
+ const value="脉冲波调理 的首次体验价格是 RM388 😊\n"+unsupported;
+ assert.deepEqual(splitVerifiedAssessmentPriceClauses(value,"zh",true),{priceText:value,hasAssessment:false});
+});

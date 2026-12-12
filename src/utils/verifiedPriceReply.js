@@ -419,10 +419,15 @@ function hasOnlyVerifiedComplimentaryAssessmentClaims(reply,language,enabled){
  // Leave every other clause in the paid quote for its existing validator
  // (including shared BUY 1 FREE 1 terms). No money-bearing clause is stripped.
 function splitVerifiedAssessmentPriceClauses(reply,language,enabled){
-  const clauses=String(reply||"").split(/\n+|(?<=[。！？!?])\s*|(?<=\.)\s+/u).map(s=>s.trim()).filter(Boolean);
-  const assessment=clauses.filter(clause=>verifiedComplimentaryAssessmentInvitation(clause,language));
+  const original=String(reply||"").trim();
+  const clauses=original.split(/\n+|(?<=[。！？!?])\s*|(?<=\.)\s+/u).map(s=>s.trim()).filter(Boolean);
+  // The configured note uses "+" in all locales. Recognize that exact
+  // fact as well as already supported natural assessment wording.
+  const normalize=value=>String(value||"").normalize("NFKC").replace(/\s+/gu," ").trim().replace(/[。.!！]+$/u,"");
+  const note=normalize(complimentaryAssessmentPriceNote(language));
+  const assessment=clauses.filter(clause=>normalize(clause)===note||verifiedComplimentaryAssessmentInvitation(clause,language));
   if(assessment.length&&enabled!==true)return null;
-  const priceText=clauses.filter(clause=>!assessment.includes(clause)).join("\n");
+  const priceText=assessment.length?clauses.filter(clause=>!assessment.includes(clause)).join("\n"):original;
   return priceText?{priceText,hasAssessment:assessment.length>0}:null;
 }
 // An accepted neutral reply need not repeat all approved prices before the
