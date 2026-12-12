@@ -416,9 +416,14 @@ function getAiReplyPolicy(env = process.env) {
 
 function getBoundedReplyPolicy(normalPolicy,options={}){
   if(options.replyCorrectionContext){
+    const previousBudgetMs=Math.min(normalPolicy.globalBudgetMs,8000);
+    const previousReserveMs=Math.min(normalPolicy.fallbackProviderReserveMs,1500);
     const globalBudgetMs=Math.min(normalPolicy.globalBudgetMs,12000);
+    // Allocate only the extra time to fallback. Never reduce the preferred
+    // provider's previous window, including when the configured cap is low.
     return {...normalPolicy,globalBudgetMs,
-      fallbackProviderReserveMs:Math.min(normalPolicy.fallbackProviderReserveMs,Math.floor(globalBudgetMs/2),6000)};
+      fallbackProviderReserveMs:Math.min(normalPolicy.fallbackProviderReserveMs,
+        previousReserveMs+globalBudgetMs-previousBudgetMs,Math.floor(globalBudgetMs/2))};
   }
   if(options.neutralReplyKind||options.verifiedCopyContext)
     return {...normalPolicy,globalBudgetMs:Math.min(normalPolicy.globalBudgetMs,8000),
