@@ -287,6 +287,7 @@ async function getReply(
     model: MODEL,
     contactId: options.contactId,
     leadId: options.leadId,
+    signal: requestControl?.signal || null,
   });
 
   if (response.stop_reason === "refusal") {
