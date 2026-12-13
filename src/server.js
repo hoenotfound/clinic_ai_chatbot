@@ -4673,8 +4673,9 @@ async function processIncomingMessage(
           return unavailable("scope_not_ordinary");
         // Named or voucher quotes need the configured terms, not just an
         // independently matched set of numbers. Keep the stricter comparator.
-        const fullPackageTerms=named||prices.some(p=>p.afterVoucher);
-        if(fullPackageTerms&&aiPricingMode!=="enabled")return unavailable("scope_not_ordinary");
+        const packageScope=named||prices.some(p=>p.afterVoucher);
+        const fullPackageTerms=prices.some(p=>p.afterVoucher||p.name!=="Main offer"&&p.title);
+        if(packageScope&&aiPricingMode!=="enabled")return unavailable("scope_not_ordinary");
         if(priceDecision.clinicalHistory||priceDecision.pendingClinicalContinuation||reviewRequired||reviewContinuationTextOnly||
           hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isExplicitStaffRequest(text))
           return unavailable("review_or_safety");
