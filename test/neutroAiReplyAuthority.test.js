@@ -1172,6 +1172,7 @@ test("actual server final wording boundary holds backend output and never bypass
     reference=priced.reply;
     audit.modelText(originalText);
     audit.change("ensureVerifiedPriceReply",originalText,reference);
+    audit.note("noncommercial_pricing_hint_rejected");
   }else if(authored)audit.modelText(reference);
   if(modelCandidate)audit.modelText(original);
   if(naturalMixedDraft)audit.modelText(naturalMixedDraft);
@@ -1205,9 +1206,11 @@ test("actual server final wording boundary holds backend output and never bypass
   return {result,calls,reviews,ctx,decision,mediaAuthority,facts,pricingStages};
  }
  for(const mode of ["observe","enabled"]){
-   const excerpt=await run({noncommercialExcerpt:true,mode});
-   assert.equal(excerpt.result.reply,"Posture and muscle tension may affect the way your hips look.");
-   assert.equal(excerpt.calls,0);assert.equal(excerpt.reviews,0);
+   for(const [channel,senderId] of [["whatsapp",1],["whatsapp",2],["messenger",1]]){
+     const excerpt=await run({noncommercialExcerpt:true,mode,channel,senderId});
+     assert.equal(excerpt.result.reply,"Posture and muscle tension may affect the way your hips look.");
+     assert.equal(excerpt.calls,0);assert.equal(excerpt.reviews,0);
+   }
    const changed=await run({noncommercialExcerpt:true,mode,changedReference:true});
    assert.equal(changed.reviews,1);
    const takeover=await run({noncommercialExcerpt:true,mode,takeover:true});
@@ -1824,6 +1827,8 @@ test("routine treatment goals keep model wording, and only safe commercial delet
    const cleaned=ensureVerifiedPriceReply({...input,reply:answer+"\n"+claim});
    assert.equal(cleaned.reply,answer);assert.equal(cleaned.retainedModelText,answer);
    assert.equal(ensureVerifiedPriceReply({...input,reply:claim}).retainedModelText,undefined);
+   assert.equal(ensureVerifiedPriceReply({...input,reply:claim+"\n"+answer}).retainedModelText,undefined);
+   assert.equal(ensureVerifiedPriceReply({...input,reply:answer+"\n"+claim+"\n"+answer}).retainedModelText,undefined);
    assert.equal(ensureVerifiedPriceReply({...input,customerText:"多少钱？",priceRequested:true,reply:answer+"\n"+claim}).retainedModelText,undefined);
  }
 });
