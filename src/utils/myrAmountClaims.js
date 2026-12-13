@@ -26,7 +26,7 @@ function hasMyrAmount(value,amount){
 // voucher face values. Scope labels to their adjacent amount, not the
 // entire paragraph; a denial is not evidence of a positive quote.
 const NEGATED_PRICE=/(?:\b(?:not|never|incorrect|wrong|isn['’]?t|aren['’]?t|wasn['’]?t|bukan|tidak|tak|salah)\b|不是|并非|並非|不对|不對|错误|錯誤|不等于|不等於|非优惠价|非優惠價)/iu;
-const NORMAL_LABEL=/(?:原价|原價|正常价|正常價|(?:normal|original|regular|usual)\s+price|harga\s+(?:asal|biasa|normal))\s*[:：]?\s*$/iu;
+const NORMAL_LABEL=/(?:原价(?:优惠)?|原價(?:優惠)?|正常价|正常價|(?:normal|original|regular|usual)\s+price|harga\s+(?:asal|biasa|normal))\s*[:：]?\s*$/iu;
 const VOUCHER_LABEL=/(?:优惠券|優惠券|折扣券|折扣|抵用券|voucher|coupon|baucar|discount)\s*(?:worth|of|价值|價值|面额|面額)?\s*[:：]?\s*$/iu;
 const VOUCHER_SUFFIX=/^\s*(?:的)?\s*(?:优惠券|優惠券|折扣券|抵用券|voucher|coupon|baucar|discount\b|off\b)/iu;
 const NORMAL_SUFFIX=/^\s*[(（]?\s*(?:原价|原價|正常价|正常價|(?:normal|original|regular)\s+price|harga\s+(?:asal|biasa|normal))\s*[)）]/iu;
