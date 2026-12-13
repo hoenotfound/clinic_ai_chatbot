@@ -663,6 +663,10 @@ function preserveVerifiedModelQuote({reply,treatment,prices,firstTrialQuote}={})
   return original;
 }
 
+// Customer clinical risk is evaluated separately and never relaxed. For
+// outgoing quotes, this exact neutral choice clause makes no suitability
+// assertion about any treatment or customer.
+const neutralPackageChoiceLine=/^(?:你可以看看哪个配套比较适合你|您可以看看哪个配套比较适合您|you can see which package suits you|anda boleh lihat pakej yang sesuai)[\s\p{P}\p{S}]*$/iu;
 // A named-package quote may paraphrase verified facts, not introduce new
 // promises. Reuse the money parser and configured package identities; do not
 // compare the entire reply to the formatter or authorize a new package.
@@ -670,8 +674,12 @@ function preserveVerifiedPackageQuote({reply,decision,promotions=[],language="zh
   const original=String(reply||"").trim(),prices=decision?.prices||[];
   if(!original||original.length>600||!prices.length||prices.length>4||
     prices.some(p=>p.name==="Main offer"||p.sessionsIncluded!=null)||
-    hasClinicalMediaRisk(original)||MEDIA_SEND_PROMISE.test(original)||
+    MEDIA_SEND_PROMISE.test(original)||hasUnsupportedOutcomePromise(original)||
+    hasComplimentaryPriceClaim(original)||
     hasMismatchedPackageQuantity(original,prices)||/[?？]/u.test(original))return null;
+  const substantive=original.split(/\r?\n|[;；。]/u).map(x=>x.trim())
+    .filter(line=>!neutralPackageChoiceLine.test(line)).join("\n");
+  if(hasClinicalMediaRisk(substantive))return null;
   const campaigns=getActivePromotions(promotions,new Date(now)).filter(p=>p.linkedService===decision.treatment&&p.sendOnPriceQuery===true);
   if(campaigns.length!==1)return null;
   const options=promotionPackages(campaigns[0]);
@@ -708,7 +716,7 @@ function preserveVerifiedPackageQuote({reply,decision,promotions=[],language="zh
     residual=residual.replaceAll(normalizeMoneyText(display)," ").replaceAll(normalizeMoneyText(decision.treatment)," ");
     // Existing quote connectors and a narrowly bounded neutral closing
     // invite are wording only, not a promise of suitability or availability.
-    if(/^(?:你可以看看哪个配套比较适合你|您可以看看哪个配套比较适合您|you can see which package suits you|anda boleh lihat pakej yang sesuai)[\s\p{P}\p{S}]*$/iu.test(residual.trim()))continue;
+    if(neutralPackageChoiceLine.test(residual.trim()))continue;
     if(residual.replace(/[\p{P}\p{S}\s]/gu," ").replace(VERIFIED_QUOTE_CONNECTORS,"").trim())return null;
   }
   return seen.size===prices.length?original:null;
