@@ -86,7 +86,26 @@ test("repeated package names in voucher explanations do not block valid graphics
   "Package A RM268\nPackage B RM388"]){
    assert.equal(finalizePricingMediaAuthority({...input,reply:wrong}).reason,"approved_text_quote_changed",wrong);
  }
- assert.equal(finalizePricingMediaAuthority({...input,reply:"Package A original price RM488; Package A voucher RM100; Package A RM388\nPackage B RM268"}).reason,null);
+ // Neither an original-price label nor a voucher amount alone establishes
+ // that the quoted payable price requires that voucher.
+ for(const incomplete of [
+   "Package A original price RM488; Package A voucher RM100; Package A RM388\nPackage B RM268",
+   "Package A RM388\nPackage B RM268",
+   "Package A RM388\nPackage B RM268\nPackage A 的上述价格为使用优惠券后的价格",
+   "Package A RM388\nPackage B RM268\nPackage A, Package B 的上述价格为使用优惠券后的价格以外无需付款",
+   "Package A RM388\nPackage B RM268\nThe listed price for Package A is after applying the voucher"
+ ])assert.equal(finalizePricingMediaAuthority({...input,reply:incomplete}).reason,"approved_text_quote_changed",incomplete);
+ for(const complete of [
+   "Package A：使用RM100优惠券后是RM388。\nPackage B：使用RM100优惠券后是RM268。",
+   "Package A RM388 after applying the voucher\nPackage B RM268 after applying the voucher",
+   "Package A RM388 selepas baucar\nPackage B RM268 selepas baucar",
+   "Package A RM388\nPackage B RM268\nThe listed price for Package A, Package B is after applying the voucher",
+   "Package A RM388\nPackage B RM268\nHarga Package A, Package B adalah selepas baucar",
+   "Package A RM388\nPackage B RM268\nPackage A 的上述价格为使用优惠券后的价格\nPackage B 的上述价格为使用优惠券后的价格"
+ ])assert.equal(finalizePricingMediaAuthority({...input,reply:complete}).reason,null,complete);
+ const one={...approvedDecision,prices:[approvedDecision.prices[1]]};
+ assert.equal(finalizePricingMediaAuthority({...input,approvedDecision:one,reply:"Package B RM268"}).reason,"approved_text_quote_changed");
+ assert.equal(finalizePricingMediaAuthority({...input,approvedDecision:one,reply:"Package B RM268\nPackage B 的上述价格为使用优惠券后的价格"}).reason,null);
 });
 test("neutral wording cannot gain media permission after an unrelated rewrite",()=>{
  assert.equal(finalizePricingMediaAuthority({...common,reply:"Of course, we have two care packages.",verifiedUnquotedReply:"Let me explain the prices."}).reason,"approved_text_quote_changed");

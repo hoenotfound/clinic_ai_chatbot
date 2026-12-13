@@ -51,6 +51,31 @@ function approvedPackagePricesCurrent(decision,promotions,now=Date.now()){
     (p.title===undefined || String(q.title||"")===String(p.title||"")))));
 }
 
+// The configured formatter may state the voucher condition in a separate
+// sentence. Match only a complete, scoped condition for approved packages,
+// never an arbitrary mention of a voucher elsewhere in the answer.
+function scopedVoucherConditions(text,facts,treatment){
+  const required=facts.filter(p=>p.afterVoucher);
+  const covered=new Set();
+  if(!required.length)return covered;
+  const normalize=value=>normalizeMoneyText(value).toLowerCase().replace(/\s+/gu," ").trim()
+    .replace(/[\s\p{P}\p{S}]+$/gu,"").trim();
+  const clauses=text.split(/\n+|[。！？!?;；]|\.(?!\d)|[😊🙂☺️]/u).map(normalize).filter(Boolean);
+  // At most four options are authorized. A footer can cover the full
+  // menu or any explicit subset, including an individually chosen option.
+  for(const language of ["zh","en","ms"]){
+    for(let mask=1;mask<(1<<required.length);mask++){
+      const items=required.filter((_,i)=>mask&(1<<i));
+      const names=items.map(p=>p.name==="Main offer"?localizedPriceServiceName(treatment,language):p.name).join(", ");
+      const notes=language==="zh"?[names+" 的上述价格为使用优惠券后的价格"]:
+        language==="en"?["The listed price for "+names+" is after applying the voucher","The listed "+names+" price is after applying the voucher"]:
+        ["Harga "+names+" adalah selepas baucar"];
+      if(notes.some(note=>clauses.includes(normalize(note))))for(const item of items)covered.add(item.name);
+    }
+  }
+  return covered;
+}
+
 // Validate only monetary clauses, not repeated package names in explanatory
 // paragraphs. Every amount must have a verified role and package association.
 // Configured service aliases and localized names prevent cross-treatment quotes.
@@ -81,6 +106,7 @@ function finalApprovedQuoteStatus(reply,decision,{promotions=[],services=[],serv
   const otherNamed=value=>names(value).some(n=>n!==decision.treatment);
   const lines=text.split(/\r?\n|[;；，。]|,(?!\d)/u).map(s=>s.trim()).filter(Boolean);
   const paid=new Set();
+  const conditioned=scopedVoucherConditions(text,facts,decision.treatment);
   let previousPackage=null;
   for(const line of lines){
     const money=monetaryClaims(line);
@@ -109,10 +135,13 @@ function finalApprovedQuoteStatus(reply,decision,{promotions=[],services=[],serv
     for(const claim of money){
       if(claim.negated||claim.amount===null||claim.role==="unknown"||
          pkg[claim.role]!==claim.amount||(claim.afterVoucher&&!pkg.afterVoucher))return "unverified";
-      if(claim.role==="offer")paid.add(pkg.name);
+      if(claim.role==="offer"){
+        paid.add(pkg.name);
+        if(claim.afterVoucher)conditioned.add(pkg.name);
+      }
     }
   }
-  return facts.every(p=>paid.has(p.name))?"quoted":"unverified";
+  return facts.every(p=>paid.has(p.name)&&(!p.afterVoucher||conditioned.has(p.name)))?"quoted":"unverified";
 }
 
 // Produce one final immutable plan after all conversational rewrites. The
