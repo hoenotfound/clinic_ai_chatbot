@@ -1049,7 +1049,7 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.ok(end<src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end));
  assert.ok(src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end)<src.indexOf("const sendOutcome = await sendTrackedText(",end));
  const reply="Please ask our centre about the current price.";
- async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,closedTurn=false,closedTurnAttention=false,closedTurnAction=false,pelvicCase=null,selectedPackage=null,packageOnly=false,revokedPrice=false}={}){
+ async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,closedTurn=false,closedTurnAttention=false,closedTurnAction=false,pelvicCase=null,selectedPackage=null,packageOnly=false,revokedPrice=false,noncommercialExcerpt=false}={}){
   let calls=0,reviews=0;
   const pricingStages=[];
   const audit=authority.createReplyOverrideAudit(()=>{});
@@ -1164,6 +1164,14 @@ test("actual server final wording boundary holds backend output and never bypass
     if(authored)assert.equal(reference,closedDraft);
     else assert.notEqual(reference,closedDraft);
     audit.modelText(closedDraft);
+  }else if(noncommercialExcerpt){
+    const originalText="Posture and muscle tension may affect the way your hips look.\nPrice RM999";
+    const priced=verifiedPrice.ensureVerifiedPriceReply({customerText:"I want my hips to look smaller",reply:originalText,
+      pricingDecision:null,priceRequested:false,language:"en",aiFirstReplyAuthority:true,preserveNaturalReply:true});
+    assert.equal(priced.retainedModelText,"Posture and muscle tension may affect the way your hips look.");
+    reference=priced.reply;
+    audit.modelText(originalText);
+    audit.change("ensureVerifiedPriceReply",originalText,reference);
   }else if(authored)audit.modelText(reference);
   if(modelCandidate)audit.modelText(original);
   if(naturalMixedDraft)audit.modelText(naturalMixedDraft);
@@ -1179,22 +1187,31 @@ test("actual server final wording boundary holds backend output and never bypass
    canDiscussUrinaryCare:require("../src/utils/neutroReviewContinuation").canDiscussUrinaryCare,
    verifiedPendingPriceAcknowledgment:require("../src/utils/verifiedPriceReply").verifiedPendingPriceAcknowledgment,
    guardUnfulfilledPriceQuote:require("../src/utils/verifiedPriceReply").guardUnfulfilledPriceQuote,
-   priceQuery:(!closedTurn||closedTurnAction)&&!revokedPrice&&!packageOnly,packageQuery:!closedTurn&&!revokedPrice&&(packageOnly||!semantic),serviceQuery:!closedTurn,serviceQuerySource:"model",
+   priceQuery:!noncommercialExcerpt&&(!closedTurn||closedTurnAction)&&!revokedPrice&&!packageOnly,packageQuery:!noncommercialExcerpt&&!closedTurn&&!revokedPrice&&(packageOnly||!semantic),serviceQuery:!closedTurn,serviceQuerySource:"model",
    aiPricingMode:"enabled",modelPricingIntent:finalModelIntentOverride!==undefined?finalModelIntentOverride:semantic?modelIntent:null,
    recordPricingStage:(...args)=>pricingStages.push(args),
    verifiedAdOpeningUnavailable:false,canSendAutomatedReply:()=>!takeover,modelGetReply:audit.wrapModel(async()=>{calls++;if(verified&&!regenerate)throw Error("timeout");return regenerate;},x=>x),
    parseAiReplyResult:x=>x,finalizeModelOwnedWording:authority.finalizeModelOwnedWording,
    require:path=>require(path.replace("./utils/","../src/utils/")),replyOverrideAudit:audit,mediaLanguage:verified?language:"en",channel,
-   text:verified||closedTurn?currentText:"How much?",contact:{id:5,whatsapp_sender_id:senderId,needs_attention:closedTurnAttention},savedInbound:{id:42},details:null,appointmentTurnContext:null,history:commercialHistory,commercialHistory,reviewCorrectionInput:null,
+   text:noncommercialExcerpt?"I want my hips to look smaller":verified||closedTurn?currentText:"How much?",contact:{id:5,whatsapp_sender_id:senderId,needs_attention:closedTurnAttention},savedInbound:{id:42},details:null,appointmentTurnContext:null,history:commercialHistory,commercialHistory,reviewCorrectionInput:null,
    confirmedSingleBranchLocationAnswer:facialCase==="ad"?business.confirmedSingleBranchLocationAnswer:()=>null,confirmedBusinessHoursAnswer:()=>null,
    verifyLocationDraft:business.verifyLocationDraft,
-   reviewContinuationTextOnly:false,verifiedPricingNonPriceGuidance:null,pelvicPackageComparison:null,comboOfferDecision:null,repeatVisitPriceReply:null,isBusinessLocationQuestion:facialCase==="ad"?business.isBusinessLocationQuestion:()=>false,
+   reviewContinuationTextOnly:false,verifiedPricingNonPriceGuidance:null,verifiedPricingModelExcerpt:noncommercialExcerpt?reference:null,unresolvedKnownPrice:null,isSafeUnquotedReply:verifiedPrice.isSafeUnquotedReply,pelvicPackageComparison:null,comboOfferDecision:null,repeatVisitPriceReply:null,isBusinessLocationQuestion:facialCase==="ad"?business.isBusinessLocationQuestion:()=>false,
    naturalAppointmentReplyConflict:()=>null,unsupportedSlotLimitClaim:()=>false,validatedOrdinaryQuote:null,
    verifiedUnquotedPricingReply:null,originalModelReply:null,wasFirstMessage:false,
    contactsRepo:{setAiReviewAttention:async()=>{reviews++;return recorded?{ai_review_id:1}:null;}}};
   if(correctionExhausted){for(let i=0;i<2;i++){try{await ctx.modelGetReply([],{});}catch{}}calls=0;}
   const result=await vm.runInNewContext("(async()=>{"+src.slice(start,end)+"\nreturn {reply};})()",ctx);
   return {result,calls,reviews,ctx,decision,mediaAuthority,facts,pricingStages};
+ }
+ for(const mode of ["observe","enabled"]){
+   const excerpt=await run({noncommercialExcerpt:true,mode});
+   assert.equal(excerpt.result.reply,"Posture and muscle tension may affect the way your hips look.");
+   assert.equal(excerpt.calls,0);assert.equal(excerpt.reviews,0);
+   const changed=await run({noncommercialExcerpt:true,mode,changedReference:true});
+   assert.equal(changed.reviews,1);
+   const takeover=await run({noncommercialExcerpt:true,mode,takeover:true});
+   assert.equal(takeover.result.reply,undefined);
  }
  const unchanged=await run({authored:true});
  assert.equal(unchanged.result.reply,reply);assert.equal(unchanged.calls,0);assert.equal(unchanged.reviews,0);
@@ -1791,4 +1808,22 @@ test("failed optional wording may end only an independently verified social clos
  assert.equal(canHonorNoReply(input),true);
  for(const override of [{isFirstMessage:true},{contact:{needs_attention:true}},{bookingContext:{status:"pending"}},{urgentSafety:true},{recoveryPromptProof:true},{parsed:{...input.parsed,priceQuery:true}},{parsed:{...input.parsed,reviewRequired:true}},{parsed:{...input.parsed,details:{appointmentPreference:"tomorrow"}}},{history:[{...input.history[0],pricingDeliveredBotMessage:false},input.history[1]]},{history:[{...input.history[0],content:"Would you like to book?"},input.history[1]]},{history:[{...input.history[0],content:"Please select a treatment"},input.history[1]]}])assert.equal(canHonorNoReply({...input,...override}),false,JSON.stringify(override));
  for(const text of ["多少钱","其他护理","明天","OK, please book","Thanks, how much?"])assert.equal(canHonorNoReply({...input,customerText:text,history:[input.history[0],{role:"user",content:text}]}),false,text);
+});
+
+
+test("routine treatment goals keep model wording, and only safe commercial deletions qualify as excerpts",()=>{
+ const {ensureVerifiedPriceReply}=require("../src/utils/verifiedPriceReply");
+ for(const [language,customerText,answer,claim] of [
+   ["zh","我骨盆很大，想收小","骨盆调理主要针对体态和周围肌肉紧张。","价格 RM999"],
+   ["en","I want my hips to look smaller","Posture and muscle tension may affect the way your hips look.","Price RM999"],
+   ["ms","Saya nak kecilkan pinggul","Postur dan ketegangan otot boleh mempengaruhi bentuk pinggul.","Harga RM999"]
+ ]){
+   const input={customerText,language,pricingDecision:null,priceRequested:false,aiFirstReplyAuthority:true,preserveNaturalReply:true};
+   const unchanged=ensureVerifiedPriceReply({...input,reply:answer});
+   assert.equal(unchanged.reply,answer);assert.equal(unchanged.restored,false);
+   const cleaned=ensureVerifiedPriceReply({...input,reply:answer+"\n"+claim});
+   assert.equal(cleaned.reply,answer);assert.equal(cleaned.retainedModelText,answer);
+   assert.equal(ensureVerifiedPriceReply({...input,reply:claim}).retainedModelText,undefined);
+   assert.equal(ensureVerifiedPriceReply({...input,customerText:"多少钱？",priceRequested:true,reply:answer+"\n"+claim}).retainedModelText,undefined);
+ }
 });
