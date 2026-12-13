@@ -1046,16 +1046,24 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.ok(end<src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end));
  assert.ok(src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end)<src.indexOf("const sendOutcome = await sendTrackedText(",end));
  const reply="Please ask our centre about the current price.";
- async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined}={}){
+ async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,pelvicCase=null,selectedPackage=null,packageOnly=false,revokedPrice=false}={}){
   let calls=0,reviews=0;
   const pricingStages=[];
   const audit=authority.createReplyOverrideAudit(()=>{});
-  const treatment=facialCase?"3D 小颜术":"脉冲波调理";
+  const treatment=pelvicCase?"骨盆调理":facialCase?"3D 小颜术":"脉冲波调理";
   const facialNames=["3D 小颜术","9D 逆龄抗衰","3D + 9D 组合"];
   // Use the actual shared campaign terms, with test-relative validity and
   // synthetic image URLs so the regression never calls production.
   const facialCaption="🎄✨ XMAS & CNY GLOW-Up🧧\n3D + 9D 双效逆龄精雕\n⏰ 两项护理总时长约2小时30分钟\nBUY 1 FREE 1！\nSpecial Price: ONLY RM 488 !!";
-  const promotions=facialCase?facialNames.map((linkedService,i)=>({
+  const promotions=pelvicCase?[{name:"骨盆调理套餐",linkedService:treatment,sendOnPriceQuery:true,
+    validUntil:expired?"2000-01-01":null,packages:[
+      {name:"Package A",title:"尊享护理配套｜2小时30分钟",imageUrl:"https://example.test/pelvic-a",aliases:["A套餐","A配套"],
+       caption:"RM100 优惠券限时领取（只限100位）\n原价优惠 RM488\n优惠后仅需 RM3️⃣8️⃣8️⃣\n尊享护理配套｜2小时30分钟\n✅骨盆调整与体态矫正疗程\n✅全身通十二经络按摩\n✅子宫草药护理\n✅AI 身体检测",
+       pricing:{offer:388,normal:488,currency:"MYR"},mediaTranslations:{en:{caption:"RM100 voucher\nOriginal price RM488\nAfter voucher, only RM388"},ms:{caption:"Baucar RM100\nHarga asal RM488\nSelepas baucar, hanya RM388"}}},
+      {name:"Package B",title:"60分钟女性护理配套",imageUrl:"https://example.test/pelvic-b",aliases:["B套餐","B配套"],
+       caption:"RM100 优惠券\n原价 RM368\n现在只需 RM2️⃣6️⃣8️⃣\n60分钟女性护理配套\n✅骨盆调整与体态矫正疗程",
+       pricing:{offer:268,normal:368,currency:"MYR"},mediaTranslations:{en:{caption:"RM100 voucher promotion\nOriginal price RM368\nNow only RM268"},ms:{caption:"Baucar RM100\nHarga asal RM368\nSekarang hanya RM268"}}}
+    ]}]:facialCase?facialNames.map((linkedService,i)=>({
     name:i===2?"9D + 3D 组合限时优惠":linkedService+" First Trial",linkedService,
     sendOnPriceQuery:true,sharedOfferKey:"neutro-facial-xmas-cny-2026-2027",
     validFrom:"2000-01-01",validUntil:expired?"2000-01-02":"2999-12-31",
@@ -1070,7 +1078,7 @@ test("actual server final wording boundary holds backend output and never bypass
   const incident=require("./fixtures/neutroPricingIncidents20261212");
   const facts={promotions,services:(facialCase==="ad"||engagedCase||returningPriceCase||assessmentCase)?incident.services:(facialCase?facialNames:[treatment]).map(name=>({name})),
     serviceAliases:(facialCase==="ad"||engagedCase||returningPriceCase||assessmentCase)?incident.serviceAliases:facialCase?[{alias:"3D",officialService:treatment},{alias:"3D小颜术",officialService:treatment},{alias:"9D",officialService:facialNames[1]}]:[],
-    resultMedia:facialCase?[{enabled:true,service:treatment,items:[{imageUrl:"/api/config/result-media/image/101"},{imageUrl:"/api/config/result-media/image/102"}]}]:[]};
+    resultMedia:facialCase||pelvicCase?[{enabled:true,service:treatment,items:[{imageUrl:"/api/config/result-media/image/101"},{imageUrl:"/api/config/result-media/image/102"}]}]:[]};
   // Capture approved terms before the simulated expiry, as production does.
   const approvalPromotions=promotions.map(p=>({...p,validUntil:null}));
   const currentText=customerText||(mixed?"一次多少？在哪里？":"一次多少");
@@ -1078,7 +1086,14 @@ test("actual server final wording boundary holds backend output and never bypass
   const turn=(role,content,seconds,extra={})=>({role,content,pricingCreatedAtMs:now-seconds*1000,
     ...(role==="assistant"?{pricingDeliveredBotMessage:true}:{}),...extra});
   const welcome="Hi～想了解 Neutro Sense TCM 3D 小颜术，可以 WhatsApp 跟进我和发相关优惠～";
-  const commercialHistory=assessmentCase?[
+  const commercialHistory=pelvicCase?[
+    turn("user",pelvicCase==="returning"?"Hi～我对 Neutro Sense TCM 骨盆调理有兴趣，可以跟进我，有优惠也发我看看 😊":"骨盆调理",65),
+    turn("assistant","想了解骨盆调理对吗～想问下，你目前比较困扰的是小腹凸、腰髋紧，还是体态不平衡呢？",61),
+    turn("assistant","这个是我们顾客护理后的 Before & After 😊",57,{verifiedOutboundImageUrl:facts.resultMedia[0].items[0].imageUrl}),
+    turn("assistant","再给你看一个顾客护理后的 Before & After 😊",53,{verifiedOutboundImageUrl:facts.resultMedia[0].items[1].imageUrl}),
+    ...(pelvicCase==="returning"?[turn("user","在哪做",20),turn("assistant","我们在 Petaling Jaya：C-12-6, Dataran 3 Two Business Centre, Jalan 19, Section 19/1, 46300 Petaling Jaya, Selangor 😊",14)]:[]),
+    turn("user",currentText,0)
+  ]:assessmentCase?[
     turn("user","脉冲波调理",120),turn("assistant","了解～脉冲波调理主要是全身护理，可以针对你在意的部位加强调理哦 😊\n\n中医师会先帮你做一个1对1的体态评估+体验，再根据你的情况看怎样调理最合适 ❤️ 你目前比较在意身体线条还是肌肉紧绷呢？",60),
     turn("user",currentText,0)
   ]:returningPriceCase?incident.returningPriceHistory(now):engagedCase?incident.engagedHistory(now):facialCase==="ad"?[turn("user",currentText,0)]:facialCase==="returning"?[
@@ -1098,11 +1113,17 @@ test("actual server final wording boundary holds backend output and never bypass
     turn("user",currentText,0)
   ]:[{role:"user",content:"How much?"}];
   const modelIntent={structured:true,outcome:"normal",priceQuery:true,packageQuery:false,serviceQuery:true,treatment,...modelIntentOverride};
-  const prices=verifiedPrice.verifiedPricesForService(treatment,approvalPromotions);
-  const expectedAmount=facialCase?"RM488":"RM388";
+  const prices=verifiedPrice.verifiedPricesForService(treatment,approvalPromotions,"",[],{approvedPackageNames:selectedPackage?[selectedPackage]:null});
+  const expectedAmount=selectedPackage==="Package B"?"RM268":facialCase?"RM488":"RM388";
   assert.equal(prices?.[0]?.price,expectedAmount);
   let decision={type:"price",treatment,source:"customer_delivered_result_price",directDeliveredPriceReference:true,clarifiedPriceService:treatment,prices};
-  if(facialCase||engagedCase||returningPriceCase||assessmentCase){
+  if(pelvicCase){
+    const input={...facts,promotions:approvalPromotions,customerText:currentText,conversationHistory:commercialHistory,now,allowOfferEnquiries:true,allowReturningTrialPrice:true,modelIntent:{...modelIntent,packageQuery:packageOnly}};
+    const candidate=selectedPackage||packageOnly?{...decision,type:packageOnly?"package_options":"price",source:"current_customer",directDeliveredPriceReference:false}:pelvicCase==="returning"?require("../src/utils/shadowPriceException").resolveShadowPriceException(input):require("../src/utils/aiPricingIntentDecision").resolveDeliveredResultPrice(input);
+    assert.ok(candidate,currentText);
+    const checked=require("../src/utils/approvedPricingDecision").resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate});
+    assert.equal(checked.reason,"approved",currentText);decision=checked.decision;
+  }else if(facialCase||engagedCase||returningPriceCase||assessmentCase){
     const input={...facts,promotions:approvalPromotions,customerText:currentText,conversationHistory:commercialHistory,
       modelIntent,now,allowOfferEnquiries:true,allowReturningTrialPrice:true,
       complimentaryAssessmentExperienceEnabled:assessmentEnabled,
@@ -1137,7 +1158,7 @@ test("actual server final wording boundary holds backend output and never bypass
    hasClinicalMediaRisk:()=>unsafe,isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,
    verifiedPendingPriceAcknowledgment:require("../src/utils/verifiedPriceReply").verifiedPendingPriceAcknowledgment,
    guardUnfulfilledPriceQuote:require("../src/utils/verifiedPriceReply").guardUnfulfilledPriceQuote,
-   priceQuery:true,packageQuery:!semantic,serviceQuery:true,serviceQuerySource:"model",
+   priceQuery:!revokedPrice&&!packageOnly,packageQuery:!revokedPrice&&(packageOnly||!semantic),serviceQuery:true,serviceQuerySource:"model",
    aiPricingMode:"enabled",modelPricingIntent:finalModelIntentOverride!==undefined?finalModelIntentOverride:semantic?modelIntent:null,
    recordPricingStage:(...args)=>pricingStages.push(args),
    verifiedAdOpeningUnavailable:false,canSendAutomatedReply:()=>!takeover,modelGetReply:audit.wrapModel(async()=>{calls++;if(verified&&!regenerate)throw Error("timeout");return regenerate;},x=>x),
@@ -1183,6 +1204,29 @@ test("actual server final wording boundary holds backend output and never bypass
        authorityRequired:true,approvedDecision:recovered.decision,reply:recovered.result.reply,naturalReplyAuthority:true});
      assert.equal(plan.quoteStatus,"quoted");assert.equal(plan.reason,null);assert.equal(plan.solicitedPricing,true);
    }
+ }
+ // Reproduce the two distinct approved production pricing sources and
+ // actual package terms; no hard-coded customer phrase or delivery bypass.
+ for(const mode of ["observe","enabled"])for(const [pelvicCase,customerText] of [["delivered","请问多少钱"],["returning","价格"]]){
+   const args={verified:true,pelvicCase,customerText,mode,senderId:2,semantic:true};
+   for(const variant of [{},{correctionExhausted:true},{regenerate:{structured:true,outcome:"normal",text:"Package A RM999",details:{},bookingReady:true}}]){
+     const recovered=await run({...args,...variant});
+     assert.match(recovered.result.reply,/Package A[^\n]*RM388/);
+     assert.match(recovered.result.reply,/Package B[^\n]*RM268/);
+     assert.match(recovered.result.reply,/优惠券/);
+     assert.equal(recovered.reviews,0);
+     const plan=recovered.mediaAuthority.finalizePricingMediaAuthority({...recovered.facts,authorityRequired:true,approvedDecision:recovered.decision,reply:recovered.result.reply,naturalReplyAuthority:true});
+     assert.equal(plan.reason,null);assert.equal(plan.quoteStatus,"quoted");
+   }
+   for(const opts of [{expired:true},{clinical:true},{takeover:true},{revokedPrice:true},{unsafe:true}]){
+     const held=await run({...args,...opts});assert.equal(held.result.reply,undefined,JSON.stringify(opts));
+   }
+ }
+ for(const [selectedPackage,customerText,amount] of [["Package A","A套餐多少钱","RM388"],["Package B","B套餐多少钱","RM268"]]){
+   const recovered=await run({verified:true,pelvicCase:"delivered",selectedPackage,customerText,semantic:true});
+   assert.match(recovered.result.reply,new RegExp(selectedPackage+"[^\\n]*"+amount));
+   assert.doesNotMatch(recovered.result.reply,new RegExp(selectedPackage==="Package A"?"RM268":"RM388"));
+   assert.equal(recovered.reviews,0);
  }
  // Unapproved requests cannot enter the fallback. Do not fabricate a valid
  // approved decision alongside rejected model intent as a negative test.
