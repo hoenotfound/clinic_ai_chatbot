@@ -1119,7 +1119,9 @@ test("actual server final wording boundary holds backend output and never bypass
   let decision={type:"price",treatment,source:"customer_delivered_result_price",directDeliveredPriceReference:true,clarifiedPriceService:treatment,prices};
   if(pelvicCase){
     const input={...facts,promotions:approvalPromotions,customerText:currentText,conversationHistory:commercialHistory,now,allowOfferEnquiries:true,allowReturningTrialPrice:true,modelIntent:{...modelIntent,packageQuery:packageOnly}};
-    const candidate=selectedPackage||packageOnly?{...decision,type:packageOnly?"package_options":"price",source:"current_customer",directDeliveredPriceReference:false}:pelvicCase==="returning"?require("../src/utils/shadowPriceException").resolveShadowPriceException(input):require("../src/utils/aiPricingIntentDecision").resolveDeliveredResultPrice(input);
+    const resolver=require("../src/utils/aiPricingIntentDecision");
+    const candidate=selectedPackage||packageOnly?resolver.resolveAiPricingDecision({...input,treatment,priceQuery:!packageOnly,packageQuery:packageOnly}):pelvicCase==="returning"?require("../src/utils/shadowPriceException").resolveShadowPriceException(input):resolver.resolveDeliveredResultPrice(input);
+    if(selectedPackage)assert.deepEqual(candidate?.prices.map(p=>p.name),[selectedPackage]);
     assert.ok(candidate,currentText);
     const checked=require("../src/utils/approvedPricingDecision").resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate});
     assert.equal(checked.reason,"approved",currentText);decision=checked.decision;
@@ -1213,7 +1215,8 @@ test("actual server final wording boundary holds backend output and never bypass
      const recovered=await run({...args,...variant});
      assert.match(recovered.result.reply,/Package A[^\n]*RM388/);
      assert.match(recovered.result.reply,/Package B[^\n]*RM268/);
-     assert.match(recovered.result.reply,/优惠券/);
+     assert.match(recovered.result.reply,/Package A, Package B 的上述价格为使用优惠券后的价格/);
+     assert.ok(recovered.decision.prices.every(p=>p.afterVoucher===true));
      assert.equal(recovered.reviews,0);
      const plan=recovered.mediaAuthority.finalizePricingMediaAuthority({...recovered.facts,authorityRequired:true,approvedDecision:recovered.decision,reply:recovered.result.reply,naturalReplyAuthority:true});
      assert.equal(plan.reason,null);assert.equal(plan.quoteStatus,"quoted");
@@ -1222,11 +1225,30 @@ test("actual server final wording boundary holds backend output and never bypass
      const held=await run({...args,...opts});assert.equal(held.result.reply,undefined,JSON.stringify(opts));
    }
  }
- for(const [selectedPackage,customerText,amount] of [["Package A","A套餐多少钱","RM388"],["Package B","B套餐多少钱","RM268"]]){
+ for(const [selectedPackage,customerText,amount] of [["Package A","骨盆调理 A套餐多少钱","RM388"],["Package B","骨盆调理 B套餐多少钱","RM268"]]){
    const recovered=await run({verified:true,pelvicCase:"delivered",selectedPackage,customerText,semantic:true});
    assert.match(recovered.result.reply,new RegExp(selectedPackage+"[^\\n]*"+amount));
    assert.doesNotMatch(recovered.result.reply,new RegExp(selectedPackage==="Package A"?"RM268":"RM388"));
    assert.equal(recovered.reviews,0);
+ }
+ const naturalPackageDraft="骨盆调理目前有两个优惠配套哦 😊\nPackage A：使用RM100优惠券后是RM388。\nPackage B：使用RM100优惠券后是RM268。\n你可以看看哪个配套比较适合你～";
+ for(const mode of ["observe","enabled"]){
+   const base={verified:true,pelvicCase:"delivered",customerText:"请问多少钱",mode,semantic:true};
+   const natural=await run({...base,naturalMixedDraft:naturalPackageDraft});
+   assert.equal(natural.result.reply,naturalPackageDraft);assert.equal(natural.calls,0);assert.equal(natural.reviews,0);
+   for(const draft of [
+     naturalPackageDraft.replace("RM268","RM388"),
+     naturalPackageDraft.replace("RM100优惠券后是RM268","RM200优惠券后是RM268"),
+     naturalPackageDraft.replace("使用RM100优惠券后是RM268","RM268"),
+     naturalPackageDraft+"\n保证有效",
+     naturalPackageDraft+"\n不限次数",
+     naturalPackageDraft.replace("RM268","RM268，原价RM999"),
+     naturalPackageDraft.replace("Package B","Package C")
+   ]){
+     const repaired=await run({...base,naturalMixedDraft:draft});
+     assert.notEqual(repaired.result.reply,draft);
+     assert.match(repaired.result.reply,/Package B[^\n]*RM268/);assert.equal(repaired.reviews,0);
+   }
  }
  // Unapproved requests cannot enter the fallback. Do not fabricate a valid
  // approved decision alongside rejected model intent as a negative test.
@@ -1259,6 +1281,50 @@ test("actual server final wording boundary holds backend output and never bypass
  const oldTrust=runtimeConfig.trustAdminConfiguredContent;
  try{
    runtimeConfig.trustAdminConfiguredContent=true;
+   // Execute the real server queue block for both approved incidents and
+   // independently selected packages, including partial duplicate and
+   // pending receipts. Test doubles never call WhatsApp or reserve billing.
+   for(const senderId of [1,2])for(const [pelvicCase,selectedPackage,customerText] of [
+     ["delivered",null,"请问多少钱"],["returning",null,"价格"],
+     ["delivered","Package A","骨盆调理 A套餐多少钱"],["delivered","Package B","骨盆调理 B套餐多少钱"]
+   ]){
+     const recovered=await run({verified:true,pelvicCase,selectedPackage,customerText,mode:"observe",senderId,semantic:true});
+     const finalPricingPlan=recovered.mediaAuthority.finalizePricingMediaAuthority({...recovered.facts,authorityRequired:true,
+       approvedDecision:recovered.decision,reply:recovered.result.reply,naturalReplyAuthority:true});
+     assert.equal(finalPricingPlan.quoteStatus,"quoted");assert.equal(finalPricingPlan.reason,null);
+     const expected=selectedPackage==="Package A"?["https://example.test/pelvic-a"]:selectedPackage==="Package B"?["https://example.test/pelvic-b"]:["https://example.test/pelvic-a","https://example.test/pelvic-b"];
+     for(const [accepted,attention,duplicateA,pendingA,zeroCost] of [
+       [true,false,false,false,true],[true,false,false,false,false],
+       [true,false,true,false,true],[true,false,false,true,true],
+       [false,false,false,false,true],[true,true,false,false,true]
+     ]){
+       const queues=[];
+       const ctx={...recovered.ctx,reply:recovered.result.reply,finalPricingPlan,
+         pricingAuthorityRequired:true,verifiedPriceService:recovered.facts.services[0],metaAdContext:null,
+         numberedPricingSelection:null,shadowPriceException:null,scopedPackagePrice:null,
+         sendOutcome:{sendResult:{success:accepted}},secondaryAiConversation:senderId===2,
+         contactsRepo:{canSendAutomaticReviewMedia:async()=>!attention,setDeliveryAttention:async()=>{}},
+         messagesRepo:{wasMediaRecentlySent:async(_id,url)=>duplicateA&&url===expected[0],
+           wasPromoRecentlySent:async()=>false,hasUnconfirmedMediaDelivery:async(_id,url)=>pendingA&&url===expected[0]},
+         resolvePricePromotionForReply,selectPromoDuplicateCheck,planPromotionMediaPacing,
+         whatsappZeroCostGuard:{enabled:()=>zeroCost},
+         secondaryAiMediaQueue:{enqueue:async x=>{queues.push({sender:2,...x});return true;}},
+         whatsappResultMediaQueue:{enqueue:async x=>{queues.push({sender:1,...x});return true;}},
+         automaticPromoMediaSent:0,queuedPromotionCount:0,promotionImagesTruncated:false,
+         auditResultMediaEarlyExit:async()=>{},console:{error(){},warn(){}}};
+       const route=await vm.runInNewContext("(async()=>{"+src.slice(promoStart,promoEnd)+
+         "\nreturn {direct:queuedPromotions||secondaryAiConversation?0:pacedPromotions.items.length};}return {direct:0};})()",ctx);
+       const eligible=accepted&&!attention&&!pendingA?expected.filter((url,i)=>!duplicateA||i!==0):[];
+       if(eligible.length&&(senderId===2||zeroCost)){
+         assert.equal(queues.length,1);assert.equal(queues[0].sender,senderId);
+         assert.equal(queues[0].solicitedPricing,senderId===2);
+         assert.deepEqual(Array.from(queues[0].items,item=>item.imageUrl),eligible);
+         assert.equal(route.direct,0);
+       }else{
+         assert.equal(queues.length,0);assert.equal(route.direct,eligible.length);
+       }
+     }
+   }
    for(const [facialCase,customerText] of [["returning","请问怎么收费？"],["semantic","什么价钱"]]){
      for(const mode of ["observe","enabled"]){
        for(const senderId of [1,2]){
