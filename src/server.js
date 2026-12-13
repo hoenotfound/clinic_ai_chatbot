@@ -34,7 +34,7 @@ const {recordModelConfirmationHold}=require("./services/staffBookingConfirmation
 const conversationStore = require("./utils/conversationStore");
 const { resolvePricePromotionForReply, selectPromoDuplicateCheck } = require("./utils/pricePromotionTrigger");
 const {optionalInviteParts,supersededOptionalInvite}=require("./utils/appointmentInviteContinuity");
-const { resolveDeliveredResultPrice, resolveEngagedSingleServicePrice, isolatedVerifiedAmountQuestion, resolveAiPricingDecision, resolveModelLedPricingDecision, shouldApplyModelLedPricing, shouldBlockRejectedModelPricing, shouldRewriteRejectedPricingReply, hasConflictingStaffPrice, hasCustomerRequestedPriceReply, staleCommercialIntent } = require("./utils/aiPricingIntentDecision");
+const { isTreatmentOutcomeOnly, resolveDeliveredResultPrice, resolveEngagedSingleServicePrice, isolatedVerifiedAmountQuestion, resolveAiPricingDecision, resolveModelLedPricingDecision, shouldApplyModelLedPricing, shouldBlockRejectedModelPricing, shouldRewriteRejectedPricingReply, hasConflictingStaffPrice, hasCustomerRequestedPriceReply, staleCommercialIntent } = require("./utils/aiPricingIntentDecision");
 const { resolveScopedPackagePriceContinuation,
   resolveCurrentThreadPackageRequest } = require("./utils/scopedPackagePriceContinuation");
 const { resolveClarifiedPriceService } = require("./utils/priceClarificationContext");
@@ -2919,6 +2919,15 @@ async function processIncomingMessage(
         services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
         enabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true,
       });
+    const ordinaryOutcomeWithoutPrice = aiPricingEnabled && isTreatmentOutcomeOnly(text) &&
+      !legacyPricingApproval.decision && !semanticPricingApproval?.decision && !twoTreatmentQuote;
+    if(ordinaryOutcomeWithoutPrice){
+      // A rejected commercial hint must not change conversational or media
+      // intent, nor manufacture a conflicting-staff-price fallback.
+      priceQuery=false;packageQuery=false;modelPricingStage=null;
+      if(modelPricingIntent)modelPricingIntent={...modelPricingIntent,priceQuery:false,packageQuery:false,pricingStage:null,promotionOption:null};
+      rejectedModelPricing=false;
+    }
     const selectedPricingApproval = unresolvedAssessmentPrice
       ? {decision:null,reason:"assessment_or_treatment_fee_ambiguous"}
       : staleModelPricing
@@ -4778,9 +4787,10 @@ async function processIncomingMessage(
       // the original model response. Any other edit or protected fact/action
       // invalidates this narrow provenance exception. All final validators
       // and downstream delivery/media/ownership checks still run.
-      const excerptReasons=replyOverrideAudit.correctionReasons();
+      const excerptChanges=replyOverrideAudit.textChangeReasons();
       const canRetainModelExcerpt=Boolean(verifiedPricingModelExcerpt&&reference===verifiedPricingModelExcerpt&&
-        excerptReasons.length===1&&excerptReasons[0]==="ensureVerifiedPriceReply"&&
+        excerptChanges.includes("ensureVerifiedPriceReply")&&
+        excerptChanges.every(reason=>reason==="ensureVerifiedPriceReply")&&
         !priceDecision&&!priceQuery&&!packageQuery&&!flagged&&!reviewRequired&&!bookingReady&&
         !reviewContinuationTextOnly&&!staffPriceConflict&&!rejectedModelPricing&&!unresolvedAssessmentPrice&&
         !unresolvedKnownPrice&&!verifiedPricingNonPriceGuidance&&!fixedAdFirstReply&&!locationFacts&&!hoursFacts&&
