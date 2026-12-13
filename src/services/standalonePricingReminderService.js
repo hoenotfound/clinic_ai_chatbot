@@ -76,9 +76,13 @@ function resolveRecentPricingTreatment(candidate,customerTexts,config=clinicConf
   let chosen=named.size===1?[...named][0]:null;
   if(!chosen){
     if(candidate.ad_treatment_source==="conflict")return {service:null,reason:"conflicting_ad_treatment"};
+    // Verified exact ad metadata outranks the original (possibly misleading)
+    // headline. Customer wording above still takes precedence over both.
+    const verified=["cache","enriched"].includes(candidate.ad_treatment_source);
+    if(verified&&!candidate.ad_treatment_interest)return {service:null,reason:"conflicting_ad_treatment"};
     const fromAd=new Set([
       candidate.ad_treatment_interest,
-      inferConfiguredServiceFromText(candidate.ad_name,{services,serviceAliases:aliases}),
+      ...(verified?[]:[inferConfiguredServiceFromText(candidate.ad_name,{services,serviceAliases:aliases})]),
     ].filter(Boolean).map(normalizeServiceText));
     if(fromAd.size>1)return {service:null,reason:"conflicting_ad_treatment"};
     if(fromAd.size===1)chosen=[...fromAd][0];
