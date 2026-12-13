@@ -4725,7 +4725,10 @@ async function processIncomingMessage(
         // The lightweight amount-only paraphrase validator cannot prove
         // named package titles, voucher conditions or additional terms.
         // Retain the complete independently formatted quote instead.
-        if(fullPackageTerms)return false;
+        if(fullPackageTerms)return Boolean(priceUtil.preserveVerifiedPackageQuote({
+          reply:value,decision:priceDecision,promotions:clinicConfig.promotions,language:mediaLanguage,
+          firstTrialQuote:/(?:first\s*trial|首次体验|首次體驗|初次体验|初次體驗|体验优惠价|體驗優惠價|percubaan pertama)/iu.test(configured)
+        }));
         const shared=require("./utils/verifiedPriceReply").verifiedSharedFacialOffer(clinicConfig.promotions);
         if(shared&&shared.services.includes(priceDecision.treatment))
           return comboDraftMatches(value,{...shared,mode:"direct",reply:configured});
