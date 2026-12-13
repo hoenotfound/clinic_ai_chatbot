@@ -4636,8 +4636,11 @@ async function processIncomingMessage(
       // commercial authority. The live priceQuery flag can still revoke
       // permission after approval (review, booking or other later veto).
       // Do not re-read the model's raw package, treatment or intent fields.
-      const approvedOrdinaryRequest=Boolean(aiPricingMode==="enabled"&&priceDecision?.type==="price"&&
-        priceQuery&& !["customer_concern_both","confirmed_prior_quote"].includes(priceDecision.source));
+      const approvedPriceIntent=Boolean(priceDecision&&
+        (priceDecision.type==="price"&&priceQuery ||
+          priceDecision.type==="package_options"&&(priceQuery||packageQuery)));
+      const approvedOrdinaryRequest=Boolean(aiPricingMode==="enabled"&&approvedPriceIntent&&
+        !["customer_concern_both","confirmed_prior_quote"].includes(priceDecision.source));
       const assessmentEnabled=clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true;
       const assessmentUtil=require("./utils/complimentaryAssessmentExperience");
       const requiredAssessment=Boolean(priceDecision&&assessmentEnabled&&
@@ -4657,9 +4660,21 @@ async function processIncomingMessage(
         const unavailable=reason=>{priceReject(reason);return null;};
         if(!livePrice||!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now()))
           return unavailable("offer_changed");
-        if(!priceQuery||priceDecision.type!=="price"||priceDecision.prices.length!==1||
-          priceDecision.prices[0].name!=="Main offer"||priceDecision.prices[0].afterVoucher||
-          priceDecision.prices[0].sessionsIncluded!=null)return unavailable("scope_not_ordinary");
+        // The upstream approval already fixes the selected package identities.
+        // Support the same bounded set (one to four), including named and
+        // voucher offers. Do not infer extra packages or re-enable vetoed intent.
+        const prices=priceDecision.prices;
+        const named=prices.some(p=>p.name!=="Main offer");
+        if(!approvedPriceIntent||prices.length>4||
+          new Set(prices.map(p=>p.name)).size!==prices.length||
+          (named&&prices.some(p=>p.name==="Main offer"))||
+          (priceDecision.type==="package_options"&&!named)||
+          prices.some(p=>p.sessionsIncluded!=null))
+          return unavailable("scope_not_ordinary");
+        // Named or voucher quotes need the configured terms, not just an
+        // independently matched set of numbers. Keep the stricter comparator.
+        const fullPackageTerms=named||prices.some(p=>p.afterVoucher);
+        if(fullPackageTerms&&aiPricingMode!=="enabled")return unavailable("scope_not_ordinary");
         if(priceDecision.clinicalHistory||priceDecision.pendingClinicalContinuation||reviewRequired||reviewContinuationTextOnly||
           hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isExplicitStaffRequest(text))
           return unavailable("review_or_safety");
@@ -4685,7 +4700,7 @@ async function processIncomingMessage(
         const complete=requiredAssessment?[configured,assessmentUtil.complimentaryAssessmentPriceNote(mediaLanguage)].join("\n\n"):configured;
         if(finalApprovedQuoteStatus(complete,priceDecision,quoteContext)!=="quoted")
           return unavailable("configured_quote_invalid");
-        return {configured:complete,mixed};
+        return {configured:complete,mixed,fullPackageTerms};
       };
       const verifiedPriceFallback=()=>{
         const verified=configuredOrdinaryPrice();
@@ -4694,7 +4709,7 @@ async function processIncomingMessage(
       };
       // Reuse the same independent price contract for an authored draft,
       // a successful correction and the configured last resort.
-      const matchesOrdinaryPrice=(value,configured)=>{
+      const matchesOrdinaryPrice=(value,configured,fullPackageTerms=false)=>{
         if(finalApprovedQuoteStatus(value,priceDecision,quoteContext)!=="quoted")return false;
         const {verifiedRoutineEquivalent,comboDraftMatches}=require("./utils/verifiedSpecialReply");
         if(verifiedRoutineEquivalent(value,configured,mediaLanguage))return true;
@@ -4706,6 +4721,10 @@ async function processIncomingMessage(
         if(!actual||!expected||(requiredAssessment&&!actual.hasAssessment))return false;
         value=actual.priceText;configured=expected.priceText;
         if(verifiedRoutineEquivalent(value,configured,mediaLanguage))return true;
+        // The lightweight amount-only paraphrase validator cannot prove
+        // named package titles, voucher conditions or additional terms.
+        // Retain the complete independently formatted quote instead.
+        if(fullPackageTerms)return false;
         const shared=require("./utils/verifiedPriceReply").verifiedSharedFacialOffer(clinicConfig.promotions);
         if(shared&&shared.services.includes(priceDecision.treatment))
           return comboDraftMatches(value,{...shared,mode:"direct",reply:configured});
@@ -4754,13 +4773,13 @@ async function processIncomingMessage(
             // Keep a genuinely authored, unchanged quote that already passed
             // the upstream fact/action guards. Independent recovery must not
             // impose a new wording whitelist on normal accepted replies.
-            if(!ordinary.mixed&&draft===reference&&expectedQuote==="quoted"&&
+            if(!ordinary.mixed&&!ordinary.fullPackageTerms&&draft===reference&&expectedQuote==="quoted"&&
               replyOverrideAudit.modelAuthored(draft)&&
               (!requiredAssessment||require("./utils/verifiedPriceReply").splitVerifiedAssessmentPriceClauses(draft,mediaLanguage,assessmentEnabled)?.hasAssessment))return true;
             const valid=ordinary.mixed
               ?require("./utils/verifiedPricingBusinessFacts").verifyMixedPriceLocationDraft(
-                draft,locationFacts,value=>matchesOrdinaryPrice(value,ordinary.configured))
-              :matchesOrdinaryPrice(draft,ordinary.configured);
+                draft,locationFacts,value=>matchesOrdinaryPrice(value,ordinary.configured,ordinary.fullPackageTerms))
+              :matchesOrdinaryPrice(draft,ordinary.configured,ordinary.fullPackageTerms);
             return valid||priceReject(ordinary.mixed?"draft_price_location_mismatch":"draft_price_claim_mismatch");
           }
           // Non-ordinary quotes and mixed requests without a complete
