@@ -482,16 +482,16 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
  const clinicConfig={businessName:"Neutro Sense TCM",businessType:"tcm_clinic",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:"observe",
   automatedFollowUp:{assessmentFirstPricingEnabled:true,complimentaryAssessmentExperienceEnabled:true},services:fixture.services,
   serviceAliases:fixture.serviceAliases,promotions:fixture.promotions,resultMedia:[],branches:[],hours:{weekly:{monday:null,tuesday:{open:"10:00",close:"20:00"},wednesday:{open:"10:00",close:"20:00"},thursday:{open:"10:00",close:"20:00"},friday:{open:"10:00",close:"20:00"},saturday:{open:"10:00",close:"18:00"},sunday:{open:"10:00",close:"18:00"}}}};
- const run=async({text,reply,mediaLanguage="zh",rejectedModelPricing=false,owned=true,correctedReply=null})=>{
+ const run=async({text,reply,mediaLanguage="zh",rejectedModelPricing=false,owned=true,correctedReply=null,channel="whatsapp",senderId=1,mode="observe",falseCommercialMetadata=false})=>{
   const sends=[];
   const history=[...baseHistory,{role:"user",content:text,pricingCreatedAtMs:now}];
-  const ctx={...util,clinicConfig,text,reply,mediaLanguage,history,commercialHistory:history,
+  const ctx={...util,clinicConfig:{...clinicConfig,aiReplyAuthorityMode:mode},text,reply,mediaLanguage,history,commercialHistory:history,
     unresolvedAssessmentPrice:false,
     // This fixture tests required outbound acknowledgements and package answers.
     // Optional closure is exercised separately with the real closure predicate.
     optionalClosedTurn:false,
     originalModelReply:reply,languageCheckedModelReply:reply,replyOverrideAudit:util.createReplyOverrideAudit(()=>{}),
-    contact:{id:7},savedInbound:{id:41,created_at:new Date(now).toISOString()},processingJobId:1,from:"test",channel:"whatsapp",
+    contact:{id:7,whatsapp_sender_id:senderId},savedInbound:{id:41,created_at:new Date(now).toISOString()},processingJobId:1,from:"test",channel,
     isFirstMessage:false,wasFirstMessage:false,flagged:false,reviewRequired:false,reviewType:null,bookingReady:false,
     priceQuery:false,packageQuery:false,serviceQuery:false,serviceQuerySource:null,details:null,
     marketingStopQuestion:null,keywordReason:null,urgentSafety:false,clinicalAcknowledgement:null,
@@ -510,8 +510,20 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
     console:{warn(){},info(){},log(){},error(){}},
   };
   ctx.replyOverrideAudit.modelText(reply);
+  if(falseCommercialMetadata){
+    const modelIntent={structured:true,outcome:"normal",priceQuery:true,packageQuery:true,treatment:"骨盆调理",serviceQuery:true,promotionOption:"Package A"};
+    const candidate=util.resolveModelLedPricingDecision({...clinicConfig,customerText:text,conversationHistory:history,modelIntent,now,allowOfferEnquiries:true});
+    assert.equal(candidate,null,text);
+    Object.assign(ctx,{priceQuery:true,packageQuery:true,modelPricingIntent:modelIntent,modelPricingStage:"first_trial",
+      legacyPricingApproval:{decision:null},semanticPricingApproval:null,rejectedModelPricing:true});
+    const resetStart=source.indexOf("    const ordinaryOutcomeWithoutPrice =");
+    const resetEnd=source.indexOf("    const selectedPricingApproval =",resetStart);
+    vm.runInNewContext(source.slice(resetStart,resetEnd),ctx);
+    assert.equal(ctx.priceQuery,false);assert.equal(ctx.packageQuery,false);
+  }
   ctx.reviewCorrectionInput=null;
   ctx.modelGetReply=ctx.replyOverrideAudit.wrapModel(async(_history,options)=>{
+    if(falseCommercialMetadata)throw Error("optional correction unavailable");
     assert.equal(options.verifiedCopyContext,null);
     assert.ok(options.replyCorrectionContext);
     return {structured:true,outcome:"normal",text:correctedReply||reply,details:{}};
@@ -531,6 +543,18 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
  ]){
    for(const rejectedModelPricing of [true,false]){
      assert.deepEqual(await run({text,reply,mediaLanguage,rejectedModelPricing,correctedReply:expected}),[expected],text);
+   }
+ }
+ for(const [text,answer,mediaLanguage] of [
+  ["我骨盆很大，想收小","骨盆调理主要针对体态和周围肌肉紧张。","zh"],
+  ["I want my hips to look smaller","Posture and muscle tension may affect the way your hips look.","en"],
+  ["Saya nak kecilkan pinggul","Postur dan ketegangan otot boleh mempengaruhi bentuk pinggul.","ms"]
+ ]){
+   for(const mode of ["observe","enabled"]){
+     for(const [channel,senderId] of [["whatsapp",1],["whatsapp",2],["messenger",1]]){
+       assert.deepEqual(await run({text,reply:answer,mediaLanguage,mode,channel,senderId,falseCommercialMetadata:true}),[answer],text);
+       assert.deepEqual(await run({text,reply:answer+"\nPrice RM999",mediaLanguage,mode,channel,senderId,falseCommercialMetadata:true}),[answer],text);
+     }
    }
  }
  const items=fixture.promotions[0].packages[0].mediaTranslations.zh.caption.split("\n").filter(s=>s.startsWith("✅"));
