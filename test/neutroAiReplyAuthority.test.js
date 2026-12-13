@@ -1235,12 +1235,16 @@ test("actual server final wording boundary holds backend output and never bypass
  for(const mode of ["observe","enabled"]){
    const base={verified:true,pelvicCase:"delivered",customerText:"请问多少钱",mode,semantic:true};
    const natural=await run({...base,naturalMixedDraft:naturalPackageDraft});
-   assert.equal(natural.result.reply,naturalPackageDraft);assert.equal(natural.calls,0);assert.equal(natural.reviews,0);
+   assert.equal(natural.result.reply,naturalPackageDraft,JSON.stringify(natural.ctx.replyOverrideAudit.correctionReasons()));assert.equal(natural.calls,0);assert.equal(natural.reviews,0);
    for(const draft of [
      naturalPackageDraft.replace("RM268","RM388"),
      naturalPackageDraft.replace("RM100优惠券后是RM268","RM200优惠券后是RM268"),
      naturalPackageDraft.replace("使用RM100优惠券后是RM268","RM268"),
      naturalPackageDraft+"\n保证有效",
+     naturalPackageDraft+"\n孕妇也适合这个配套",
+     naturalPackageDraft.replace("你可以看看哪个配套比较适合你～","Package A 比较适合你"),
+     naturalPackageDraft.replace("你可以看看哪个配套比较适合你～","你可以看看哪个配套比较适合你，因为一定有效"),
+     naturalPackageDraft+"\n无需付费",
      naturalPackageDraft+"\n不限次数",
      naturalPackageDraft.replace("RM268","RM268，原价RM999"),
      naturalPackageDraft.replace("Package B","Package C")
