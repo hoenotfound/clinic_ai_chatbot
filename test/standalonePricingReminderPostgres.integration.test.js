@@ -129,6 +129,16 @@ test("standalone pricing uses migrated sender receipts, safe retry and captionle
   assert.equal(resolveRecentPricingTreatment(enriched,["地址"],cfg).service,"骨盆调理");
   assert.equal(resolveRecentPricingTreatment(enriched,["想了解小颜术"],cfg).service,"3d 小颜术");
   assert.equal(resolveRecentPricingTreatment(enriched,["骨盆还是小颜术"],cfg).service,null);
+  // Reproduce a recognized but misleading original headline with real SQL.
+  await db.query("UPDATE whatsapp_free_entry_referrals SET ad_name='小颜术 5',treatment_interest='3D 小颜术',treatment_source='headline' WHERE origin_message_id=$1",[inbound]);
+  await db.query("BEGIN");
+  assert.equal(await referrals.syncEnrichedReferralTreatment(attr,{adId:"300",adName:"骨盆 1"},db,cfg),true);
+  await db.query("COMMIT");
+  enriched=(await repo.listCandidates(opts,db))[0];
+  assert.equal(enriched.ad_name,"小颜术 5");
+  assert.equal(enriched.ad_treatment_source,"enriched");
+  assert.equal(resolveRecentPricingTreatment(enriched,["地址"],cfg).service,"骨盆调理");
+  assert.equal(resolveRecentPricingTreatment(enriched,["想了解小颜术"],cfg).service,"3d 小颜术");
   await db.query("UPDATE leads SET appointment_status='set' WHERE id=$1",[lead]);
   assert.deepEqual(await repo.listCandidates(opts,db),[],"verified ad cannot bypass recorded appointment");
   await db.query("UPDATE leads SET appointment_status='none' WHERE id=$1",[lead]);

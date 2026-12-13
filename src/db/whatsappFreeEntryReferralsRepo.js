@@ -53,17 +53,23 @@ async function resolveVerifiedReferralTreatment(evidence,database=pool,config=cl
   return (await resolveVerifiedReferralEvidence(evidence,database,config))?.treatment||null;
 }
 
-// Update only a missing referral value, never the original headline, session,
-// lead preference, consent, sender identity or an existing treatment.
+// Update only missing or explicitly headline-derived referral evidence, never
+// the original headline, session, lead preference, consent or sender identity.
+// Legacy nonempty NULL provenance is eligible only for an explicitly scoped
+// historical repair with an exact snapshot of the original headline/value.
 // The optional cutoff is a second write-time safety check for manual backfill.
-async function fillMissingReferralTreatment({originMessageId,contactId,adId,treatment,source="enriched",expiredOnly=false},database=pool){
+async function fillMissingReferralTreatment({originMessageId,contactId,adId,treatment,source="enriched",expiredOnly=false,legacyHeadline=null},database=pool){
   if(!adId||!["cache","enriched","conflict"].includes(source)||(!treatment&&source!=="conflict"))return false;
+  const legacy=expiredOnly===true && legacyHeadline &&
+    typeof legacyHeadline.adName==="string" && typeof legacyHeadline.treatment==="string";
   const result=await database.query(
     `UPDATE whatsapp_free_entry_referrals r
      SET treatment_interest=$4,treatment_source=$6
      WHERE r.origin_message_id=$1 AND r.contact_id=$2 AND r.meta_ad_id=$3
-       AND r.source_type='ad' AND NULLIF(BTRIM(r.treatment_interest),'') IS NULL
-       AND r.treatment_source IS NULL
+       AND r.source_type='ad'
+       AND ((NULLIF(BTRIM(r.treatment_interest),'') IS NULL AND r.treatment_source IS NULL)
+         OR r.treatment_source='headline'
+         ${legacy ? "OR (r.treatment_source IS NULL AND r.ad_name=$7 AND r.treatment_interest=$8)" : ""})
        AND (NOT $5::boolean OR (
          r.recorded_at < NOW()-INTERVAL '8 days'
          AND EXISTS (SELECT 1 FROM messages m WHERE m.id=r.origin_message_id
@@ -71,7 +77,8 @@ async function fillMissingReferralTreatment({originMessageId,contactId,adId,trea
            AND COALESCE(m.source_created_at,m.created_at)<NOW()-INTERVAL '8 days')
        ))
      RETURNING origin_message_id`,
-    [Number(originMessageId),Number(contactId),String(adId),treatment,expiredOnly===true,source]
+    [Number(originMessageId),Number(contactId),String(adId),treatment,expiredOnly===true,source,
+      ...(legacy?[legacyHeadline.adName,legacyHeadline.treatment]:[])]
   );
   return result.rowCount===1;
 }
@@ -88,11 +95,18 @@ async function syncEnrichedReferralTreatment(attribution,details,database=pool,c
   const treatment=inferConfiguredServiceFromText(details.adName,config);
   const result=await database.query(
     `UPDATE whatsapp_free_entry_referrals r
-     SET treatment_interest=$4,treatment_source=$5
+     SET treatment_interest=CASE
+           WHEN r.treatment_source='enriched' AND r.treatment_interest IS DISTINCT FROM $4::text THEN NULL
+           ELSE $4::text END,
+         treatment_source=CASE
+           WHEN r.treatment_source='enriched' AND r.treatment_interest IS DISTINCT FROM $4::text THEN 'conflict'
+           ELSE $5::text END
      FROM leads l
      WHERE l.id=$1 AND l.contact_id=r.contact_id
        AND r.origin_message_id=$2 AND r.meta_ad_id=$3 AND r.source_type='ad'
-       AND (r.treatment_source='cache' OR (r.treatment_source IS NULL AND NULLIF(BTRIM(r.treatment_interest),'') IS NULL))
+       AND (r.treatment_source IN ('cache','headline')
+         OR (r.treatment_source IS NULL AND NULLIF(BTRIM(r.treatment_interest),'') IS NULL)
+         OR (r.treatment_source='enriched' AND r.treatment_interest IS DISTINCT FROM $4::text))
      RETURNING r.origin_message_id`,
     [Number(attribution.lead_id),Number(attribution.first_message_id),String(details.adId),treatment,treatment?"enriched":"conflict"]
   );
@@ -110,18 +124,20 @@ async function recordIfQualifying(contactId, messageId, attribution, database=po
   if (!ctwa && !adId) return false;
   const adName=String(attribution.adName || attribution.headline || "").slice(0,500);
   const treatment=inferConfiguredServiceFromText(adName);
+  const verify=isNeutro()&&/^\d+$/u.test(adId||"");
+  const headlineSource=verify&&Boolean(treatment);
   const result=await database.query(
     `INSERT INTO whatsapp_free_entry_referrals
-       (origin_message_id,contact_id,ctwa_clid,meta_ad_id,ad_name,treatment_interest,source_type)
-     VALUES ($1,$2,$3,$4,$5,$6,'ad')
+       (origin_message_id,contact_id,ctwa_clid,meta_ad_id,ad_name,treatment_interest,source_type${headlineSource?",treatment_source":""})
+     VALUES ($1,$2,$3,$4,$5,$6,'ad'${headlineSource?",'headline'":""})
      ON CONFLICT (origin_message_id) DO NOTHING
      RETURNING origin_message_id`,
     [Number(messageId),Number(contactId),ctwa,adId,adName || null,treatment]
   );
   // The initial insert is durable before the optional transaction. If
   // enrichment sees no row before insertion, the locked lookup sees its
-  // committed result; if it runs later it corrects cache-derived evidence.
-  if(result.rowCount===1&&!treatment&&isNeutro()&&/^\d+$/u.test(adId||"")){
+  // committed result; if it runs later it corrects cache/headline evidence.
+  if(result.rowCount===1&&verify){
     let client;
     try{
       client=await database.connect();
