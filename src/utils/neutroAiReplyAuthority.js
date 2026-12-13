@@ -648,7 +648,7 @@ function routineReviewTextOnlyState(evidence,reply){
     details:null,clinicalAcknowledgement:null,reviewContinuationTextOnly:true};
 }
 function createReplyOverrideAudit(log=console.info) {
-  const reasons=new Set(), suppressed=new Set(), generatedReplies=new Set();
+  const reasons=new Set(), textChanges=new Set(), suppressed=new Set(), generatedReplies=new Set();
   let modelCalls=0,acceptedModelReply=null;
   return {
     // Track actual provider-authored text for this inbound only, before
@@ -677,8 +677,9 @@ function createReplyOverrideAudit(log=console.info) {
     },
     modelCallCount(){return modelCalls;},
     correctionReasons(){return [...reasons];},
+    textChangeReasons(){return [...textChanges];},
     suppressed(reason){suppressed.add(reason);},
-    change(reason,before,after){if(typeof before==="string"&&typeof after==="string"&&before!==after)reasons.add(reason);return after;},
+    change(reason,before,after){if(typeof before==="string"&&typeof after==="string"&&before!==after){reasons.add(reason);textChanges.add(reason);}return after;},
     note(reason){reasons.add(reason);},
     flush({contactId,inboundId,original,final,outcome}={}){
       const changed=typeof original==="string"&&typeof final==="string"?original!==final:null;
