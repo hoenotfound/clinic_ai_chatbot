@@ -3101,24 +3101,21 @@ async function processIncomingMessage(
     // must NEVER allow unsolicited first-contact prices to slip through.
     // Actual current price enquiries still bypass the guard. Preserve all AI
     // intent fields, clinical escalation and Before & After media eligibility.
-    if (!flagged && !preserveTwoTreatmentDraft && fixedAdFirstReply?.campaignKey !== "neutro_breast_rm68_2026") {
-      const guardedOfferIntro = guardFutureOfferIntroductionReply({
-        channel,
-        isFirstMessage: clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled === true ? false : isFirstMessage,
-        customerText: text,
-        reply,
-        flagged,
-        language: mediaLanguage,
-        services: clinicConfig.services,
-        serviceAliases: clinicConfig.serviceAliases,
-      });
+    const verifiedPriceFormatterWillRun = !flagged && !marketingStopQuestion &&
+      !preserveTwoTreatmentDraft &&
+      fixedAdFirstReply?.campaignKey !== "neutro_breast_rm68_2026" &&
+      (aiPricingEnabled || clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled===true);
+    const deferToVerifiedPriceFormatter=deferAssessmentPricingRewrite({
+      config:clinicConfig,audit:replyOverrideAudit,pricingAuthorityRequired,
+      marketingStopQuestion,formatterWillRun:verifiedPriceFormatterWillRun,
+    });
+    // Where the independently authorized formatter owns the same checks,
+    // do not run the older assessment-first wording replacement at all.
+    if (!deferToVerifiedPriceFormatter && !flagged && !preserveTwoTreatmentDraft && fixedAdFirstReply?.campaignKey !== "neutro_breast_rm68_2026") {
       const finalOfferGuard = clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled === true
         ? guardAssessmentFirstPricingReply({
             channel, customerText: text, reply, flagged, language: mediaLanguage,
             services: clinicConfig.services, serviceAliases: clinicConfig.serviceAliases,
-            // Do not let Gemini's treatment guess create pricing permission.
-            // Short price follow-ups use only the verified customer-named
-            // treatment, with bounded history and topic-change safeguards.
             treatment: verifiedPriceService?.name || null,
             clarifiedPriceService,
             verifiedPricingIntent: Boolean(approvedPricingDecision),
@@ -3129,22 +3126,15 @@ async function processIncomingMessage(
             isFirstMessage,
             preserveNaturalReply:naturalReplyAuthority,
           })
-        : guardedOfferIntro;
+        : guardFutureOfferIntroductionReply({
+            channel, isFirstMessage, customerText: text, reply, flagged,
+            language: mediaLanguage, services: clinicConfig.services,
+            serviceAliases: clinicConfig.serviceAliases,
+          });
       if (finalOfferGuard.replaced) {
-        const deferToVerifiedPriceFormatter=deferAssessmentPricingRewrite({
-          config:clinicConfig,audit:replyOverrideAudit,pricingAuthorityRequired,
-          marketingStopQuestion,
-          // Match the mandatory formatter's actual eligibility below.
-          formatterWillRun: !flagged && !marketingStopQuestion &&
-            !preserveTwoTreatmentDraft &&
-            fixedAdFirstReply?.campaignKey !== "neutro_breast_rm68_2026" &&
-            (aiPricingEnabled || clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled===true),
-        });
-        if(!deferToVerifiedPriceFormatter){
-          console.warn("[Reply guard] Replaced unsolicited treatment price before sending.");
-          replyOverrideAudit.change("guardAssessmentFirstPricingReply",reply,finalOfferGuard.reply);
-          reply = finalOfferGuard.reply;
-        }
+        console.warn("[Reply guard] Replaced unsolicited treatment price before sending.");
+        replyOverrideAudit.change("guardAssessmentFirstPricingReply",reply,finalOfferGuard.reply);
+        reply = finalOfferGuard.reply;
       }
     }
 
@@ -3156,10 +3146,7 @@ async function processIncomingMessage(
     // A real price question must receive an amount even when the model tries
     // to move straight to the assessment. Use only this verified treatment's
     // active configured packages, never a guessed amount or stacked voucher.
-    if (!flagged && !marketingStopQuestion && !preserveTwoTreatmentDraft &&
-        fixedAdFirstReply?.campaignKey !== "neutro_breast_rm68_2026" &&
-        (aiPricingEnabled ||
-         clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled === true)) {
+    if (verifiedPriceFormatterWillRun) {
       const priceReplyInput = {
         customerText: text, reply, treatment: verifiedPriceService?.name || null,
         clarifiedPriceService,
