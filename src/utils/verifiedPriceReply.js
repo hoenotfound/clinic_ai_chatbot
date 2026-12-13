@@ -7,7 +7,7 @@ const { hasTreatmentPriceContent, hasCommercialReplyContent, stripContactCourtes
 const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 const { relatedPricingConflict, unpricedRelatedPrimary } = require("./relatedServicePolicy");
 const clinicConfig = require("../config/clinicConfig");
-const {normalizeMoneyText,scanMyrAmounts}=require("./myrAmountClaims");
+const {normalizeMoneyText,scanMyrAmounts,monetaryClaims,configuredPackageMoney,verifyPackageMoney}=require("./myrAmountClaims");
 const {serviceCandidates,findServicesInText}=require("./conversationPromptContext");
 const { isComplimentaryAssessmentFeeQuestion, complimentaryAssessmentFeeReply, verifiedRoutineAssessmentPriceService, complimentaryAssessmentPriceNote } = require("./complimentaryAssessmentExperience");
 
@@ -207,10 +207,12 @@ function verifiedPricesForService(treatment, promotions, customerText = "", conv
       originals.some(normal => normal !== structured.normal))) return null;
     const localizedCaptions = [option.caption, ...translations]
       .filter((value) => typeof value === "string" && value.trim());
-    const afterVoucher = localizedCaptions.some((copy) =>
-      /(?:优惠后|優惠後|after\s+(?:the\s+)?voucher|selepas\s+baucar)/iu.test(copy) &&
-      /(?:优惠券|優惠券|voucher|baucar)/iu.test(copy)
-    );
+    // Structured offers use the same voucher contract as final validation
+    // and the media plan, including an independently verified face value.
+    const afterVoucher = configuredPackageMoney(option)?.afterVoucher ??
+      localizedCaptions.some((copy) =>
+        /(?:优惠后|優惠後|after\s+(?:the\s+)?voucher|selepas\s+baucar)/iu.test(copy) &&
+        /(?:优惠券|優惠券|voucher|baucar)/iu.test(copy));
     result.push({
       name: String(option.name).trim(), title: String(option.title || "").trim(),
       price: configured || unique[0], afterVoucher,
@@ -621,6 +623,7 @@ function hasMismatchedPackageQuantity(reply,prices){
     return (Object.hasOwn(words,word)?words[word]:Number(word))!==count;
   }));
 }
+const VERIFIED_QUOTE_CONNECTORS=/(?:亲爱的|親愛的|您好|你好|是的|好的|我们|我們|目前|现在|現在|首次体验|首次體驗|初次体验|初次體驗|体验优惠价|體驗優惠價|体验价|體驗價|优惠价|優惠價|价格|價格|价钱|價錢|只需|仅需|僅需|以下|有两个|有兩個|两个|兩個|配套|套餐|优惠|優惠|的|是|为|為|哦|呀|呢|啦|哈|first\s*trial|percubaan pertama|\b(?:hi|hello|dear|yes|of course|currently|now|our|the|for|is|are|at|only|price|prices|package|packages|options|promotional|promo|harga|promosi|pakej|pilihan|untuk|ialah|adalah|semasa|hanya|ya|awak|anda|kami)\b)/giu;
 function preserveVerifiedModelQuote({reply,treatment,prices,firstTrialQuote}={}) {
   const original=String(reply||"").trim();
   if (!original || original.length>400 || !prices?.length ||
@@ -655,10 +658,68 @@ function preserveVerifiedModelQuote({reply,treatment,prices,firstTrialQuote}={})
   // to the configured formatter rather than being released unchecked.
   const trial=/(?:first\s*trial|首次体验|首次體驗|初次体验|初次體驗|体验优惠价|體驗優惠價|percubaan pertama)/iu.test(normalized);
   if(firstTrialQuote!==trial) return null;
-  const connectors=/(?:亲爱的|親愛的|您好|你好|是的|好的|我们|我們|目前|现在|現在|首次体验|首次體驗|初次体验|初次體驗|体验优惠价|體驗優惠價|体验价|體驗價|优惠价|優惠價|价格|價格|价钱|價錢|只需|仅需|僅需|以下|有两个|有兩個|两个|兩個|配套|套餐|优惠|優惠|的|是|为|為|哦|呀|呢|啦|哈|first\s*trial|percubaan pertama|\b(?:hi|hello|dear|yes|of course|currently|now|our|the|for|is|are|at|only|price|prices|package|packages|options|promotional|promo|harga|promosi|pakej|pilihan|untuk|ialah|adalah|semasa|hanya|ya|awak|anda|kami)\b)/giu;
-  residual=residual.replace(/[\p{P}\p{S}\s]/gu," ").replace(connectors,"").trim();
+  residual=residual.replace(/[\p{P}\p{S}\s]/gu," ").replace(VERIFIED_QUOTE_CONNECTORS,"").trim();
   if(residual)return null;
   return original;
+}
+
+// Customer clinical risk is evaluated separately and never relaxed. For
+// outgoing quotes, this exact neutral choice clause makes no suitability
+// assertion about any treatment or customer.
+const neutralPackageChoiceLine=/^(?:你可以看看哪个配套比较适合你|您可以看看哪个配套比较适合您|you can see which package suits you|anda boleh lihat pakej yang sesuai)[\s\p{P}\p{S}]*$/iu;
+// A named-package quote may paraphrase verified facts, not introduce new
+// promises. Reuse the money parser and configured package identities; do not
+// compare the entire reply to the formatter or authorize a new package.
+function preserveVerifiedPackageQuote({reply,decision,promotions=[],language="zh",firstTrialQuote=false,now=Date.now()}={}){
+  const original=String(reply||"").trim(),prices=decision?.prices||[];
+  if(!original||original.length>600||!prices.length||prices.length>4||
+    prices.some(p=>p.name==="Main offer"||p.sessionsIncluded!=null)||
+    MEDIA_SEND_PROMISE.test(original)||hasUnsupportedOutcomePromise(original)||
+    hasComplimentaryPriceClaim(original)||
+    hasMismatchedPackageQuantity(original,prices)||/[?？]/u.test(original))return null;
+  const substantive=original.split(/\r?\n|[;；。]/u).map(x=>x.trim())
+    .filter(line=>!neutralPackageChoiceLine.test(line)).join("\n");
+  if(hasClinicalMediaRisk(substantive))return null;
+  const campaigns=getActivePromotions(promotions,new Date(now)).filter(p=>p.linkedService===decision.treatment&&p.sendOnPriceQuery===true);
+  if(campaigns.length!==1)return null;
+  const options=promotionPackages(campaigns[0]);
+  const text=normalizeMoneyText(original),display=localizedPriceServiceName(decision.treatment,language);
+  if(!text.includes(normalizeMoneyText(display))&&!text.includes(normalizeMoneyText(decision.treatment)))return null;
+  const trial=/(?:first\s*trial|首次体验|首次體驗|初次体验|初次體驗|体验优惠价|體驗優惠價|percubaan pertama)/iu.test(text);
+  if(Boolean(firstTrialQuote)!==trial)return null;
+  const lines=text.split(/\r?\n|[;；。]/u).map(x=>x.trim()).filter(Boolean);
+  const seen=new Set();
+  for(const line of lines){
+    const claims=monetaryClaims(line);
+    const named=prices.filter(p=>line.includes(normalizeMoneyText(p.name)));
+    let residual=line;
+    if(claims.length){
+      if(named.length!==1||seen.has(named[0].name))return null;
+      const p=named[0],option=options.find(q=>q.name===p.name),facts=configuredPackageMoney(option);
+      if(!facts||"RM"+facts.offer!==p.price||facts.afterVoucher!==Boolean(p.afterVoucher)||
+        !verifyPackageMoney(line,facts))return null;
+      const paid=claims.filter(c=>c.role==="offer");
+      if(paid.length!==1||paid[0].afterVoucher!==facts.afterVoucher||
+        new Set(claims.map(c=>c.role)).size!==claims.length)return null;
+      const title=normalizeMoneyText(localizedPricePackageTitle(p.title||"",String(language).toLowerCase()));
+      const originalTitle=normalizeMoneyText(p.title||"");
+      const titleMatch=[title,originalTitle].find(v=>v&&line.includes(v));
+      if(p.title&&(decision.type==="package_options"||decision.source==="numbered_price_menu")&&!titleMatch)return null;
+      if(titleMatch)residual=residual.replace(titleMatch," ");
+      residual=residual.replace(normalizeMoneyText(p.name)," ");
+      for(const claim of claims)residual=residual.replace(claim.raw," ");
+      // Remove role labels only on a verified priced line. Unknown claims,
+      // gifts, eligibility, expiry, duration or quantities remain residual.
+      residual=residual.replace(/(?:使用|用了|扣除|优惠券后|優惠券後|优惠后|優惠後|优惠券|優惠券|折扣券|抵用券|原价|原價|正常价|正常價|之后|之後|后|後|\b(?:after|applying|using|the|voucher|coupon|original|normal|regular|discount|baucar|selepas|guna|asal|biasa)\b)/giu," ");
+      seen.add(p.name);
+    }else if(named.length)return null;
+    residual=residual.replaceAll(normalizeMoneyText(display)," ").replaceAll(normalizeMoneyText(decision.treatment)," ");
+    // Existing quote connectors and a narrowly bounded neutral closing
+    // invite are wording only, not a promise of suitability or availability.
+    if(neutralPackageChoiceLine.test(residual.trim()))continue;
+    if(residual.replace(/[\p{P}\p{S}\s]/gu," ").replace(VERIFIED_QUOTE_CONNECTORS,"").trim())return null;
+  }
+  return seen.size===prices.length?original:null;
 }
 
 // Preserve a bounded multi-service quote only when every line independently
@@ -1103,18 +1164,17 @@ function ensureVerifiedPriceReply({
       enabled:complimentaryAssessmentExperienceEnabled,now})===treatment
     ? complimentaryAssessmentPriceNote(language):"";
   if (preservedModelQuote) return {reply:[preservedModelQuote.replaceAll(treatment,displayTreatment),separateAssessmentNote].filter(Boolean).join("\n\n"),restored:Boolean(separateAssessmentNote),...(preserveNaturalReply?{verifiedQuote:true}:{})};
-  const quote = firstTrialQuote &&
-    !(aiLed && pricingDecision.source === "model_led_customer_context" && prices[0].name !== "Main offer")
+  const quote = firstTrialQuote && prices[0].name === "Main offer"
     ? (locale.startsWith("ms")
       ? `Harga promosi First Trial untuk ${displayTreatment}: ${prices[0].price} 😊`
       : locale.startsWith("en")
         ? `The First Trial promotional price for ${displayTreatment} is ${prices[0].price} 😊`
-        : `${displayTreatment} 的 First Trial 体验优惠价是 ${prices[0].price} 😊`)
+        : `${displayTreatment} 的 First Trial 体验优惠价是 ${prices[0].price} 😊`) + (voucherNote ? "\n\n"+voucherNote : "")
     : locale.startsWith("ms")
-      ? `Untuk ${displayTreatment}, harga promosi terkini ialah:\n${entries}${voucherNote ? "\n\n" + voucherNote : ""} 😊`
+      ? `Untuk ${displayTreatment}, harga promosi ${firstTrialQuote?"First Trial":"terkini"} ialah:\n${entries}${voucherNote ? "\n\n" + voucherNote : ""} 😊`
       : locale.startsWith("en")
-        ? `The current ${displayTreatment} package prices are:\n${entries}${voucherNote ? "\n\n" + voucherNote : ""} 😊`
-        : `${displayTreatment}目前的配套价格是：\n${entries}${voucherNote ? "\n\n" + voucherNote : ""} 😊`;
+        ? `The current ${displayTreatment} ${firstTrialQuote?"First Trial ":""}package prices are:\n${entries}${voucherNote ? "\n\n" + voucherNote : ""} 😊`
+        : `${displayTreatment}目前的${firstTrialQuote?"First Trial 体验":""}配套价格是：\n${entries}${voucherNote ? "\n\n" + voucherNote : ""} 😊`;
   // A clinical/suitability question may need staff input. Do not reproduce
   // potentially unsafe model claims about pain, pregnancy or eligibility;
   // quote verified prices independently without authorizing marketing media.
@@ -1263,4 +1323,4 @@ function guardUnfulfilledPriceQuote(reply,language="zh",{validateMediaPromise=fa
   return {...quote,mediaChanged:media.changed,afterMediaReply};
 }
 
-module.exports = { verifiedPendingPriceAcknowledgment, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, splitVerifiedAssessmentPriceClauses, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, hasAdditionalPriceFallbackQuestion, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
+module.exports = { verifiedPendingPriceAcknowledgment, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, splitVerifiedAssessmentPriceClauses, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, hasAdditionalPriceFallbackQuestion, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, preserveVerifiedPackageQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
