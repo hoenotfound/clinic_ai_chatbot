@@ -3,7 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const {planNeutroReviewContinuation,nonUrgentUrinaryAcknowledgement} =
+const {planNeutroReviewContinuation,canDiscussUrinaryCare} =
   require("../src/utils/neutroReviewContinuation");
 const {secondaryReplyAttentionAllowedSql,isSecondaryAiReplyEligible} =
   require("../src/services/whatsappSecondaryAdsOnlyEligibility");
@@ -167,11 +167,24 @@ test("no deterministic recovery for clinical suitability or medication questions
   }
 });
 
-test("nonurgent urinary symptom gets safe non-promotional acknowledgement", () => {
-  const reply=nonUrgentUrinaryAcknowledgement("单身没结过婚，漏尿问题","zh");
-  assert.match(reply,/医生评估/);
-  assert.doesNotMatch(reply,/可治|保证|RM|预约|免费/);
-  assert.equal(nonUrgentUrinaryAcknowledgement("你好","zh"),null);
+test("ordinary urinary concern can receive safe model-owned wording in three languages", () => {
+  const examples=[
+    ["腹部跟骨盆 还有漏尿","明白哦 😊 腹部和骨盆的问题可以一起了解。漏尿建议让医生评估，再看看骨盆调理是否适合作为辅助护理。","zh"],
+    ["Abdomen, pelvis and urinary leakage","We can discuss pelvic care as supportive care after a doctor assesses the leakage.","en"],
+    ["Perut, pelvis dan kencing bocor","Kita boleh bincangkan penjagaan pelvis sebagai sokongan. Sebaiknya jumpa doktor untuk penilaian.","ms"],
+  ];
+  for(const [customerText,reply,language] of examples)
+    assert.equal(canDiscussUrinaryCare({customerText,reply,language}),true,language);
+  for(const [customerText,reply,language] of [
+    ["漏尿问题","骨盆调理可以改善漏尿，医生也可以评估。","zh"],
+    ["漏尿问题","可以了解骨盆护理。","zh"],
+    ["漏尿，突然腿麻木","建议医生评估。","zh"],
+    ["漏尿还有血尿","建议医生评估。","zh"],
+    ["我漏尿可以做吗？","建议医生评估。","zh"],
+    ["I have urinary leakage and fever","See a doctor for evaluation.","en"],
+    ["urinary leakage","This treatment cures leakage. See a doctor.","en"],
+    ["kencing bocor","Rawatan ini merawat masalah itu. Jumpa doktor.","ms"],
+  ])assert.equal(canDiscussUrinaryCare({customerText,reply,language}),false,customerText+" "+reply);
 });
 
 test("default secondary reply restriction stays closed for pending clinical reviews",()=>{
@@ -220,7 +233,9 @@ test("AI reply transport forwards narrow inbound anchor; followups and media do 
   assert.match(server,/reviewReplyToInboundMessageId: savedInbound.id/g);
   assert.match(server,/anchorMessageId: directReplyAnchor \|\| recoveryAnchor/);
   assert.match(server,/reviewContinuationTextOnly/);
-  assert.match(server,/nonUrgentUrinaryAcknowledgement\(text, mediaLanguage\)/);
+  assert.doesNotMatch(server,/nonUrgentUrinaryAcknowledgement/);
+  assert.match(server,/canDiscussUrinaryCare\(\{customerText:text,reply:aiReply,language:mediaLanguage\}\)/);
+  assert.match(server,/draft_urinary_clinical_boundary/);
   assert.ok(server.includes(String.raw`/^neutro\s+sense\b/iu.test`), "Neutro-only review guard must use proper regex whitespace operators");
   assert.match(dispatch,/origin==="ai_reply" && anchorMessageId != null/);
   assert.match(prompt,/simple affirmative to a prior question about sitting/);

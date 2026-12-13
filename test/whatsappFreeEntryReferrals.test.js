@@ -17,8 +17,8 @@ test("Only actual inbound CTWA referral with ad evidence creates a distinct sess
 
 
 const clinicConfig=require("../src/config/clinicConfig");
-const config={businessName:"Neutro Sense TCM Centre",services:[{name:"3D 小颜术"},{name:"脉冲波调理"},{name:"骨盆调理"}],
- serviceAliases:[{alias:"小颜术",officialService:"3D 小颜术"},{alias:"脉冲",officialService:"脉冲波调理"},{alias:"骨盆",officialService:"骨盆调理"}]};
+const config={businessName:"Neutro Sense TCM Centre",services:[{name:"3D 小颜术"},{name:"脉冲波调理"},{name:"骨盆调理"},{name:"徒手体态调理"}],
+ serviceAliases:[{alias:"小颜术",officialService:"3D 小颜术"},{alias:"脉冲",officialService:"脉冲波调理"},{alias:"骨盆",officialService:"骨盆调理"},{alias:"徒手整骨",officialService:"徒手体态调理"}]};
 function installConfig(t){
  const keys=Object.keys(config);
  const prior=Object.fromEntries(keys.map(k=>[k,clinicConfig[k]]));
@@ -70,19 +70,33 @@ test("verified enrichment updates only the corresponding WhatsApp referral",asyn
   assert.equal(await repo.syncEnrichedReferralTreatment({...a,...change},d,database,config),false);
  assert.equal(await repo.syncEnrichedReferralTreatment(a,{...d,adName:"generic headline"},database,config),true);
  assert.deepEqual(queries[3].params,[9,88,"300",null,"conflict"]);
- assert.match(queries[3].sql,/r\.treatment_source='cache'/);
+ assert.match(queries[3].sql,/r\.treatment_source IN \('cache','headline'\)/);
+ assert.match(queries[3].sql,/r\.treatment_source='enriched' AND r\.treatment_interest IS DISTINCT FROM/);
  assert.equal(await repo.syncEnrichedReferralTreatment(a,d,database,{...config,businessName:"Other clinic"}),false);
  assert.equal(queries.length,4);
 });
-test("known headline and duplicate inbound never repeat verified metadata lookups",async t=>{
+test("recognized but misleading headline is checked once against exact ad evidence; duplicates are ignored",async t=>{
  installConfig(t);
+ for(const evidence of [
+  {exact_names:["骨盆 1"],cached_name:"骨盆 1"},
+  {exact_names:[],cached_name:"骨盆 1"}
+ ]){
+  const queries=[];
+  const database={async query(sql,params){
+    queries.push({sql,params});
+    if(sql.includes("AS exact_names"))return {rows:[evidence]};
+    return {rowCount:1};
+  },async connect(){return {...this,release(){}}}};
+  assert.equal(await repo.recordIfQualifying(7,88,{source:"meta_ads",sourceType:"ad",adId:"300",headline:"徒手整骨｜从头到脚🦶"},database),true);
+  assert.match(queries[0].sql,/'headline'/);
+  assert.equal(queries[0].params[5],"徒手体态调理");
+  assert.match(queries[4].sql,/r\.treatment_source='headline'/);
+  assert.deepEqual(queries[4].params,[88,7,"300","骨盆调理",false,evidence.exact_names.length?"enriched":"cache"]);
+ }
  let calls=0;
- const database={async query(){calls++;return {rowCount:1}}};
- assert.equal(await repo.recordIfQualifying(7,88,{source:"meta_ads",sourceType:"ad",adId:"300",headline:"小颜术 5"},database),true);
- assert.equal(calls,1);
  const duplicate={async query(){calls++;return {rowCount:0}}};
- assert.equal(await repo.recordIfQualifying(7,88,{source:"meta_ads",sourceType:"ad",adId:"300",headline:"generic"},duplicate),false);
- assert.equal(calls,2);
+ assert.equal(await repo.recordIfQualifying(7,88,{source:"meta_ads",sourceType:"ad",adId:"300",headline:"徒手整骨"},duplicate),false);
+ assert.equal(calls,1);
 });
 test("failed optional ad lookup preserves verified referral insertion",async t=>{
  installConfig(t);
@@ -131,4 +145,22 @@ test("backfill moves past unresolved full pages and reports completion",async()=
  assert.equal(totals.unresolved,1);
  assert.equal(totals.resolvable,1);
  assert.equal(totals.complete,true);
+});
+
+test("scoped expired legacy headline repair requires unchanged original headline and value",async()=>{
+ const {backfill}=require("../scripts/backfillVerifiedReferralTreatment");
+ const queries=[];
+ const database={async query(sql,params){
+  queries.push({sql,params});
+  if(sql.includes("SELECT data FROM clinic_config"))return {rows:[{data:config}]};
+  if(sql.includes("SELECT r.origin_message_id"))return {rows:[{origin_message_id:88,contact_id:9599,meta_ad_id:"300",ad_name:"徒手整骨｜从头到脚🦶",treatment_interest:"徒手体态调理",treatment_source:null}]};
+  if(sql.includes("AS exact_names"))return {rows:[{exact_names:["骨盆 1"]}]};
+  return {rowCount:1};
+ }};
+ const result=await backfill({database,apply:true,contactIds:[9599,9613],logger:{log(){}}});
+ assert.equal(result.updated,1);
+ assert.deepEqual(queries[1].params,[250,2147483648,[9599,9613]]);
+ assert.match(queries[3].sql,/r\.ad_name=\$7 AND r\.treatment_interest=\$8/);
+ assert.match(queries[3].sql,/r\.recorded_at < NOW\(\)-INTERVAL '8 days'/);
+ assert.deepEqual(queries[3].params,[88,9599,"300","骨盆调理",true,"enriched","徒手整骨｜从头到脚🦶","徒手体态调理"]);
 });

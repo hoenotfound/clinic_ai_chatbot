@@ -9,7 +9,7 @@ const { bareServiceName, isStandaloneSpinalConcern, planTcmReviewReply } =
 const triggers = require("../src/utils/attentionTriggers");
 const { categorizeAiReview, hasClinicalMediaRisk, isUrinaryLeakageConcern } =
   require("../src/utils/aiReviewPolicy");
-const { planNeutroReviewContinuation, nonUrgentUrinaryAcknowledgement } =
+const { planNeutroReviewContinuation, canDiscussUrinaryCare } =
   require("../src/utils/neutroReviewContinuation");
 const { isComplimentaryAssessmentFeeQuestion, complimentaryAssessmentFeeReply } = require("../src/utils/complimentaryAssessmentExperience");
 const { parseAiReplyResult } = require("../src/utils/aiReplyResult");
@@ -157,7 +157,7 @@ function harness({ failDelivery = false, now = null } = {}) {
     stillDiscussingCampaign: () => false,
     sanitizeRm68BookingReadyDetails: ({ details }) => details,
     planNeutroReviewContinuation,
-    nonUrgentUrinaryAcknowledgement,
+    canDiscussUrinaryCare,
     isComplimentaryAssessmentFeeQuestion,
     complimentaryAssessmentFeeReply,
     inboundProcessingRepo: incomingRepo,

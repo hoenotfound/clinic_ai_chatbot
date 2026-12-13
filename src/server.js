@@ -93,7 +93,7 @@ const { isUnanswerableCustomerReply, isIncompleteAnswer } = require("./utils/aiS
 const {recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,resolveReviewAcknowledgement,canHonorNoReply,salesFollowUpIntent,persistSalesFollowUpIntent,createReplyOverrideAudit,createClinicalReviewEvidenceReader,modelOwnedOutgoingDecision,finalizeModelOwnedWording}=require("./utils/neutroAiReplyAuthority");
 const { resolveNeutroFacialDeviceReview } = require("./utils/neutroFacialDeviceReview");
 const { isSimpleGreeting, safeGreetingReply } = require("./utils/simpleGreetingReviewRecovery");
-const { planNeutroReviewContinuation, nonUrgentUrinaryAcknowledgement } =
+const { planNeutroReviewContinuation, canDiscussUrinaryCare } =
   require("./utils/neutroReviewContinuation");
 const {
   resolveResultMediaForReply,
@@ -2031,23 +2031,33 @@ async function processIncomingMessage(
         clinicalAcknowledgement = null;
       }
 
-      // A confirmed urinary-leakage report needs staff clinical review even
-      // when the model incorrectly returned a normal or information outcome.
-      // Genuine urgent events and explicit staff ownership remain separate.
+      // Urinary leakage is a consultation concern, not automatic clearance
+      // or a reason to replace the model's wording. A safe general discussion
+      // is text-only; genuine clinical uncertainty still needs review.
       if (clinicConfig.businessType === "tcm_clinic" &&
           isUrinaryLeakageConcern(text) && !keywordReason && !urgentSafety &&
           !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text) &&
           (!flagged || reviewRequired)) {
-        flagged = true;
-        reviewRequired = true;
-        reviewType = "clinical";
-        bookingReady = false;
-        priceQuery = false;
-        packageQuery = false;
+        const ordinaryDiscussion = naturalReplyAuthority && !flagged && !reviewRequired &&
+          modelPricingIntent?.structured === true && modelPricingIntent.outcome === "normal" &&
+          !bookingReady && !priceQuery && !packageQuery &&
+          !details?.appointmentScheduling && !details?.appointmentProposal && !details?.appointmentPreference &&
+          canDiscussUrinaryCare({customerText:text,reply:aiReply,language:mediaLanguage});
+        if (!ordinaryDiscussion) {
+          flagged = true;
+          reviewRequired = true;
+          reviewType = "clinical";
+          bookingReady = false;
+          priceQuery = false;
+          packageQuery = false;
+          clinicalAcknowledgement = null;
+        } else {
+          // A general symptom discussion never authorises media or actions.
+          reviewContinuationTextOnly = true;
+        }
         serviceQuery = false;
         serviceQuerySource = null;
         details = null;
-        clinicalAcknowledgement = null;
       }
 
       // A model can miss a clear complaint, refund or legal escalation.
@@ -3573,9 +3583,9 @@ async function processIncomingMessage(
       }
     }
 
-    // A non-urgent urinary symptom merits one staff review, not complete
-    // silence. Use fixed non-diagnostic copy; never trust generated medical
-    // reassurance or mark the clinical review as resolved.
+    // A non-urgent urinary symptom merits one staff review when clinical
+    // uncertainty remains; use the shared model-owned acknowledgement path.
+    // The existing breast-specific safety acknowledgement is unchanged.
     if (flagged && reviewRequired && reviewType === "clinical" &&
         !clinicalAcknowledgement && !keywordReason && !urgentSafety &&
         !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text) &&
@@ -3587,7 +3597,7 @@ async function processIncomingMessage(
           : mediaLanguage === "en"
             ? "For a breast lump or nodule, we cannot confirm whether the RM68 care is suitable through chat. Please seek a medical evaluation first. Our staff will review your enquiry. 💚"
             : "关于乳房结节或肿块，我们不能仅通过聊天判断是否适合 RM68 护理。建议先由医生检查，我们也会请工作人员跟进您的咨询。💚")
-        : nonUrgentUrinaryAcknowledgement(text, mediaLanguage);
+        : null;
     }
 
     // An unverified screening capability requires a staff answer. Send a
@@ -3836,7 +3846,7 @@ async function processIncomingMessage(
           modelPricingIntent.outcome==="review_required" &&
           modelPricingIntent.reviewType===category && !languageReviewRequired;
         const specialtySafety=category==="clinical" &&
-          (isBreastLumpConcern(text) || rm68ClinicalConcern || isUrinaryLeakageConcern(text));
+          (isBreastLumpConcern(text) || rm68ClinicalConcern);
         // An ordinary information review is not mandatory safety copy.
         // Do not prepend a scripted acknowledgement to a valid model reply.
         const requiredSafetyText=(specialtySafety||(!modelOwnedWording&&category==="information"))?clinicalAcknowledgement:null;
@@ -3870,7 +3880,7 @@ async function processIncomingMessage(
       if(naturalReplyAuthority && clinicalAcknowledgement &&
         modelOwnedOutgoingDecision({config:clinicConfig,audit:replyOverrideAudit,reply:clinicalAcknowledgement,
           language:mediaLanguage,exception:Boolean(urgentSafety||keywordReason||isActiveSafetyConcern(text)||
-            (category==="clinical"&&(isBreastLumpConcern(text)||rm68ClinicalConcern||isUrinaryLeakageConcern(text))))})==="hold"){
+            (category==="clinical"&&(isBreastLumpConcern(text)||rm68ClinicalConcern)))})==="hold"){
         clinicalAcknowledgement=null;
         replyOverrideAudit.note("review_non_model_wording_held");
       }
@@ -4641,8 +4651,11 @@ async function processIncomingMessage(
       // commercial authority. The live priceQuery flag can still revoke
       // permission after approval (review, booking or other later veto).
       // Do not re-read the model's raw package, treatment or intent fields.
-      const approvedOrdinaryRequest=Boolean(aiPricingMode==="enabled"&&priceDecision?.type==="price"&&
-        priceQuery&& !["customer_concern_both","confirmed_prior_quote"].includes(priceDecision.source));
+      const approvedPriceIntent=Boolean(priceDecision&&
+        (priceDecision.type==="price"&&priceQuery ||
+          priceDecision.type==="package_options"&&(priceQuery||packageQuery)));
+      const approvedOrdinaryRequest=Boolean(aiPricingMode==="enabled"&&approvedPriceIntent&&
+        !["customer_concern_both","confirmed_prior_quote"].includes(priceDecision.source));
       const assessmentEnabled=clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true;
       const assessmentUtil=require("./utils/complimentaryAssessmentExperience");
       const requiredAssessment=Boolean(priceDecision&&assessmentEnabled&&
@@ -4662,9 +4675,22 @@ async function processIncomingMessage(
         const unavailable=reason=>{priceReject(reason);return null;};
         if(!livePrice||!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now()))
           return unavailable("offer_changed");
-        if(!priceQuery||priceDecision.type!=="price"||priceDecision.prices.length!==1||
-          priceDecision.prices[0].name!=="Main offer"||priceDecision.prices[0].afterVoucher||
-          priceDecision.prices[0].sessionsIncluded!=null)return unavailable("scope_not_ordinary");
+        // The upstream approval already fixes the selected package identities.
+        // Support the same bounded set (one to four), including named and
+        // voucher offers. Do not infer extra packages or re-enable vetoed intent.
+        const prices=priceDecision.prices;
+        const named=prices.some(p=>p.name!=="Main offer");
+        if(!approvedPriceIntent||prices.length>4||
+          new Set(prices.map(p=>p.name)).size!==prices.length||
+          (named&&prices.some(p=>p.name==="Main offer"))||
+          (priceDecision.type==="package_options"&&!named)||
+          prices.some(p=>p.sessionsIncluded!=null))
+          return unavailable("scope_not_ordinary");
+        // Named or voucher quotes need the configured terms, not just an
+        // independently matched set of numbers. Keep the stricter comparator.
+        const packageScope=named||prices.some(p=>p.afterVoucher);
+        const fullPackageTerms=prices.some(p=>p.afterVoucher||p.name!=="Main offer"&&p.title);
+        if(packageScope&&aiPricingMode!=="enabled")return unavailable("scope_not_ordinary");
         if(priceDecision.clinicalHistory||priceDecision.pendingClinicalContinuation||reviewRequired||reviewContinuationTextOnly||
           hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isExplicitStaffRequest(text))
           return unavailable("review_or_safety");
@@ -4690,7 +4716,7 @@ async function processIncomingMessage(
         const complete=requiredAssessment?[configured,assessmentUtil.complimentaryAssessmentPriceNote(mediaLanguage)].join("\n\n"):configured;
         if(finalApprovedQuoteStatus(complete,priceDecision,quoteContext)!=="quoted")
           return unavailable("configured_quote_invalid");
-        return {configured:complete,mixed};
+        return {configured:complete,mixed,fullPackageTerms};
       };
       const verifiedPriceFallback=()=>{
         const verified=configuredOrdinaryPrice();
@@ -4699,7 +4725,7 @@ async function processIncomingMessage(
       };
       // Reuse the same independent price contract for an authored draft,
       // a successful correction and the configured last resort.
-      const matchesOrdinaryPrice=(value,configured)=>{
+      const matchesOrdinaryPrice=(value,configured,fullPackageTerms=false)=>{
         if(finalApprovedQuoteStatus(value,priceDecision,quoteContext)!=="quoted")return false;
         const {verifiedRoutineEquivalent,comboDraftMatches}=require("./utils/verifiedSpecialReply");
         if(verifiedRoutineEquivalent(value,configured,mediaLanguage))return true;
@@ -4711,6 +4737,13 @@ async function processIncomingMessage(
         if(!actual||!expected||(requiredAssessment&&!actual.hasAssessment))return false;
         value=actual.priceText;configured=expected.priceText;
         if(verifiedRoutineEquivalent(value,configured,mediaLanguage))return true;
+        // The lightweight amount-only paraphrase validator cannot prove
+        // named package titles, voucher conditions or additional terms.
+        // Retain the complete independently formatted quote instead.
+        if(fullPackageTerms)return Boolean(priceUtil.preserveVerifiedPackageQuote({
+          reply:value,decision:priceDecision,promotions:clinicConfig.promotions,language:mediaLanguage,
+          firstTrialQuote:/(?:first\s*trial|首次体验|首次體驗|初次体验|初次體驗|体验优惠价|體驗優惠價|percubaan pertama)/iu.test(configured)
+        }));
         const shared=require("./utils/verifiedPriceReply").verifiedSharedFacialOffer(clinicConfig.promotions);
         if(shared&&shared.services.includes(priceDecision.treatment))
           return comboDraftMatches(value,{...shared,mode:"direct",reply:configured});
@@ -4749,6 +4782,8 @@ async function processIncomingMessage(
           requiresInformationReview:staleOrdinaryQuote},
         validate:draft=>{
           // Validate the actual outgoing text, not its authorship marker.
+          if(isUrinaryLeakageConcern(text)&&!canDiscussUrinaryCare({customerText:text,reply:draft,language:mediaLanguage}))
+            return priceReject("draft_urinary_clinical_boundary");
           if(require("./utils/aiSilentReviewPolicy").isIncompleteAnswer(draft,text))return priceReject("draft_incomplete");
           if(naturalAppointmentReplyConflict(draft,appointmentTurnContext,details||{})||
             unsupportedSlotLimitClaim(draft,text,(Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),new Date(savedInbound.created_at||Date.now())))return priceReject("draft_appointment_conflict");
@@ -4766,13 +4801,13 @@ async function processIncomingMessage(
             // Keep a genuinely authored, unchanged quote that already passed
             // the upstream fact/action guards. Independent recovery must not
             // impose a new wording whitelist on normal accepted replies.
-            if(!ordinary.mixed&&draft===reference&&expectedQuote==="quoted"&&
+            if(!ordinary.mixed&&!ordinary.fullPackageTerms&&draft===reference&&expectedQuote==="quoted"&&
               replyOverrideAudit.modelAuthored(draft)&&
               (!requiredAssessment||require("./utils/verifiedPriceReply").splitVerifiedAssessmentPriceClauses(draft,mediaLanguage,assessmentEnabled)?.hasAssessment))return true;
             const valid=ordinary.mixed
               ?require("./utils/verifiedPricingBusinessFacts").verifyMixedPriceLocationDraft(
-                draft,locationFacts,value=>matchesOrdinaryPrice(value,ordinary.configured))
-              :matchesOrdinaryPrice(draft,ordinary.configured);
+                draft,locationFacts,value=>matchesOrdinaryPrice(value,ordinary.configured,ordinary.fullPackageTerms))
+              :matchesOrdinaryPrice(draft,ordinary.configured,ordinary.fullPackageTerms);
             return valid||priceReject(ordinary.mixed?"draft_price_location_mismatch":"draft_price_claim_mismatch");
           }
           // Non-ordinary quotes and mixed requests without a complete

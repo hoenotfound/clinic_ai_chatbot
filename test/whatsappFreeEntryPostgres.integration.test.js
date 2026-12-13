@@ -102,6 +102,8 @@ test("Postgres free-entry candidate, claim/recheck, post-reply silence and billi
     await client.query(fs.readFileSync(path.join(__dirname,
       "../src/db/migrations/145_whatsapp_referral_treatment_provenance.sql"), "utf8"));
     await client.query(fs.readFileSync(path.join(__dirname,
+      "../src/db/migrations/146_whatsapp_referral_headline_provenance.sql"), "utf8"));
+    await client.query(fs.readFileSync(path.join(__dirname,
       "../src/db/migrations/059_whatsapp_free_only_safety.sql"), "utf8"));
     await client.query(fs.readFileSync(path.join(__dirname,
       "../src/db/migrations/070_whatsapp_24h_service_reply_exceptions.sql"), "utf8"));
