@@ -1158,6 +1158,8 @@ test("actual server final wording boundary holds backend output and never bypass
    finalApprovedQuoteStatus:verified?require("../src/utils/finalPricingMediaAuthority").finalApprovedQuoteStatus:()=> "safe_unquoted",approvedPackagePricesCurrent:verified?mediaAuthority.approvedPackagePricesCurrent:()=>false,bookingReady:false,twoTreatmentQuote:null,
    ensureVerifiedPriceReply:verifiedPrice.ensureVerifiedPriceReply,localizedPriceServiceName:verifiedPrice.localizedPriceServiceName,preserveVerifiedModelQuote:verifiedPrice.preserveVerifiedModelQuote,reviewRequired:clinical,rm68CampaignContinuationTextOnly:false,staffPriceConflict:false,rejectedModelPricing:false,unresolvedAssessmentPrice:false,
    hasClinicalMediaRisk:()=>unsafe,isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,
+   isUrinaryLeakageConcern:require("../src/utils/aiReviewPolicy").isUrinaryLeakageConcern,
+   canDiscussUrinaryCare:require("../src/utils/neutroReviewContinuation").canDiscussUrinaryCare,
    verifiedPendingPriceAcknowledgment:require("../src/utils/verifiedPriceReply").verifiedPendingPriceAcknowledgment,
    guardUnfulfilledPriceQuote:require("../src/utils/verifiedPriceReply").guardUnfulfilledPriceQuote,
    priceQuery:!revokedPrice&&!packageOnly,packageQuery:!revokedPrice&&(packageOnly||!semantic),serviceQuery:true,serviceQuerySource:"model",

@@ -1,6 +1,6 @@
 "use strict";
 
-const { hasClinicalMediaRisk, isUrinaryLeakageConcern } = require("./aiReviewPolicy");
+const { hasClinicalMediaRisk, isUrinaryLeakageConcern, hasOtherUrinaryClinicalRisk } = require("./aiReviewPolicy");
 const { hasExplicitPriceRequest } = require("./customerEnquiryEvidence");
 const { safeServiceFromCustomer } = require("./initialOfferReplyGuard");
 const { resolveVerifiedPriceFollowUpService } = require("./priceFollowUpContext");
@@ -161,16 +161,21 @@ function planNeutroReviewContinuation({
   return null;
 }
 
-function nonUrgentUrinaryAcknowledgement(customerText, language) {
-  if (!isUrinaryLeakageConcern(customerText)) return null;
-  const locale = String(language || "").toLowerCase();
-  if (locale.startsWith("ms")) {
-    return "Terima kasih kerana berkongsi 😊 Masalah kebocoran air kencing boleh mempunyai pelbagai punca. Sebaiknya dapatkan pemeriksaan doktor untuk mengetahui puncanya. Kami boleh bantu terangkan penilaian postur secara berasingan, tanpa menganggap rawatan postur boleh menyelesaikan masalah ini.";
-  }
-  if (locale.startsWith("en")) {
-    return "Thanks for sharing 😊 Urine leakage can have different causes, so a doctor should assess it. We can explain our posture assessment separately, but cannot assume a posture treatment would resolve the leakage.";
-  }
-  return "谢谢你告诉我们哦😊 漏尿可能有不同原因，建议先让医生评估，不能单凭聊天判断。体态方面我们可以另外介绍评估内容，但不能直接认为体态调理就能改善漏尿。";
+// Permit an ordinary, model-authored, non-promotional discussion only when
+// independent evidence does not require clinical review. This gate never
+// generates or replaces the customer's reply.
+function canDiscussUrinaryCare({customerText, reply, language} = {}) {
+  const question=String(customerText||"");
+  const draft=String(reply||"").trim();
+  if(!isUrinaryLeakageConcern(question)||hasOtherUrinaryClinicalRisk(question)||
+    !draft||draft.length>700||
+    require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language))return false;
+  // Personal diagnosis, clearance or a package to treat incontinence needs review.
+  if(/(?:为什么|為什麼|什么原因|甚麼原因|怎么治|怎麼治|如何治疗|如何治療|是不是|是否患|适合我|適合我|我.{0,12}(?:能不能|可不可以|能做|可以做|适合做|適合做)|配套|套餐|\b(?:what causes|why am i|diagnos\w*|can i (?:do|have|receive)|am i suitable|which package|treat my|cure my|kenapa|punca saya|saya sesuai|boleh saya buat|pakej)\b)/iu.test(question))return false;
+  // No efficacy, causal/structural claims, personal clearance, prices or
+  // booking. Allow conditional supportive care and medical evaluation.
+  if(/(?:改善|缓解|緩解|治愈|治癒|治好|治疗漏尿|治療漏尿|有效|保证|保證|根治|修复盆底|修復盆底|强化盆底|強化盆底|骨盆(?:前倾|前傾|错位|錯位|歪斜)|导致|導致|因为|因為|无需|無需|不用|不必|没问题|沒問題|适合你做|適合你做|可以做疗程|可以做療程|预约|預約|优惠|優惠|配套|套餐|价格|價錢|收费|收費|\b(?:cur(?:e|es|ed|ing)|treat(?:s|ed|ing)?|improv\w*|reliev\w*|reduc\w*|prevent\w*|strengthen\w*|fix\w*|guarantee\w*|effective|caused by|due to|misalign\w*|no need|not necessary|safe|suitable for you|book\w*|appointment|price|promo\w*|package|rm\s*\d+|sembuh|merawat|mengurangkan|memulihkan|berkesan|dijamin|disebabkan|tidak perlu|selamat|tempahan|temujanji|harga|promosi|pakej)\b)/iu.test(draft))return false;
+  return /(?:医生|醫生).{0,24}(?:评估|評估|检查|檢查|诊查|診查)|(?:就医|就醫)|\b(?:doctor|physician|doktor)\b.{0,85}\b(?:assess\w*|evaluat\w*|check\w*|examin\w*|menilai|periksa|pemeriksaan)\b|\b(?:see|consult|visit|jumpa|berjumpa|rujuk)\b.{0,45}\b(?:doctor|physician|doktor)\b|\b(?:assessment|evaluation|examination|pemeriksaan)\b.{0,45}\b(?:doctor|physician|doktor)\b/iu.test(draft);
 }
 
-module.exports = { planNeutroReviewContinuation, nonUrgentUrinaryAcknowledgement };
+module.exports = { planNeutroReviewContinuation, canDiscussUrinaryCare };
