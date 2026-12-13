@@ -952,7 +952,16 @@ function ensureVerifiedPriceReply({
         !require("./customerEnquiryEvidence").hasExplicitPackageOptionsRequest(customerText) &&
         !require("./currentOfferEnquiry").isCurrentOfferEnquiry(customerText) &&
         safeText && safeText !== original && isSafeUnquotedReply(safeText) &&
-        safeText === nonPriceExplanation(original,{strictClaims:true});
+        safeText === nonPriceExplanation(original,{strictClaims:true}) &&
+        // Keep only a complete unchanged prefix and drop self-contained
+        // trailing commercial clauses. Never stitch text across a deleted
+        // condition, or turn an incomplete dependent fragment into an answer.
+        original.startsWith(safeText+"\n") &&
+        /[。.!！？?][\s\p{S}\uFE0F]*$/u.test(safeText) &&
+        !/^(?:因此|所以|不过|不過|但是|这样|這樣|以上|这个|這個|that is why|therefore|however|but|so|this means|for this offer|jadi|oleh itu|namun|tetapi)\b/iu.test(safeText) &&
+        original.slice(safeText.length+1).split(/\n+/u).filter(Boolean).every(line=>
+          (hasTreatmentPriceContent(line)||hasComplimentaryPriceClaim(line)||MEDIA_SEND_PROMISE.test(line)) &&
+          !hasClinicalMediaRisk(line)&&!hasUnsupportedOutcomePromise(line));
       return { reply: safeText || acknowledgement || fallback, restored: true, verifiedNonPriceGuidance,
         ...(retainedModelText ? {retainedModelText:safeText} : {}) };
     }
