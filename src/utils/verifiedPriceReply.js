@@ -944,7 +944,17 @@ function ensureVerifiedPriceReply({
           : "我可以先帮你介绍这项疗程哦 😊";
       const acknowledgement = aiFirstReplyAuthority &&
         acknowledgementAfterCommercialCleanup(customerText,language);
-      return { reply: safeText || acknowledgement || fallback, restored: true, verifiedNonPriceGuidance };
+      // A commercial cleanup may retain a complete, independently safe excerpt
+      // of the model's own answer. This is deletion only, not new scripted
+      // wording. Never mark generated factual guidance or a fallback as authored.
+      const retainedModelText = aiFirstReplyAuthority && !needsFactualCorrection &&
+        !verifiedNonPriceGuidance && !hasExplicitPriceRequest(customerText) &&
+        !require("./customerEnquiryEvidence").hasExplicitPackageOptionsRequest(customerText) &&
+        !require("./currentOfferEnquiry").isCurrentOfferEnquiry(customerText) &&
+        safeText && safeText !== original && isSafeUnquotedReply(safeText) &&
+        safeText === nonPriceExplanation(original,{strictClaims:true});
+      return { reply: safeText || acknowledgement || fallback, restored: true, verifiedNonPriceGuidance,
+        ...(retainedModelText ? {retainedModelText:safeText} : {}) };
     }
     const question = (promotionQuestion || (commercialClarification && require("./currentOfferEnquiry").isBroadCommercialQuestion(customerText))) ? (locale.startsWith("ms")
       ? "Promosi rawatan yang mana satu anda ingin tahu ya? 😊"
