@@ -473,7 +473,7 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
   "customerEnquiryEvidence","complimentaryAssessmentExperience","shadowPriceException","neutroComboOfferReply",
   "unconfirmedMediaPromiseGuard","repeatedPriceClarification","verifiedPricingBusinessFacts","neutroBreastRm68Campaign",
   "neutroAdministrativeReviewReply","neutroUnverifiedPulseDepth","appointmentCancellationSafety","attentionTriggers",
-  "aiReviewPolicy","appointmentHoursGuard","replyLanguageGuard","verifiedSpecialReply","finalPricingMediaAuthority","resultMediaTrigger","aiSilentReviewPolicy","appointmentInviteContinuity"])
+  "aiReviewPolicy","appointmentHoursGuard","replyLanguageGuard","verifiedSpecialReply","finalPricingMediaAuthority","resultMediaTrigger","aiSilentReviewPolicy","appointmentInviteContinuity","repeatVisitPriceReply"])
   Object.assign(util,require("../src/utils/"+name));
  const fixture=require("./fixtures/neutro-pricing-assessment-20261127.json");
  const now=Date.now();
