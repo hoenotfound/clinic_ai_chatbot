@@ -204,7 +204,7 @@ test("Manually delivered picture with an older caption still suppresses repeat",
 test("Server wires one approved decision to guard, quote, media and duplicate lookup",()=>{
   const server=fs.readFileSync(path.join(__dirname,"../src/server.js"),"utf8");
   assert.match(server,/const legacyPricingApproval = resolveApprovedPricingAssessment\(/u);
-  assert.match(server,/const selectedPricingApproval = unresolvedAssessmentPrice\s*\? \{decision:null,reason:"assessment_or_treatment_fee_ambiguous"\}\s*:\s*staleModelPricing\s*\? \{decision:null,reason:"stale_current_intent"\}\s*:\s*rejectedModelPricing[\s\S]{0,150}semanticPricingApproval \|\| legacyPricingApproval;/u);
+  assert.match(server,/const selectedPricingApproval = futureOfferPermissionOnly\s*\? \{decision:null,reason:"future_offer_permission_only"\}\s*:\s*unresolvedAssessmentPrice\s*\? \{decision:null,reason:"assessment_or_treatment_fee_ambiguous"\}\s*:\s*staleModelPricing\s*\? \{decision:null,reason:"stale_current_intent"\}\s*:\s*rejectedModelPricing[\s\S]{0,150}semanticPricingApproval \|\| legacyPricingApproval;/u);
   assert.match(server,/const pricingApproval = staffPriceConflict\s*\? \{decision:null,reason:"conflicting_staff_quote"\}\s*:\s*regularPriceReply\s*\? \{decision:null,reason:"regular_price_text_only"\}\s*:\s*selectedPricingApproval;/u);
   assert.match(server,/const approvedPricingDecision = pricingApproval.decision/u);
   assert.match(server,/verifiedPricingIntent: Boolean\(approvedPricingDecision\)/u);
