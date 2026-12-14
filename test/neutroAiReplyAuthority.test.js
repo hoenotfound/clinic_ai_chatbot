@@ -1500,6 +1500,30 @@ test("actual server final wording boundary holds backend output and never bypass
    const plan=recovered.mediaAuthority.finalizePricingMediaAuthority({...recovered.facts,
      authorityRequired:true,approvedDecision:recovered.decision,reply:recovered.result.reply,naturalReplyAuthority:true});
    assert.equal(plan.quoteStatus,"quoted");assert.equal(plan.reason,null);
+   const assessment=require("../src/utils/complimentaryAssessmentExperience");
+   const resolver=require("../src/utils/aiPricingIntentDecision");
+   const history=recovered.ctx.commercialHistory;
+   const now=history.at(-1).pricingCreatedAtMs;
+   const input={...recovered.facts,conversationHistory:history,customerText:history.at(-1).content,now,
+     complimentaryAssessmentExperienceEnabled:true,modelIntent:{structured:true,outcome:"normal",priceQuery:true,treatment:"骨盆调理"}};
+   const staffIndex=history.findIndex(t=>t.pricingStaffAuthored);
+   const patch=(index,values)=>history.map((t,i)=>i===index?{...t,...values}:t);
+   for(const changed of [
+     patch(staffIndex,{pricingVerifiedStaffText:false,pricingBusinessAppPlaceholder:true}),
+     patch(staffIndex,{content:"[Verified STAFF message] 骨盆调理 RM999"}),
+     patch(staffIndex,{content:"[Verified STAFF message] 我们改做3D 小颜术"}),
+     patch(history.length-3,{content:"我怀孕了"}),
+     patch(history.length-3,{content:"我不想做骨盆调理了"}),
+     patch(history.length-3,{content:"改做3D 小颜术"}),
+     patch(history.length-2,{content:"中医师会先为您提供独立的1对1体态评估+体验，不需要选择任何正式疗程。"})
+   ]){
+     assert.equal(assessment.verifiedRoutineAssessmentPriceService({...input,conversationHistory:changed,enabled:true}),null);
+     assert.equal(resolver.resolveModelLedPricingDecision({...input,conversationHistory:changed}),null);
+   }
+   const explicitFee="体态评估+体验多少钱？";
+   assert.equal(assessment.isComplimentaryAssessmentFeeQuestion(explicitFee,true,history),true);
+   assert.equal(resolver.resolveModelLedPricingDecision({...input,customerText:explicitFee,
+     conversationHistory:patch(history.length-1,{content:explicitFee})}),null);
  }
  // The approved decision, not the model metadata remaining at the final
  // boundary, supplies authority. Replay real upstream single-offer selection.
