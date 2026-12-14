@@ -135,7 +135,7 @@ function verifiedRoutineAssessmentPriceService({customerText,conversationHistory
   if(namedStep&&isRecentPricingThread(turns,turns.length-3,now))return namedStep;
   if(!isVerifiedRoutineAssessmentStep(preceding,candidates))return null;
   const {resolveEstablishedTreatmentPrice}=require("./priceConversationRecovery");
-  const selected=resolveEstablishedTreatmentPrice({customerText:current,session:turns,services,serviceAliases,now});
+  const selected=resolveEstablishedTreatmentPrice({customerText:current,session:turns,services,serviceAliases,now,allowVerifiedStaffBridge:true});
   if(!selected||selected.name==="1对1体态评估")return null;
   const prior=turns.slice(0,-2);
   const {safeServiceFromCustomer}=require("./initialOfferReplyGuard");
