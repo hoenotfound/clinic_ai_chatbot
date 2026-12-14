@@ -83,7 +83,13 @@ function isVerifiedStaffTurn(turn) {
 // introductory offer, quoted fee, different treatment or staff text this way.
 // A separate assessment-only offer is not a step in the paid treatment.
 function isSeparateAssessmentOffer(copy){
-  return /(?:\b(?:assessment|experience|consultation)\s+(?:only|alone|on its own|by itself|separately)\b|\b(?:only|just)\s+(?:(?:the|this|that|an?|your|our)\s+)?(?:(?:introductory|intro|posture|body|complimentary)\s+)*(?:assessment|experience|consultation)\b|\b(?:without|no obligation to|not required to|need not|don't have to|do not have to)\s+(?:book|purchase|buy|choose|take|pay for|have|undergo|commit to)?\s*(?:(?:a|the|any|full|paid)\s+)*(?:treatment|session|package)\b|\b(?:standalone|stand-alone|separate|independent)\s+(?:introductory\s+|posture\s+)?(?:assessment|experience|consultation)\b)/iu.test(String(copy||""));
+  const text=String(copy||"").normalize("NFKC");
+  // Explicitly standalone assessment/experience and no-purchase language
+  // have the same meaning in all supported clinic languages.
+  const separateChinese=/(?:独立|獨立|单独|單獨|仅限|僅限|只(?:做|安排|提供|需要)?).{0,24}(?:评估|評估|体验|體驗)|(?:评估|評估|体验|體驗).{0,16}(?:单独|單獨|独立|獨立)|(?:不必|无需|無需|不用|不需要|不须|不須|无需承诺|無需承諾).{0,16}(?:购买|購買|选择|選擇|预约|預約|接受|做|付费|付費).{0,20}(?:护理|護理|疗程|療程|治疗|治療|配套|套餐)|(?:只|仅|僅)(?:想|要|需|须|須|做|来|來|进行|進行)?(?:体验|體驗|评估|評估)/u;
+  const separateMalay=/\b(?:penilaian|sesi\s+(?:pengenalan|pengalaman)|konsultasi)\s+(?:sahaja|secara\s+berasingan|tersendiri)\b|\b(?:hanya|sekadar)\s+(?:untuk\s+)?(?:penilaian|sesi\s+(?:pengenalan|pengalaman)|konsultasi)\b|\b(?:tanpa|tidak\s+perlu|tak\s+perlu|tak\s+wajib|tidak\s+wajib)\s+(?:(?:membeli|beli|memilih|pilih|menempah|tempah|mengambil|ambil|membayar|bayar|menjalani|jalani)\s+)?(?:sebarang\s+|apa-apa\s+)?(?:rawatan|pakej)\b/iu;
+  if(separateChinese.test(text)||separateMalay.test(text))return true;
+  return /(?:\b(?:assessment|experience|consultation)\s+(?:only|alone|on its own|by itself|separately)\b|\b(?:only|just)\s+(?:(?:the|this|that|an?|your|our)\s+)?(?:(?:introductory|intro|posture|body|complimentary)\s+)*(?:assessment|experience|consultation)\b|\b(?:without|no obligation to|not required to|need not|don't have to|do not have to)\s+(?:book|purchase|buy|choose|take|pay for|have|undergo|commit to)?\s*(?:(?:a|the|any|full|paid)\s+)*(?:treatment|session|package)\b|\b(?:standalone|stand-alone|separate|independent)\s+(?:introductory\s+|posture\s+)?(?:assessment|experience|consultation)\b)/iu.test(text);
 }
 // Readable staff participation can preserve, but never independently
 // establish, a customer-selected treatment. No clinical advice, commercial
@@ -183,6 +189,7 @@ function assistantIntroducesCompetingPaidService(turn, chosenService, candidates
   const assessmentIntro = /(?:先|首先).{0,36}(?:体态评估|體態評估).{0,12}(?:体验|體驗)/iu.test(message);
   const freeAssessment = /(?:免费|免費|complimentary|free|percuma)/iu.test(message);
   const safeIntroAssessment = chosenService !== "1对1体态评估" &&
+    !isSeparateAssessmentOffer(message) &&
     mentioned.includes(chosenService) && mentioned.includes("1对1体态评估") &&
     (assessmentIntro || freeAssessment) &&
     !/\b(?:RM|MYR)\s*[1-9]\d{1,5}\b/iu.test(message);
