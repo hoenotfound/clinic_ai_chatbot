@@ -110,7 +110,7 @@ function isVerifiedRoutineAssessmentStep(turn,candidates){
   // Do not classify a separately advertised free experience as this step.
   const routineChinese =
     /(?:先.{0,24}(?:中医师|中醫師|治疗师|治療師)|(?:中医师|中醫師|治疗师|治療師).{0,16}先).{0,40}(?:体态|體態|身体|身體)评估/iu.test(copy.replace(/評估/gu,"评估")) &&
-    /(?:了解|评估|評估|看看).{0,32}(?:情况|情況|状态|狀態|需求|部位|适合|適合|调理|調理)/u.test(copy);
+    /(?:了解|评估|評估|看看).{0,32}(?:情况|情況|状态|狀態|需求|部位|适合|適合|调理|調理|体态线条|體態線條|调整|調整|放松|放鬆)/u.test(copy);
   return !isSeparateAssessmentOffer(copy)&&names.length===1&&names[0]==="1对1体态评估"&&
     (routineEnglish||routineChinese)&&
     !/(?:\b(?:RM|MYR)\s*\d|\b(?:free|complimentary|fee|fees|charges?|price|cost|separate|different treatment|another treatment|also offer|package)\b|免费|免費|收费|收費|另外|配套|正式(?:疗程|療程)|单独|單獨|只做|(?:评估|評估)\s*[+＋]\s*[体體]验(?![^。！？!?\n]{0,40}(?:了解|看看|再根据|再根據|再看|确定|確定|调整|調整)))/iu.test(copy);
