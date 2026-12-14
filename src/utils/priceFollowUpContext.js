@@ -83,7 +83,25 @@ function isVerifiedStaffTurn(turn) {
 // introductory offer, quoted fee, different treatment or staff text this way.
 // A separate assessment-only offer is not a step in the paid treatment.
 function isSeparateAssessmentOffer(copy){
-  return /(?:\b(?:assessment|experience|consultation)\s+(?:only|alone|on its own|by itself|separately)\b|\b(?:only|just)\s+(?:(?:the|this|that|an?|your|our)\s+)?(?:(?:introductory|intro|posture|body|complimentary)\s+)*(?:assessment|experience|consultation)\b|\b(?:without|no obligation to|not required to|need not|don't have to|do not have to)\s+(?:book|purchase|buy|choose|take|pay for|have|undergo|commit to)?\s*(?:(?:a|the|any|full|paid)\s+)*(?:treatment|session|package)\b|\b(?:standalone|stand-alone|separate|independent)\s+(?:introductory\s+|posture\s+)?(?:assessment|experience|consultation)\b)/iu.test(String(copy||""));
+  const text=String(copy||"").normalize("NFKC");
+  // Explicitly standalone assessment/experience and no-purchase language
+  // have the same meaning in all supported clinic languages.
+  const separateChinese=/(?:独立|獨立|单独|單獨|仅限|僅限|只(?:做|安排|提供|需要)?).{0,24}(?:评估|評估|体验|體驗)|(?:评估|評估|体验|體驗).{0,16}(?:单独|單獨|独立|獨立)|(?:不必|无需|無需|不用|不需要|不须|不須|无需承诺|無需承諾).{0,16}(?:购买|購買|选择|選擇|预约|預約|接受|做|付费|付費).{0,20}(?:护理|護理|疗程|療程|治疗|治療|配套|套餐)|(?:只|仅|僅)(?:想|要|需|须|須|做|来|來|进行|進行)?(?:体验|體驗|评估|評估)/u;
+  const separateMalay=/\b(?:penilaian|sesi\s+(?:pengenalan|pengalaman)|konsultasi)\s+(?:sahaja|secara\s+berasingan|tersendiri)\b|\b(?:hanya|sekadar)\s+(?:untuk\s+)?(?:penilaian|sesi\s+(?:pengenalan|pengalaman)|konsultasi)\b|\b(?:tanpa|tidak\s+perlu|tak\s+perlu|tak\s+wajib|tidak\s+wajib)\s+(?:(?:membeli|beli|memilih|pilih|menempah|tempah|mengambil|ambil|membayar|bayar|menjalani|jalani)\s+)?(?:sebarang\s+|apa-apa\s+)?(?:rawatan|pakej)\b/iu;
+  if(separateChinese.test(text)||separateMalay.test(text))return true;
+  return /(?:\b(?:assessment|experience|consultation)\s+(?:only|alone|on its own|by itself|separately)\b|\b(?:only|just)\s+(?:(?:the|this|that|an?|your|our)\s+)?(?:(?:introductory|intro|posture|body|complimentary)\s+)*(?:assessment|experience|consultation)\b|\b(?:without|no obligation to|not required to|need not|don't have to|do not have to)\s+(?:book|purchase|buy|choose|take|pay for|have|undergo|commit to)?\s*(?:(?:a|the|any|full|paid)\s+)*(?:treatment|session|package)\b|\b(?:standalone|stand-alone|separate|independent)\s+(?:introductory\s+|posture\s+)?(?:assessment|experience|consultation)\b)/iu.test(text);
+}
+// Readable staff participation can preserve, but never independently
+// establish, a customer-selected treatment. No clinical advice, commercial
+// claim, competing service, unknown echo or ownership instruction is a bridge.
+function isVerifiedSameServiceStaffBridge(turn,treatment,candidates){
+  if(!isVerifiedStaffTurn(turn)||turn.pricingVerifiedStaffText!==true||
+    turn.pricingBusinessAppPlaceholder===true||turn.verifiedOutboundImageUrl)return false;
+  const copy=pricingMessageText(turn).replace(STAFF_MESSAGE,"").trim();
+  if(!copy||hasClinicalMediaRisk(copy)||TOPIC_RESET.test(copy)||
+    /\[unsupported|message deleted|\b(?:RM|MYR)\s*\d|[价價][钱錢格位]|收费|收費|优惠|優惠|配套|套餐|\b(?:price|cost|harga|package|offer|free)\b/iu.test(copy))return false;
+  const names=findServicesInText(copy,candidates);
+  return names.includes(treatment)&&!assistantIntroducesCompetingPaidService(turn,treatment,candidates);
 }
 function isVerifiedRoutineAssessmentStep(turn,candidates){
   if(turn?.role!=="assistant"||turn.pricingDeliveredBotMessage!==true||
@@ -98,10 +116,10 @@ function isVerifiedRoutineAssessmentStep(turn,candidates){
   // Do not classify a separately advertised free experience as this step.
   const routineChinese =
     /(?:先.{0,24}(?:中医师|中醫師|治疗师|治療師)|(?:中医师|中醫師|治疗师|治療師).{0,16}先).{0,40}(?:体态|體態|身体|身體)评估/iu.test(copy.replace(/評估/gu,"评估")) &&
-    /(?:了解|评估|評估|看看).{0,32}(?:情况|情況|状态|狀態|需求|部位|适合|適合|调理|調理)/u.test(copy);
+    /(?:了解|评估|評估|看看).{0,32}(?:情况|情況|状态|狀態|需求|部位|适合|適合|调理|調理|体态线条|體態線條|调整|調整|放松|放鬆)/u.test(copy);
   return !isSeparateAssessmentOffer(copy)&&names.length===1&&names[0]==="1对1体态评估"&&
     (routineEnglish||routineChinese)&&
-    !/(?:\b(?:RM|MYR)\s*\d|\b(?:free|complimentary|fee|fees|charges?|price|cost|separate|different treatment|another treatment|also offer|package)\b|免费|免費|收费|收費|另外|配套|正式(?:疗程|療程)|单独|單獨|只做|(?:评估|評估)\s*[+＋](?:\s*)[体體]验)/iu.test(copy);
+    !/(?:\b(?:RM|MYR)\s*\d|\b(?:free|complimentary|fee|fees|charges?|price|cost|separate|different treatment|another treatment|also offer|package)\b|免费|免費|收费|收費|另外|配套|正式(?:疗程|療程)|单独|單獨|只做|(?:评估|評估)\s*[+＋]\s*[体體]验(?![^。！？!?\n]{0,40}(?:了解|看看|再根据|再根據|再看|确定|確定|调整|調整)))/iu.test(copy);
 }
 
 // A delivered explanation of the customer's own named treatment may include
@@ -171,6 +189,7 @@ function assistantIntroducesCompetingPaidService(turn, chosenService, candidates
   const assessmentIntro = /(?:先|首先).{0,36}(?:体态评估|體態評估).{0,12}(?:体验|體驗)/iu.test(message);
   const freeAssessment = /(?:免费|免費|complimentary|free|percuma)/iu.test(message);
   const safeIntroAssessment = chosenService !== "1对1体态评估" &&
+    !isSeparateAssessmentOffer(message) &&
     mentioned.includes(chosenService) && mentioned.includes("1对1体态评估") &&
     (assessmentIntro || freeAssessment) &&
     !/\b(?:RM|MYR)\s*[1-9]\d{1,5}\b/iu.test(message);
@@ -582,7 +601,7 @@ function resolveVerifiedPriceFollowUpService({
 module.exports = {
   isContextualPriceReference, isContinuedTreatmentPriceQuestion,
   pricingMessageText, isVerifiedStaffTurn, isRecentPricingThread,
-  assistantIntroducesCompetingPaidService, isVerifiedRoutineAssessmentStep, isNamedRoutineAssessmentStep, isSeparateAssessmentOffer,
+  assistantIntroducesCompetingPaidService, isVerifiedRoutineAssessmentStep, isNamedRoutineAssessmentStep, isSeparateAssessmentOffer, isVerifiedSameServiceStaffBridge,
   resolveContinuedTreatmentPriceService, resolveVerifiedPriceFollowUpService,
   resolveRecentFirstTreatmentPriceService, resolveBookingResponsePriceService,
   resolveAnsweredConcernPriceService, resolveAnsweredConcernBothContinuation,

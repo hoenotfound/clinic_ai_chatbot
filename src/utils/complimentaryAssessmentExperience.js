@@ -89,7 +89,7 @@ function complimentaryAssessmentFeeReply(language = "zh") {
 // routine assessment before an established paid treatment as a new offer.
 const BARE_ASSESSMENT_PRICE = /^(?:(?:请问|請問|nak\s+tahu)\s*)?(?:how\s+much|price|cost|harga|berapa|brapa|brp|berapa\s+ya|多少钱|多少錢|几多钱|幾多錢|几钱|幾錢|价钱|價錢|价格|價格|价位|價位)[\s?？。.!！]*$/iu;
 const EXTENDED_ASSESSMENT_PRICE = /^(?:(?:那样|那樣|那么|那麼|那|所以|请问|請問|想问|想問)\s*){0,3}(?:价钱|價錢|价格|價格|价位|價位|收费|收費|费用|費用)(?:\s*(?:方面|是|要|大概|多少|几多|幾多|如何|怎么|怎麼|算|呢|吗|嗎|呀|啊)){0,6}[\s?？。.!！]*$|^(?:(?:and|so|may i ask|please)\s+)?(?:what(?:'s| is)\s+(?:the\s+)?(?:price|cost|fee)|how much (?:is it|does it cost)|(?:price|cost|fee)\s+(?:please|then)|berapa\s+(?:harga|kos|bayaran)(?:nya)?|harga(?:nya)?\s+berapa)[\s?？。.!！]*$/iu;
-const DISTINCT_INTRO_OFFER = /(?:免费|免費|complimentary|\bfree\b|percuma|(?:评估|評估|assessment|penilaian)\s*(?:\+|＋|加|和|与|與|及|and|bersama)\s*(?:体验|體驗|(?:(?:introductory|intro)\s+)?experience|sesi\s+(?:pengalaman|pengenalan))|正式(?:疗程|療程|护理|護理|调理|調理)|full\s+treatment|rawatan\s+penuh|另(?:外)?收[费費]|priced separately|harga berasingan)/iu;
+const DISTINCT_INTRO_OFFER = /(?:免费|免費|complimentary|\bfree\b|percuma|(?:评估|評估|assessment|penilaian)\s*(?:\+|＋|加|和|与|與|及|and|bersama)\s*(?:(?:入门|入門|初步)?(?:体验|體驗)|(?:(?:introductory|intro)\s+)?experience|sesi\s+(?:pengalaman|pengenalan))|正式(?:疗程|療程|护理|護理|调理|調理)|full\s+treatment|rawatan\s+penuh|另(?:外)?收[费費]|priced separately|harga berasingan)/iu;
 function extendedFeeQuestion(current){return EXTENDED_ASSESSMENT_PRICE.test(current)||isGenericChineseFeeQuestion(current)||isGenericEnglishAmountQuestion(current);}
 function genericIntroPriceReference(current,answer){
   return BARE_ASSESSMENT_PRICE.test(current) ||
@@ -135,17 +135,31 @@ function verifiedRoutineAssessmentPriceService({customerText,conversationHistory
   if(namedStep&&isRecentPricingThread(turns,turns.length-3,now))return namedStep;
   if(!isVerifiedRoutineAssessmentStep(preceding,candidates))return null;
   const {resolveEstablishedTreatmentPrice}=require("./priceConversationRecovery");
-  const selected=resolveEstablishedTreatmentPrice({customerText:current,session:turns,services,serviceAliases,now});
+  // Use the original inbound for the history identity check. NFKC is only
+  // for lexical comparison (e.g. Chinese full-width question marks).
+  const selected=resolveEstablishedTreatmentPrice({customerText:pricingMessageText(last),session:turns,services,serviceAliases,now,allowVerifiedStaffBridge:true});
   if(!selected||selected.name==="1对1体态评估")return null;
   const prior=turns.slice(0,-2);
   const {safeServiceFromCustomer}=require("./initialOfferReplyGuard");
-  const anchor=prior.findLastIndex(t=>t.role==="user"&&
-    safeServiceFromCustomer(pricingMessageText(t),services,serviceAliases)?.name===selected.name);
+  // Repeated customer mentions during a concern discussion do not erase
+  // the earlier delivered explanation of that same selected treatment.
+  // Search for the latest customer anchor with actual delivered bot proof,
+  // without crossing a conflicting selection, unsafe or unreadable turn.
+  const {isVerifiedSameServiceStaffBridge}=require("./priceFollowUpContext");
+  const anchor=prior.findLastIndex((t,i)=>t.role==="user"&&
+    safeServiceFromCustomer(pricingMessageText(t),services,serviceAliases)?.name===selected.name&&
+    prior.slice(i+1).some(a=>a.role==="assistant"&&a.pricingDeliveredBotMessage===true&&
+      !a.verifiedOutboundImageUrl&&!isVerifiedStaffTurn(a)&&
+      findServicesInText(pricingMessageText(a),candidates).includes(selected.name)&&
+      !assistantIntroducesCompetingPaidService(a,selected.name,candidates)));
   if(anchor<0||!isRecentPricingThread(turns,anchor,now)||
-     !prior.slice(anchor+1).some(t=>t.role==="assistant"&&t.pricingDeliveredBotMessage===true&&
-       !t.verifiedOutboundImageUrl&&!isVerifiedStaffTurn(t)&&
-       findServicesInText(pricingMessageText(t),candidates).includes(selected.name)&&
-       !assistantIntroducesCompetingPaidService(t,selected.name,candidates)))return null;
+    prior.slice(anchor+1).some(t=>t.role==="user"?
+      require("./aiReviewPolicy").hasClinicalMediaRisk(pricingMessageText(t))||
+      findServicesInText(pricingMessageText(t),candidates).some(name=>name!==selected.name)||
+      /(?:不要|不想做|换个|換個|改做|退订|退訂|\b(?:switch|instead|stop|unsubscribe)\b)/iu.test(pricingMessageText(t)):
+      isVerifiedStaffTurn(t)?!isVerifiedSameServiceStaffBridge(t,selected.name,candidates):
+      t.role!=="assistant"||t.pricingDeliveredBotMessage!==true||
+      assistantIntroducesCompetingPaidService(t,selected.name,candidates)))return null;
   return selected.name;
 }
 function complimentaryAssessmentPriceNote(language="zh"){

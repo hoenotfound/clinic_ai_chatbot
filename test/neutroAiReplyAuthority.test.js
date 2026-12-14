@@ -1103,8 +1103,8 @@ test("actual server final wording boundary holds backend output and never bypass
   const verifiedPrice=require("../src/utils/verifiedPriceReply");
   const mediaAuthority=require("../src/utils/finalPricingMediaAuthority");
   const incident=require("./fixtures/neutroPricingIncidents20261212");
-  const facts={promotions,services:(facialCase==="ad"||engagedCase||returningPriceCase||assessmentCase)?incident.services:(facialCase?facialNames:[treatment]).map(name=>({name})),
-    serviceAliases:(facialCase==="ad"||engagedCase||returningPriceCase||assessmentCase)?incident.serviceAliases:facialCase?[{alias:"3D",officialService:treatment},{alias:"3D小颜术",officialService:treatment},{alias:"9D",officialService:facialNames[1]}]:[],
+  const facts={promotions,services:(facialCase==="ad"||engagedCase||returningPriceCase||assessmentCase||pelvicCase==="routine_assessment")?incident.services:(facialCase?facialNames:[treatment]).map(name=>({name})),
+    serviceAliases:(facialCase==="ad"||engagedCase||returningPriceCase||assessmentCase||pelvicCase==="routine_assessment")?incident.serviceAliases:facialCase?[{alias:"3D",officialService:treatment},{alias:"3D小颜术",officialService:treatment},{alias:"9D",officialService:facialNames[1]}]:[],
     resultMedia:facialCase||pelvicCase?[{enabled:true,service:treatment,items:[{imageUrl:"/api/config/result-media/image/101"},{imageUrl:"/api/config/result-media/image/102"}]}]:[]};
   // Capture approved terms before the simulated expiry, as production does.
   const approvalPromotions=promotions.map(p=>({...p,validUntil:null}));
@@ -1113,7 +1113,19 @@ test("actual server final wording boundary holds backend output and never bypass
   const turn=(role,content,seconds,extra={})=>({role,content,pricingCreatedAtMs:now-seconds*1000,
     ...(role==="assistant"?{pricingDeliveredBotMessage:true}:{}),...extra});
   const welcome="Hi～想了解 Neutro Sense TCM 3D 小颜术，可以 WhatsApp 跟进我和发相关优惠～";
-  const commercialHistory=pelvicCase?[
+  const commercialHistory=pelvicCase==="routine_assessment"?[
+    turn("user","Hi～我对 Neutro Sense TCM 骨盆调理有兴趣，可以跟进我，有优惠也发我看看 😊",8576),
+    turn("assistant","Hi～欢迎来到 Neutro Sense 😊\n\n想了解骨盆调理对吗～\n\n想问下，你目前比较困扰的是小腹凸、腰髋紧，还是体态不平衡呢？",8573),
+    turn("assistant","这个是我们顾客护理后的 Before & After 😊\n从照片可以参考她当次在骨盆/下半身线条和整体体态视觉上的变化。每个人基础状态不同，实际变化会不一样哦～",8571,{verifiedOutboundImageUrl:facts.resultMedia[0].items[0].imageUrl}),
+    turn("assistant","再给你看一个顾客护理后的 Before & After 😊\n可以参考她当次在体态、下半身线条和整体视觉上的变化。实际效果还是会看每个人本身的状态哦～",8567,{verifiedOutboundImageUrl:facts.resultMedia[0].items[1].imageUrl}),
+    turn("user","我骨盆很大，想收小",8486),
+    turn("assistant","[Verified STAFF message]\n明白哦～😊 如果你觉得骨盆比较宽，想让下半身看起来更紧致、线条更好看，可以先了解我们的骨盆调理。\n\n如果是骨盆位置、体态或周围肌肉紧张造成的视觉宽大，通过针对性的调理，有机会改善整体线条和体态哦～不过如果是天生骨架比较宽，就不能直接缩小骨骼本身。\n\n想了解一下，你是本身骨盆就比较宽，还是生完孩子后才发现骨盆变宽、胯部变大呢？",5598,{pricingStaffAuthored:true,pricingVerifiedStaffText:true,pricingDeliveredBotMessage:false}),
+    turn("user","本身骨盆就是大",62),
+    turn("assistant","明白哦～如果本身骨架就偏大，骨骼本身的尺寸是没办法直接缩小的哦 😊 不过很多时候视觉上显得宽大，也跟整体体态、周围肌肉紧绷、假胯宽或站姿代偿有关。\n\n中医师会先帮你做一个1对1的体态评估+体验，看看目前体态线条有没有可以调整放松的空间 ❤️ 你平时下半身会有容易水肿、久坐腰紧，还是假胯宽的感觉吗？",56),
+    turn("user","好",22),
+    turn("assistant","中医师会先帮你做一个1对1的体态评估+入门体验，了解你的体态和困扰，再看适合怎样调理 ❤️ 你平时哪一天比较方便过来 PJ 这边呢？我帮你看看时间～",17),
+    turn("user",currentText,0)
+  ]:pelvicCase?[
     turn("user",pelvicCase==="returning"?"Hi～我对 Neutro Sense TCM 骨盆调理有兴趣，可以跟进我，有优惠也发我看看 😊":"骨盆调理",65),
     turn("assistant","想了解骨盆调理对吗～想问下，你目前比较困扰的是小腹凸、腰髋紧，还是体态不平衡呢？",61),
     turn("assistant","这个是我们顾客护理后的 Before & After 😊",57,{verifiedOutboundImageUrl:facts.resultMedia[0].items[0].imageUrl}),
@@ -1145,9 +1157,9 @@ test("actual server final wording boundary holds backend output and never bypass
   assert.equal(prices?.[0]?.price,expectedAmount);
   let decision={type:"price",treatment,source:"customer_delivered_result_price",directDeliveredPriceReference:true,clarifiedPriceService:treatment,prices};
   if(pelvicCase){
-    const input={...facts,promotions:approvalPromotions,customerText:currentText,conversationHistory:commercialHistory,now,allowOfferEnquiries:true,allowReturningTrialPrice:true,modelIntent:{...modelIntent,packageQuery:packageOnly}};
+    const input={...facts,promotions:approvalPromotions,customerText:currentText,conversationHistory:commercialHistory,now,allowOfferEnquiries:true,allowReturningTrialPrice:true,complimentaryAssessmentExperienceEnabled:assessmentEnabled,modelIntent:{...modelIntent,packageQuery:packageOnly}};
     const resolver=require("../src/utils/aiPricingIntentDecision");
-    const candidate=selectedPackage||packageOnly?resolver.resolveAiPricingDecision({...input,treatment,priceQuery:!packageOnly,packageQuery:packageOnly}):pelvicCase==="returning"?require("../src/utils/shadowPriceException").resolveShadowPriceException(input):resolver.resolveDeliveredResultPrice(input);
+    const candidate=pelvicCase==="routine_assessment"?resolver.resolveModelLedPricingDecision(input):selectedPackage||packageOnly?resolver.resolveAiPricingDecision({...input,treatment,priceQuery:!packageOnly,packageQuery:packageOnly}):pelvicCase==="returning"?require("../src/utils/shadowPriceException").resolveShadowPriceException(input):resolver.resolveDeliveredResultPrice(input);
     if(selectedPackage)assert.deepEqual(candidate?.prices.map(p=>p.name),[selectedPackage]);
     assert.ok(candidate,currentText);
     const checked=require("../src/utils/approvedPricingDecision").resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate});
@@ -1518,6 +1530,47 @@ test("actual server final wording boundary holds backend output and never bypass
      }
    }
  }
+ // Exact production conversation (relative timestamps, no customer
+ // identifiers). Both approved package quotes and the distinct free
+ // assessment must survive final correction failure.
+ for(const mode of ["observe","enabled"])for(const treatment of [null,"骨盆调理","1对1体态评估"]){
+   const recovered=await run({verified:true,semantic:true,pelvicCase:"routine_assessment",assessmentEnabled:true,
+     customerText:"请问什么价格？",modelIntentOverride:{treatment},mode,senderId:2,correctionExhausted:true});
+   assert.equal(recovered.decision.treatment,"骨盆调理");
+   assert.match(recovered.result.reply,/Package A[^\n]*RM388/u);
+   assert.match(recovered.result.reply,/Package B[^\n]*RM268/u);
+   assert.match(recovered.result.reply,/1对1体态评估 \+ 体验是免费的/u);
+   assert.equal(recovered.reviews,0);
+   const plan=recovered.mediaAuthority.finalizePricingMediaAuthority({...recovered.facts,
+     authorityRequired:true,approvedDecision:recovered.decision,reply:recovered.result.reply,naturalReplyAuthority:true});
+   assert.equal(plan.quoteStatus,"quoted");assert.equal(plan.reason,null);
+   const assessment=require("../src/utils/complimentaryAssessmentExperience");
+   const resolver=require("../src/utils/aiPricingIntentDecision");
+   const history=recovered.ctx.commercialHistory;
+   const now=history.at(-1).pricingCreatedAtMs;
+   const input={...recovered.facts,conversationHistory:history,customerText:history.at(-1).content,now,
+     complimentaryAssessmentExperienceEnabled:true,modelIntent:{structured:true,outcome:"normal",priceQuery:true,treatment:"骨盆调理"}};
+   const staffIndex=history.findIndex(t=>t.pricingStaffAuthored);
+   const patch=(index,values)=>history.map((t,i)=>i===index?{...t,...values}:t);
+   for(const changed of [
+     patch(staffIndex,{pricingVerifiedStaffText:false,pricingBusinessAppPlaceholder:true}),
+     patch(staffIndex,{content:"[Verified STAFF message] 骨盆调理 RM999"}),
+     patch(staffIndex,{content:"[Verified STAFF message] 我们改做3D 小颜术"}),
+     patch(history.length-3,{content:"我怀孕了"}),
+     patch(history.length-3,{content:"我不想做骨盆调理了"}),
+     patch(history.length-3,{content:"改做3D 小颜术"}),
+     patch(history.length-2,{content:"中医师会先为您提供独立的1对1体态评估+体验，不需要选择任何正式疗程。"}),
+     patch(history.length-2,{content:"中医师会先帮你做一个独立的1对1体态评估+入门体验，了解你的体态和情况，不必购买任何护理。"}),
+     patch(history.length-2,{content:"中医师会先帮你做一个1对1体态评估+体验，看看你的情况。你可以只体验，不用购买护理。"})
+   ]){
+     assert.equal(assessment.verifiedRoutineAssessmentPriceService({...input,conversationHistory:changed,enabled:true}),null);
+     assert.equal(resolver.resolveModelLedPricingDecision({...input,conversationHistory:changed}),null);
+   }
+   const explicitFee="体态评估+体验多少钱？";
+   assert.equal(assessment.isComplimentaryAssessmentFeeQuestion(explicitFee,true,history),true);
+   assert.equal(resolver.resolveModelLedPricingDecision({...input,customerText:explicitFee,
+     conversationHistory:patch(history.length-1,{content:explicitFee})}),null);
+ }
  // The approved decision, not the model metadata remaining at the final
  // boundary, supplies authority. Replay real upstream single-offer selection.
  for(const mode of ["observe","enabled"]){
@@ -1855,4 +1908,23 @@ test("routine treatment goals keep model wording, and only safe commercial delet
    assert.equal(ensureVerifiedPriceReply({...input,reply:answer+"\n"+claim+"\n"+answer}).retainedModelText,undefined);
    assert.equal(ensureVerifiedPriceReply({...input,customerText:"多少钱？",priceRequested:true,reply:answer+"\n"+claim}).retainedModelText,undefined);
  }
+});
+
+
+test("routine assessment remains distinct from standalone offers across clinic languages",()=>{
+ const {isSeparateAssessmentOffer,isVerifiedRoutineAssessmentStep}=require("../src/utils/priceFollowUpContext");
+ const {serviceCandidates}=require("../src/utils/conversationPromptContext");
+ const fixture=require("./fixtures/neutroPricingIncidents20261212");
+ const candidates=serviceCandidates(fixture.services,fixture.serviceAliases);
+ for(const content of [
+   "中医师会先帮你做一个独立的1对1体态评估+入门体验，了解你的体态和情况，不必购买任何护理。",
+   "中医师会先帮你做一个1对1体态评估+体验，看看你的情况。你可以只体验，不用购买护理。",
+   "The practitioner will first conduct a posture assessment to understand your condition. You can book the assessment on its own without buying any treatment.",
+   "Penilaian postur sahaja, tidak perlu membeli sebarang rawatan.",
+   "Anda boleh tempah sesi pengenalan tanpa membeli pakej."
+ ]){
+   assert.equal(isSeparateAssessmentOffer(content),true,content);
+   assert.equal(isVerifiedRoutineAssessmentStep({role:"assistant",content,pricingDeliveredBotMessage:true},candidates),false,content);
+ }
+ assert.equal(isSeparateAssessmentOffer("中医师会先帮你做一个1对1的体态评估+入门体验，了解你的体态和困扰，再看适合怎样调理 ❤️"),false);
 });

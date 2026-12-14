@@ -11,7 +11,7 @@ const { verifiedPricesForService, localizedPriceServiceName, verifiedSharedFacia
 const { getActivePromotions, promotionPackages, findMentionedPromotionPackages } = require("./activePromotion");
 const { verifiedOptions } = require("./neutroPostpartumBudgetQuote");
 const { pricingMessageText, isVerifiedStaffTurn, isRecentPricingThread,
-  assistantIntroducesCompetingPaidService } = require("./priceFollowUpContext");
+  assistantIntroducesCompetingPaidService, isVerifiedSameServiceStaffBridge } = require("./priceFollowUpContext");
 
 const MAX_CONTEXT_MS = 3 * 60 * 60 * 1000;
 const RESET = /(?:换个|換個|改聊|不聊|其他话题|其他話題|另外想|想改做|改做其他|改做其它|改选|改選|其他疗程|其它疗程|其他療程|其它療程|不要|不想(?:做|了解)|退订|退訂|\b(?:stop|unsubscribe|opt\s*out|switch|instead|another\s+treatment|not\s+interested|don't\s+want)\b)/iu;
@@ -103,7 +103,7 @@ function shortChoice(text, services, aliases, preceding) {
   return null;
 }
 
-function recentTurns(session, now) {
+function recentTurns(session, now, {allowVerifiedStaffBridge=false}={}) {
   if (!Array.isArray(session) || session.length < 3) return null;
   const last = session.at(-1);
   if (last?.role !== "user") return null;
@@ -114,7 +114,7 @@ function recentTurns(session, now) {
       session[start].pricingCreatedAtMs < now-24*60*60*1000) start++;
   const fresh=session.slice(start);
   if (!fresh.length || !isRecentPricingThread(fresh,0,now) ||
-      fresh.some(turn => isVerifiedStaffTurn(turn) ||
+      fresh.some(turn => (!allowVerifiedStaffBridge && isVerifiedStaffTurn(turn)) ||
         (turn.role === "user" && hasClinicalMediaRisk(pricingMessageText(turn))))) return null;
   const bounded = fresh.filter(turn => turn.pricingCreatedAtMs >= now - MAX_CONTEXT_MS);
   // No orphan assistant menu may authorize a quote after the 3h cutoff.
@@ -271,9 +271,9 @@ function pelvicPostpartumAdviceOnly(turn, index, concernIndex, candidates) {
 // Require bot acknowledgement, bounded trusted timestamps, no staff and no
 // competing treatment selection. No ad-only or assistant-only price authority.
 function resolveEstablishedTreatmentPrice({
-  customerText, session = [], services = [], serviceAliases = [], now = Date.now(),
+  customerText, session = [], services = [], serviceAliases = [], now = Date.now(),allowVerifiedStaffBridge=false,
 } = {}) {
-  const turns = recentTurns(session, now);
+  const turns = recentTurns(session, now,{allowVerifiedStaffBridge});
   const current = String(customerText || "").trim();
   if (!turns || !current || current.length > 115 ||
       !hasExplicitPriceRequest(current) || BROAD.test(current) ||
@@ -323,6 +323,8 @@ function resolveEstablishedTreatmentPrice({
     }
     if (!named) continue;
     const since = prior.slice(index + 1);
+    if(allowVerifiedStaffBridge && prior.some(turn=>isVerifiedStaffTurn(turn)&&
+      !isVerifiedSameServiceStaffBridge(turn,named.name,candidates)))return null;
     // A bot mentioning a different treatment after the customer's selection
     // interrupts the single-service topic. Only a NEW customer selection can
     // then authorize a specific treatment price.
