@@ -1359,11 +1359,11 @@ function resolveModelLedPricingDecision({
     const latestNamedResponse=responses.findLast(t=>
       !isIntroFollowUp(t) && !isVerifiedRoutineAssessmentStep(t,candidates) &&
       findServicesInText(pricingMessageText(t),candidates).length>0);
-    if (!recommendationOnly && (!latestNamedResponse ||
-        !findServicesInText(pricingMessageText(latestNamedResponse),candidates)
+    if (!recommendationOnly && ((!latestNamedResponse && routineService!==intent.treatment) ||
+        (latestNamedResponse && (!findServicesInText(pricingMessageText(latestNamedResponse),candidates)
           .includes(intent.treatment) ||
         (assistantIntroducesCompetingPaidService(latestNamedResponse,intent.treatment,candidates)&&
-          !(routineService===intent.treatment&&latestNamedResponse===turns.at(-2))))) return null;
+          !(routineService===intent.treatment&&latestNamedResponse===turns.at(-2))))))) return null;
   }
   // Known readable staff assistance is conversation evidence, not a
   // takeover. Unknown/deleted echoes and unverified/conflicting staff prices
