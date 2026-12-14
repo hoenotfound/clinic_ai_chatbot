@@ -509,6 +509,7 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
     sendTrackedText:async(contact,value,origin,options)=>{assert.equal(typeof options.deferPendingCheck,"function");sends.push(value);return {sendResult:{success:true}};},
     console:{warn(){},info(){},log(){},error(){}},
   };
+  ctx.require=path=>require(path.replace("./utils/","../src/utils/"));
   ctx.replyOverrideAudit.modelText(reply);
   if(falseCommercialMetadata){
     const modelIntent={structured:true,outcome:"normal",priceQuery:true,packageQuery:true,treatment:"骨盆调理",serviceQuery:true,promotionOption:"Package A"};
@@ -516,7 +517,7 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
     assert.equal(candidate,null,text);
     Object.assign(ctx,{priceQuery:true,packageQuery:true,modelPricingIntent:modelIntent,modelPricingStage:"first_trial",
       legacyPricingApproval:{decision:null},semanticPricingApproval:null,rejectedModelPricing:true});
-    const resetStart=source.indexOf("    const ordinaryOutcomeWithoutPrice =");
+    const resetStart=source.indexOf("    const futureOfferPermissionOnly =");
     const resetEnd=source.indexOf("    const selectedPricingApproval =",resetStart);
     vm.runInNewContext(source.slice(resetStart,resetEnd),ctx);
     assert.equal(ctx.priceQuery,false);assert.equal(ctx.packageQuery,false);
@@ -529,7 +530,6 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
     return {structured:true,outcome:"normal",text:correctedReply||reply,details:{}};
   },x=>x,{maxCalls:2});
   ctx.parseAiReplyResult=x=>x;
-  ctx.require=path=>require(path.replace("./utils/","../src/utils/"));
   ctx.contactsRepo={setAiReviewAttention:async()=>({ai_review_id:1})};
   ctx.recordPricingStage=()=>{};
   await vm.runInNewContext("(async()=>{\n"+source.slice(start,end)+"\n})()",ctx);
@@ -557,6 +557,18 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
      }
    }
  }
+ // Production inbound #29721: preserve the independently safe model wording
+ // even if the optional correction provider is unavailable.
+ const futureConsent="Hi～想了解 Neutro Sense TCM 9D 护理，有后续配套和优惠可以 WhatsApp 发我 😊";
+ const answer="9D 护理会根据个人情况进行评估。";
+ for(const mode of ["observe","enabled"]){
+   for(const [channel,senderId] of [["whatsapp",1],["whatsapp",2],["messenger",1]]){
+     for(const tail of ["","\n目前优惠价 RM488。","目前优惠价 RM488。"]){
+       assert.deepEqual(await run({text:futureConsent,reply:answer+tail,mode,channel,senderId,falseCommercialMetadata:true}),[answer],futureConsent);
+     }
+   }
+ }
+ assert.deepEqual(await run({text:futureConsent,reply:answer+"\n目前优惠价 RM488。",owned:false,falseCommercialMetadata:true}),[]);
  const items=fixture.promotions[0].packages[0].mediaTranslations.zh.caption.split("\n").filter(s=>s.startsWith("✅"));
  const valid=["Package A 包含：",...items].join("\n");
  assert.deepEqual(await run({text:"Package A 包含什么？",reply:valid+"\nRM999",correctedReply:valid}),[valid]);
