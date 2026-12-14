@@ -501,3 +501,26 @@ test("future-offer permission does not erase a current local-language price enqu
   assert.equal(isFollowUpConsentEnquiry(justFuture),true);
   assert.equal(hasCustomerPriceEnquiry(justFuture),false);
 });
+
+
+test("question marks keep current enquiries separate from later marketing permission",()=>{
+ const {stripFutureFollowUpPermission,hasFuturePromotionPermissionWithoutPrice,hasExplicitPriceRequest}=require("../src/utils/customerEnquiryEvidence");
+ for(const [question,permission] of [
+   ["9D 护理多少钱？","以后有优惠发我看看"],
+   ["3D RM几多?","之后有优惠可以通知我"],
+   ["How much for 3D?","I'd also like to receive WhatsApp follow-ups and offers."],
+   ["Berapa harga 9D?","Kalau ada promosi nanti, beritahu saya ya"],
+ ]){
+   const message=question+permission;
+   const parsed=stripFutureFollowUpPermission(message);
+   assert.equal(parsed.hasFuturePermission,true,message);
+   assert.equal(hasExplicitPriceRequest(parsed.text),true,message);
+   assert.equal(hasFuturePromotionPermissionWithoutPrice(message),false,message);
+   assert.equal(hasCustomerPriceEnquiry(message),true,message);
+ }
+ const result="3D 小颜术可以看效果图吗？以后有优惠发我看看";
+ assert.match(stripFutureFollowUpPermission(result).text,/效果图/);
+ assert.equal(hasCustomerPriceEnquiry(result),false);
+ assert.equal(hasCustomerServiceEnquiry(result),true);
+ assert.equal(isFollowUpConsentEnquiry(result),false);
+});
