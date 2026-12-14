@@ -1307,3 +1307,29 @@ test("actual server clears rejected outcome metadata before staff conflict and p
   if(!expected){assert.equal(ctx.rejectedModelPricing,false);assert.equal(ctx.modelPricingIntent.promotionOption,null);}
  }
 });
+
+
+test("production 29721: future promotion permission cannot restore a quote or erase a complete ordinary answer",()=>{
+ const current="Hi～想了解 Neutro Sense TCM 9D 护理，有后续配套和优惠可以 WhatsApp 发我 😊";
+ const a=args(current,"9D 逆龄抗衰",{allowOfferEnquiries:true,conversationHistory:[turn("user",current,0)]});
+ const {hasFuturePromotionPermissionWithoutPrice}=require("../src/utils/customerEnquiryEvidence");
+ const {isSafeUnquotedReply}=require("../src/utils/verifiedPriceReply");
+ assert.equal(hasFuturePromotionPermissionWithoutPrice(current),true);
+ assert.equal(hasCustomerRequestedPriceReply({customerText:current,allowOfferEnquiries:true}),false);
+ const forged={treatment:"9D 逆龄抗衰",type:"price",prices:[{name:"Main offer",price:"RM488"}]};
+ assert.equal(resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:forged}).reason,"future_offer_permission_only");
+ const answer="9D 护理会根据个人情况进行评估。";
+ const opts={...a,treatment:forged.treatment,pricingDecision:forged,priceRequested:true,
+   aiFirstReplyAuthority:true,preserveNaturalReply:true,language:"zh"};
+ assert.equal(isSafeUnquotedReply(answer),true);
+ assert.deepEqual(ensureVerifiedPriceReply({...opts,reply:answer}),{reply:answer,restored:false});
+ for(const sep of ["\n",""]){
+   const result=ensureVerifiedPriceReply({...opts,reply:answer+sep+"目前优惠价 RM488。"});
+   assert.equal(result.reply,answer);
+   assert.equal(result.retainedModelText,answer);
+   assert.equal(result.verifiedQuote,undefined);
+ }
+ const mixed="9D 护理多少钱？以后有优惠发我看看";
+ assert.equal(hasFuturePromotionPermissionWithoutPrice(mixed),false);
+ assert.equal(hasCustomerRequestedPriceReply({customerText:mixed,allowOfferEnquiries:true}),true);
+});
