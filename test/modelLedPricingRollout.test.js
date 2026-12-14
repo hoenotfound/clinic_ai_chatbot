@@ -1223,9 +1223,10 @@ test("engaged concern choice on Pulse Wave produces verified pricing without a n
      verifiedServiceFromText:pulse,textSendSucceeded:true,contactId:1,wasPromoRecentlySent:async()=>false,hasUnconfirmedMediaDelivery:async()=>false,now:new Date(now)});
    assert.equal(media?.packages?.length,1);
  }
- for(const kind of ["competing","noEngagement","unverified","clinical","wrongModel","notPrice"]){
+ for(const kind of ["competing","competingPolitePrice","noEngagement","unverified","clinical","wrongModel","notPrice"]){
    const b={...a,conversationHistory:history.map(t=>({...t})),modelIntent:{...a.modelIntent}};
-   if(kind==="competing")b.conversationHistory[5].content+=" 或者我们还有骨盆调理。";
+   if(kind==="competing"||kind==="competingPolitePrice")b.conversationHistory[5].content+=" 或者我们还有骨盆调理。";
+   if(kind==="competingPolitePrice")b.customerText=b.conversationHistory.at(-1).content="请问什么价格？";
    if(kind==="noEngagement")b.conversationHistory[6].content="谢谢";
    if(kind==="unverified")b.conversationHistory[5].pricingDeliveredBotMessage=false;
    if(kind==="clinical")b.conversationHistory[6].content="我怀孕了";
