@@ -1559,7 +1559,9 @@ test("actual server final wording boundary holds backend output and never bypass
      patch(history.length-3,{content:"我怀孕了"}),
      patch(history.length-3,{content:"我不想做骨盆调理了"}),
      patch(history.length-3,{content:"改做3D 小颜术"}),
-     patch(history.length-2,{content:"中医师会先为您提供独立的1对1体态评估+体验，不需要选择任何正式疗程。"})
+     patch(history.length-2,{content:"中医师会先为您提供独立的1对1体态评估+体验，不需要选择任何正式疗程。"}),
+     patch(history.length-2,{content:"中医师会先帮你做一个独立的1对1体态评估+入门体验，了解你的体态和情况，不必购买任何护理。"}),
+     patch(history.length-2,{content:"中医师会先帮你做一个1对1体态评估+体验，看看你的情况。你可以只体验，不用购买护理。"})
    ]){
      assert.equal(assessment.verifiedRoutineAssessmentPriceService({...input,conversationHistory:changed,enabled:true}),null);
      assert.equal(resolver.resolveModelLedPricingDecision({...input,conversationHistory:changed}),null);
@@ -1906,4 +1908,23 @@ test("routine treatment goals keep model wording, and only safe commercial delet
    assert.equal(ensureVerifiedPriceReply({...input,reply:answer+"\n"+claim+"\n"+answer}).retainedModelText,undefined);
    assert.equal(ensureVerifiedPriceReply({...input,customerText:"多少钱？",priceRequested:true,reply:answer+"\n"+claim}).retainedModelText,undefined);
  }
+});
+
+
+test("routine assessment remains distinct from standalone offers across clinic languages",()=>{
+ const {isSeparateAssessmentOffer,isVerifiedRoutineAssessmentStep}=require("../src/utils/priceFollowUpContext");
+ const {serviceCandidates}=require("../src/utils/conversationPromptContext");
+ const fixture=require("./fixtures/neutroPricingIncidents20261212");
+ const candidates=serviceCandidates(fixture.services,fixture.serviceAliases);
+ for(const content of [
+   "中医师会先帮你做一个独立的1对1体态评估+入门体验，了解你的体态和情况，不必购买任何护理。",
+   "中医师会先帮你做一个1对1体态评估+体验，看看你的情况。你可以只体验，不用购买护理。",
+   "The practitioner will first conduct a posture assessment to understand your condition. You can book the assessment on its own without buying any treatment.",
+   "Penilaian postur sahaja, tidak perlu membeli sebarang rawatan.",
+   "Anda boleh tempah sesi pengenalan tanpa membeli pakej."
+ ]){
+   assert.equal(isSeparateAssessmentOffer(content),true,content);
+   assert.equal(isVerifiedRoutineAssessmentStep({role:"assistant",content,pricingDeliveredBotMessage:true},candidates),false,content);
+ }
+ assert.equal(isSeparateAssessmentOffer("中医师会先帮你做一个1对1的体态评估+入门体验，了解你的体态和困扰，再看适合怎样调理 ❤️"),false);
 });
