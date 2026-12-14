@@ -540,7 +540,7 @@ test("rapid guard leaves verified legacy pricing exceptions and Shadow observati
  const fs=require("node:fs"),path=require("node:path");
  const source=fs.readFileSync(path.join(__dirname,"../src/server.js"),"utf8");
  assert.match(source,/staleModelPricing = aiPricingEnabled && staleIntent && !legacyPricingApproval\.decision/u);
- assert.match(source,/const selectedPricingApproval = unresolvedAssessmentPrice\s*\? \{decision:null,reason:"assessment_or_treatment_fee_ambiguous"\}\s*:\s*staleModelPricing\s*\? \{decision:null,reason:"stale_current_intent"\}/u);
+ assert.match(source,/const selectedPricingApproval = futureOfferPermissionOnly\s*\? \{decision:null,reason:"future_offer_permission_only"\}\s*:\s*unresolvedAssessmentPrice\s*\? \{decision:null,reason:"assessment_or_treatment_fee_ambiguous"\}\s*:\s*staleModelPricing\s*\? \{decision:null,reason:"stale_current_intent"\}/u);
  assert.match(source,/if \(staleModelPricing\) \{[\s\S]*?priceQuery = false;\s*packageQuery = false;\s*modelPricingStage = null;/u);
 });
 
@@ -1293,11 +1293,11 @@ test("actual server clears rejected outcome metadata before staff conflict and p
  const fs=require("node:fs"),vm=require("node:vm");
  const {isTreatmentOutcomeOnly}=require("../src/utils/aiPricingIntentDecision");
  const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
- const start=source.indexOf("    const ordinaryOutcomeWithoutPrice =");
+ const start=source.indexOf("    const futureOfferPermissionOnly =");
  const end=source.indexOf("    const selectedPricingApproval =",start);
  assert.ok(start>0&&end>start);
- for(const [text,legacy,expected] of [["我骨盆很大，想收小",null,false],["我骨盆很大，想收小",{source:"customer_price_clarification"},true],["我想收小骨盆，多少钱？",null,true]]){
-  const ctx={text,aiPricingEnabled:true,isTreatmentOutcomeOnly,legacyPricingApproval:{decision:legacy},
+ for(const [text,legacy,expected] of [["我骨盆很大，想收小",null,false],["我骨盆很大，想收小",{source:"customer_price_clarification"},true],["我想收小骨盆，多少钱？",null,true],["Hi～想了解 Neutro Sense TCM 9D 护理，有后续配套和优惠可以 WhatsApp 发我 😊",null,false],["9D 护理多少钱？以后有优惠发我看看",null,true]]){
+  const ctx={text,require:path=>require(path.replace("./utils/","../src/utils/")),aiPricingEnabled:true,isTreatmentOutcomeOnly,legacyPricingApproval:{decision:legacy},
     semanticPricingApproval:null,twoTreatmentQuote:null,priceQuery:true,packageQuery:true,modelPricingStage:"first_trial",
     modelPricingIntent:{structured:true,priceQuery:true,packageQuery:true,promotionOption:"Package A",treatment:"骨盆调理",serviceQuery:true},rejectedModelPricing:true};
   vm.runInNewContext(source.slice(start,end),ctx);
