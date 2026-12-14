@@ -85,6 +85,18 @@ function isVerifiedStaffTurn(turn) {
 function isSeparateAssessmentOffer(copy){
   return /(?:\b(?:assessment|experience|consultation)\s+(?:only|alone|on its own|by itself|separately)\b|\b(?:only|just)\s+(?:(?:the|this|that|an?|your|our)\s+)?(?:(?:introductory|intro|posture|body|complimentary)\s+)*(?:assessment|experience|consultation)\b|\b(?:without|no obligation to|not required to|need not|don't have to|do not have to)\s+(?:book|purchase|buy|choose|take|pay for|have|undergo|commit to)?\s*(?:(?:a|the|any|full|paid)\s+)*(?:treatment|session|package)\b|\b(?:standalone|stand-alone|separate|independent)\s+(?:introductory\s+|posture\s+)?(?:assessment|experience|consultation)\b)/iu.test(String(copy||""));
 }
+// Readable staff participation can preserve, but never independently
+// establish, a customer-selected treatment. No clinical advice, commercial
+// claim, competing service, unknown echo or ownership instruction is a bridge.
+function isVerifiedSameServiceStaffBridge(turn,treatment,candidates){
+  if(!isVerifiedStaffTurn(turn)||turn.pricingVerifiedStaffText!==true||
+    turn.pricingBusinessAppPlaceholder===true||turn.verifiedOutboundImageUrl)return false;
+  const copy=pricingMessageText(turn).replace(STAFF_MESSAGE,"").trim();
+  if(!copy||hasClinicalMediaRisk(copy)||TOPIC_RESET.test(copy)||
+    /\[unsupported|message deleted|\b(?:RM|MYR)\s*\d|[价價][钱錢格位]|收费|收費|优惠|優惠|配套|套餐|\b(?:price|cost|harga|package|offer|free)\b/iu.test(copy))return false;
+  const names=findServicesInText(copy,candidates);
+  return names.includes(treatment)&&!assistantIntroducesCompetingPaidService(turn,treatment,candidates);
+}
 function isVerifiedRoutineAssessmentStep(turn,candidates){
   if(turn?.role!=="assistant"||turn.pricingDeliveredBotMessage!==true||
      turn.verifiedOutboundImageUrl||isVerifiedStaffTurn(turn))return false;
@@ -101,7 +113,7 @@ function isVerifiedRoutineAssessmentStep(turn,candidates){
     /(?:了解|评估|評估|看看).{0,32}(?:情况|情況|状态|狀態|需求|部位|适合|適合|调理|調理)/u.test(copy);
   return !isSeparateAssessmentOffer(copy)&&names.length===1&&names[0]==="1对1体态评估"&&
     (routineEnglish||routineChinese)&&
-    !/(?:\b(?:RM|MYR)\s*\d|\b(?:free|complimentary|fee|fees|charges?|price|cost|separate|different treatment|another treatment|also offer|package)\b|免费|免費|收费|收費|另外|配套|正式(?:疗程|療程)|单独|單獨|只做|(?:评估|評估)\s*[+＋](?:\s*)[体體]验)/iu.test(copy);
+    !/(?:\b(?:RM|MYR)\s*\d|\b(?:free|complimentary|fee|fees|charges?|price|cost|separate|different treatment|another treatment|also offer|package)\b|免费|免費|收费|收費|另外|配套|正式(?:疗程|療程)|单独|單獨|只做|(?:评估|評估)\s*[+＋]\s*[体體]验(?![^。！？!?\n]{0,40}(?:了解|看看|再根据|再根據|再看|确定|確定|调整|調整)))/iu.test(copy);
 }
 
 // A delivered explanation of the customer's own named treatment may include
@@ -582,7 +594,7 @@ function resolveVerifiedPriceFollowUpService({
 module.exports = {
   isContextualPriceReference, isContinuedTreatmentPriceQuestion,
   pricingMessageText, isVerifiedStaffTurn, isRecentPricingThread,
-  assistantIntroducesCompetingPaidService, isVerifiedRoutineAssessmentStep, isNamedRoutineAssessmentStep, isSeparateAssessmentOffer,
+  assistantIntroducesCompetingPaidService, isVerifiedRoutineAssessmentStep, isNamedRoutineAssessmentStep, isSeparateAssessmentOffer, isVerifiedSameServiceStaffBridge,
   resolveContinuedTreatmentPriceService, resolveVerifiedPriceFollowUpService,
   resolveRecentFirstTreatmentPriceService, resolveBookingResponsePriceService,
   resolveAnsweredConcernPriceService, resolveAnsweredConcernBothContinuation,
