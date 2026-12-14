@@ -648,7 +648,7 @@ function routineReviewTextOnlyState(evidence,reply){
     details:null,clinicalAcknowledgement:null,reviewContinuationTextOnly:true};
 }
 function createReplyOverrideAudit(log=console.info) {
-  const reasons=new Set(), suppressed=new Set(), generatedReplies=new Set();
+  const reasons=new Set(), textChanges=new Set(), suppressed=new Set(), generatedReplies=new Set();
   let modelCalls=0,acceptedModelReply=null;
   return {
     // Track actual provider-authored text for this inbound only, before
@@ -677,8 +677,9 @@ function createReplyOverrideAudit(log=console.info) {
     },
     modelCallCount(){return modelCalls;},
     correctionReasons(){return [...reasons];},
+    textChangeReasons(){return [...textChanges];},
     suppressed(reason){suppressed.add(reason);},
-    change(reason,before,after){if(typeof before==="string"&&typeof after==="string"&&before!==after)reasons.add(reason);return after;},
+    change(reason,before,after){if(typeof before==="string"&&typeof after==="string"&&before!==after){reasons.add(reason);textChanges.add(reason);}return after;},
     note(reason){reasons.add(reason);},
     flush({contactId,inboundId,original,final,outcome}={}){
       const changed=typeof original==="string"&&typeof final==="string"?original!==final:null;
@@ -769,7 +770,7 @@ function validWordingCorrection(parsed,authorized){
   return true;
 }
 async function finalizeModelOwnedWording({config,audit,reply,language,exception=false,
-  candidate,canSend,getReply,parseReply,customerText,contactId,channel,validate,history,replyOptions,correctionContext,authorizedActions,verifiedFallback,optionalReply=false}={}){
+  candidate,canSend,getReply,parseReply,customerText,contactId,channel,validate,history,replyOptions,correctionContext,authorizedActions,verifiedFallback,verifiedModelExcerpt,optionalReply=false}={}){
   const source=modelOwnedOutgoingDecision({config,audit,reply,language,exception});
   if(source==="legacy")return {reply,source};
   if(resolveAiReplyAuthorityMode(config)==="observe")audit?.note?.("final_model_authority_observed_"+source);
@@ -779,6 +780,14 @@ async function finalizeModelOwnedWording({config,audit,reply,language,exception=
   const valid=value=>typeof validate==="function"&&
     (!canSend||canSend()===true)&&validate(value)===true;
   if(source==="model"&&valid(reply))return {reply,source};
+  // Only a verified deletion of unsupported commercial clauses from the
+  // accepted model text may retain authorship without another provider call.
+  // The caller must prove exact provenance and the absence of other edits.
+  if(typeof verifiedModelExcerpt==="function"&&verifiedModelExcerpt(reply)===true&&
+    !require("./replyLanguageGuard").clearReplyLanguageMismatch(reply,language)&&
+    !isActiveSafetyConcern(customerText)&&!hasClinicalMediaRisk(customerText)&&
+    !isExplicitStaffRequest(customerText)&&valid(reply))
+    return {reply,source:"model_excerpt"};
   // Restore only an actually generated candidate that independently passes
   // the same final factual equivalence checks. Never restore arbitrary raw
   // drafts after a guard has rejected their claims or actions.

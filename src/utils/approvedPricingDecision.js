@@ -11,7 +11,7 @@ const {
   relatedPricingConflict, unpricedRelatedPrimary, configuredServiceMention,
 } = require("./relatedServicePolicy");
 const { resolveIndependentRefusalPriceRequest } = require("./independentRefusalPriceRequest");
-const { verifiedMetaAdPriceAnchor, resolveDeliveredResultPrice } = require("./aiPricingIntentDecision");
+const { verifiedMetaAdPriceAnchor, resolveDeliveredResultPrice, isTreatmentOutcomeOnly } = require("./aiPricingIntentDecision");
 const { resolveStaffResultPriceContext } = require("./neutroStaffResultPriceContext");
 const { verifiedPricesForService, verifiedSharedFacialOffer } = require("./verifiedPriceReply");
 const {approvedPackageTermsSnapshot}=require("./finalPricingMediaAuthority");
@@ -83,6 +83,11 @@ function resolveApprovedPricingAssessment({
   const candidate = numberedMenuDecision || scopedPackageDecision ||
     (mode === "enabled" ? aiDecision : shadowException);
   if (!candidate) return rejected("no_verified_candidate");
+  // A model-only commercial classification cannot turn a treatment goal
+  // into permission to quote. Independently verified menu/price continuations
+  // retain their own authorization contracts.
+  if(candidate.source==="model_led_customer_context" && isTreatmentOutcomeOnly(customerText))
+    return rejected("noncommercial_treatment_outcome");
   if (!["price", "package_options"].includes(candidate.type) ||
       typeof candidate.treatment !== "string" || !candidate.treatment.trim() ||
       !(services || []).some(service => service?.name === candidate.treatment)) {

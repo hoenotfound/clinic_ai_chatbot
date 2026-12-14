@@ -1187,12 +1187,24 @@ function resolveDeliveredResultPrice({customerText,conversationHistory=[],servic
     clarifiedPriceService:treatment,prices,servicePrice:null,directDeliveredPriceReference:true});
 }
 
+// Service/outcome interest is negative commercial evidence, not a service
+// classifier. Preserve explicit and natural financial questions, including
+// mixed requests; no treatment names or positive price-keyword requirement.
+function isTreatmentOutcomeOnly(customerText) {
+  const value=String(customerText||"").normalize("NFKC").trim();
+  if(!value || hasCurrentPriceAmountRequest(value) || hasExplicitPackageOptionsRequest(value) ||
+     isCurrentOfferEnquiry(value) ||
+     /(?:价[格钱錢位]|價[格钱錢位]|费用|費用|收费|收費|预算|預算|多少钱|多少錢|准备多少|準備多少|怎么算|怎麼算|花费|花費|配套|套餐|优惠|優惠|\b(?:price|pricing|costs?|fees?|pay(?:ing|ment)?|budget|afford|charges?|rates?|rm|myr|ringgit|package|offer|discount|harga|bayar|bayaran|kos|caj|bajet|sediakan|pakej|promosi)\b)/iu.test(value))return false;
+  return /(?:想|希望|要)(?:让|讓|令)?(?:[^。！？?；;\n]{0,32})?(?:改善|收小|缩小|縮小|瘦|减脂|減脂|减掉|減掉|去掉|消除|紧致|緊致|变小|變小)|(?:可以|能|会|會)(?:[^。！？?；;\n]{0,20})?(?:改善|收小|缩小|縮小|变小|變小)|\b(?:want|would like|hope|need)\s+(?:to\s+(?:improve|reduce|slim|lose|shrink|tighten|get rid of)\b|(?:my|the)\s+[^.!?;\n]{1,55}\s+(?:to\s+)?(?:look|be|become)\s+(?:smaller|slimmer|firmer)\b)|\b(?:can|could)\s+(?:you|it|this|the treatment)\s+(?:help\s+(?:me\s+)?(?:to\s+)?)?(?:improve|reduce|slim|shrink)\b|\b(?:nak|mahu|ingin|boleh)\s+(?:kecilkan|mengecilkan|kurangkan|mengurangkan|kuruskan|memperbaiki|baiki|menegangkan)\b/iu.test(value);
+}
+
 function resolveModelLedPricingDecision({
   modelIntent, customerText, conversationHistory = [], services = [],
   serviceAliases = [], promotions = [], resultMedia = [], allowOfferEnquiries = false,
   complimentaryAssessmentExperienceEnabled = false, now = Date.now(),
 } = {}) {
   const original = String(customerText || "").trim();
+  if(isTreatmentOutcomeOnly(original))return null;
   if(unresolvedIntroAssessmentPriceReference({customerText:original,conversationHistory,services,serviceAliases,
     enabled:complimentaryAssessmentExperienceEnabled,now}))return null;
   // Recover a missing model treatment only from an independently named
@@ -1608,7 +1620,7 @@ function shouldRewriteRejectedPricingReply({reply,customerText,services=[],servi
       hasExplicitPackageOptionsRequest(current) ||
       isCurrentOfferEnquiry(current) ||
       Object.values(relativePackageReference(current)).some(Boolean)) return true;
-  if (isPurePriceObjection(current)) return false;
+  if (isPurePriceObjection(current) || isTreatmentOutcomeOnly(current)) return false;
   if (hasExplicitPriceRequest(current)) return true;
   const candidate=serviceCandidates(services,serviceAliases).find(c=>
     c.name===safeServiceFromCustomer(current,services,serviceAliases)?.name);
@@ -1617,4 +1629,4 @@ function shouldRewriteRejectedPricingReply({reply,customerText,services=[],servi
 }
 
 // Compatibility alias for existing imports in downstream tests.
-module.exports = { isDeliveredResultAmountQuestion, resolveDeliveredResultPrice, resolveEngagedSingleServiceContext, resolveEngagedSingleServicePrice, isolatedVerifiedAmountQuestion, shouldRewriteRejectedPricingReply, staleCommercialIntent, shouldBlockRejectedModelPricing, hasConflictingStaffPrice, shouldApplyModelLedPricing, resolveModelLedPricingDecision, resolveAiPricingDecision, verifiedServiceAnchor, verifiedMetaAdPriceAnchor, isPurePriceObjection, hasCurrentPriceAmountRequest, hasCustomerRequestedPriceReply };
+module.exports = { isTreatmentOutcomeOnly, isDeliveredResultAmountQuestion, resolveDeliveredResultPrice, resolveEngagedSingleServiceContext, resolveEngagedSingleServicePrice, isolatedVerifiedAmountQuestion, shouldRewriteRejectedPricingReply, staleCommercialIntent, shouldBlockRejectedModelPricing, hasConflictingStaffPrice, shouldApplyModelLedPricing, resolveModelLedPricingDecision, resolveAiPricingDecision, verifiedServiceAnchor, verifiedMetaAdPriceAnchor, isPurePriceObjection, hasCurrentPriceAmountRequest, hasCustomerRequestedPriceReply };
