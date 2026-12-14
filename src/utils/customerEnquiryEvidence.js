@@ -108,9 +108,12 @@ function stripFutureFollowUpPermission(customerText) {
   // A conditional Malay notification request can span the comma between
   // its future offer and the request to notify. Strip the complete clause
   // together so "ada promosi" cannot authorize an immediate offer.
-  const malayFuture = /(?:^|[，,。.!！;；\n]\s*)(?:kalau|jika|sekiranya)\s+(?:ada|terdapat)\s+(?:promosi|tawaran)(?:\s+(?:baru|terkini))?\s+(?:nanti|kelak|akan\s+datang)\s*[,，]?\s*(?:tolong\s+|sila\s+)?(?:beritahu|maklumkan|hubungi)\s+saya(?:\s+ya)?(?=\s*(?:$|[，,。.!！;；\n]))/iu;
+  const malayFuture = /(?:^|(?<=[，,。.!！?？;；\n])\s*)(?:kalau|jika|sekiranya)\s+(?:ada|terdapat)\s+(?:promosi|tawaran)(?:\s+(?:baru|terkini))?\s+(?:nanti|kelak|akan\s+datang)\s*[,，]?\s*(?:tolong\s+|sila\s+)?(?:beritahu|maklumkan|hubungi)\s+saya(?:\s+ya)?(?=\s*(?:$|[，,。.!！?？;；\n]))/iu;
   const hasMalayFuture = malayFuture.test(original);
-  const clauses = original.replace(malayFuture, "").split(/[，,。.!！;；\n]+/u).map((part) => part.trim()).filter(Boolean);
+  // Keep a question mark attached to its own clause, including when a
+  // future notification request follows it without a space. Otherwise the
+  // notification filter can discard the preceding genuine price question.
+  const clauses = original.replace(malayFuture, "").split(/[，,。.!！;；\n]+|(?<=[?？])/u).map((part) => part.trim()).filter(Boolean);
   const denied = clauses.some((part) =>
     REFUSED_FOLLOW_UP.test(part) || REFUSED_PROMOTION.test(part)
   );

@@ -1,7 +1,7 @@
 "use strict";
 
 const { getActivePromotions, promotionPackages, findAmbiguousPromotionPackageTerm, findMentionedPromotionPackages } = require("./activePromotion");
-const { hasExplicitPriceRequest, isStandalonePriceQuestion, hasExplicitPackageOptionsRequest, hasCustomerServiceEnquiry, stripFutureFollowUpPermission } = require("./customerEnquiryEvidence");
+const { hasExplicitPriceRequest, isStandalonePriceQuestion, hasExplicitPackageOptionsRequest, hasCustomerServiceEnquiry, stripFutureFollowUpPermission, hasFuturePromotionPermissionWithoutPrice } = require("./customerEnquiryEvidence");
 const { isContextualPriceReference, resolveContinuedTreatmentPriceService, resolveRecentFirstTreatmentPriceService } = require("./priceFollowUpContext");
 const { hasTreatmentPriceContent, hasCommercialReplyContent, stripContactCourtesy, safeServiceFromCustomer } = require("./initialOfferReplyGuard");
 const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
@@ -839,6 +839,15 @@ function ensureVerifiedPriceReply({
   allowOfferEnquiries = false, establishedPricingContext = undefined,
 } = {}) {
   const original = String(reply || "").trim();
+  // The final formatter must honor the same future-consent veto as approval,
+  // even if an earlier model flag or stale candidate reaches this boundary.
+  if ((aiFirstReplyAuthority || pricingDecision !== undefined) && hasFuturePromotionPermissionWithoutPrice(customerText)) {
+    pricingDecision=null;
+    priceRequested=false;
+    verifiedNumberedSelection=null;
+    verifiedShadowPriceService=null;
+    verifiedTwoTreatmentQuote=null;
+  }
   // The clinic explicitly offers the introductory assessment + experience
   // free of charge. A normal service price fallback must never turn this
   // administrative question into a "please confirm the fee" response.
@@ -956,10 +965,12 @@ function ensureVerifiedPriceReply({
         // Keep only a complete unchanged prefix and drop self-contained
         // trailing commercial clauses. Never stitch text across a deleted
         // condition, or turn an incomplete dependent fragment into an answer.
-        original.startsWith(safeText+"\n") &&
+        original.startsWith(safeText) && original.length>safeText.length &&
+        (original.slice(safeText.length).startsWith("\n") ||
+          /[。！？!?]$/u.test(safeText) || /\.\s/u.test(original.slice(safeText.length-1,safeText.length+1))) &&
         /[。.!！？?][\s\p{S}\uFE0F]*$/u.test(safeText) &&
         !/^(?:因此|所以|不过|不過|但是|这样|這樣|以上|这个|這個|that is why|therefore|however|but|so|this means|for this offer|jadi|oleh itu|namun|tetapi)\b/iu.test(safeText) &&
-        original.slice(safeText.length+1).split(/\n+/u).filter(Boolean).every(line=>
+        original.slice(safeText.length).split(/\n+|(?<=[。！？!?])\s*|(?<=\.)\s+/u).map(line=>line.trim()).filter(Boolean).every(line=>
           (hasTreatmentPriceContent(line)||hasComplimentaryPriceClaim(line)||MEDIA_SEND_PROMISE.test(line)) &&
           !hasClinicalMediaRisk(line)&&!hasUnsupportedOutcomePromise(line));
       return { reply: safeText || acknowledgement || fallback, restored: true, verifiedNonPriceGuidance,

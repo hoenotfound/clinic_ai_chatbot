@@ -2922,16 +2922,25 @@ async function processIncomingMessage(
         services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
         enabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true,
       });
+    const futureOfferPermissionOnly = aiPricingEnabled &&
+      require("./utils/customerEnquiryEvidence").hasFuturePromotionPermissionWithoutPrice(text);
     const ordinaryOutcomeWithoutPrice = aiPricingEnabled && isTreatmentOutcomeOnly(text) &&
       !legacyPricingApproval.decision && !semanticPricingApproval?.decision && !twoTreatmentQuote;
-    if(ordinaryOutcomeWithoutPrice){
+    if(ordinaryOutcomeWithoutPrice || futureOfferPermissionOnly){
       // A rejected commercial hint must not change conversational or media
       // intent, nor manufacture a conflicting-staff-price fallback.
       priceQuery=false;packageQuery=false;modelPricingStage=null;
       if(modelPricingIntent)modelPricingIntent={...modelPricingIntent,priceQuery:false,packageQuery:false,pricingStage:null,promotionOption:null};
       rejectedModelPricing=false;
     }
-    const selectedPricingApproval = unresolvedAssessmentPrice
+    if(futureOfferPermissionOnly){
+      // A future marketing opt-in is not a current quote or package request.
+      // Keep independent treatment/result intent, not rejected commercial actions.
+      twoTreatmentQuote=null;
+    }
+    const selectedPricingApproval = futureOfferPermissionOnly
+      ? {decision:null,reason:"future_offer_permission_only"}
+      : unresolvedAssessmentPrice
       ? {decision:null,reason:"assessment_or_treatment_fee_ambiguous"}
       : staleModelPricing
       ? {decision:null,reason:"stale_current_intent"}
