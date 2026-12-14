@@ -34,7 +34,7 @@ const {recordModelConfirmationHold}=require("./services/staffBookingConfirmation
 const conversationStore = require("./utils/conversationStore");
 const { resolvePricePromotionForReply, selectPromoDuplicateCheck } = require("./utils/pricePromotionTrigger");
 const {optionalInviteParts,supersededOptionalInvite}=require("./utils/appointmentInviteContinuity");
-const { resolveDeliveredResultPrice, resolveEngagedSingleServicePrice, isolatedVerifiedAmountQuestion, resolveAiPricingDecision, resolveModelLedPricingDecision, shouldApplyModelLedPricing, shouldBlockRejectedModelPricing, shouldRewriteRejectedPricingReply, hasConflictingStaffPrice, hasCustomerRequestedPriceReply, staleCommercialIntent } = require("./utils/aiPricingIntentDecision");
+const { isTreatmentOutcomeOnly, resolveDeliveredResultPrice, resolveEngagedSingleServicePrice, isolatedVerifiedAmountQuestion, resolveAiPricingDecision, resolveModelLedPricingDecision, shouldApplyModelLedPricing, shouldBlockRejectedModelPricing, shouldRewriteRejectedPricingReply, hasConflictingStaffPrice, hasCustomerRequestedPriceReply, staleCommercialIntent } = require("./utils/aiPricingIntentDecision");
 const { resolveScopedPackagePriceContinuation,
   resolveCurrentThreadPackageRequest } = require("./utils/scopedPackagePriceContinuation");
 const { resolveClarifiedPriceService } = require("./utils/priceClarificationContext");
@@ -2919,6 +2919,15 @@ async function processIncomingMessage(
         services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
         enabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true,
       });
+    const ordinaryOutcomeWithoutPrice = aiPricingEnabled && isTreatmentOutcomeOnly(text) &&
+      !legacyPricingApproval.decision && !semanticPricingApproval?.decision && !twoTreatmentQuote;
+    if(ordinaryOutcomeWithoutPrice){
+      // A rejected commercial hint must not change conversational or media
+      // intent, nor manufacture a conflicting-staff-price fallback.
+      priceQuery=false;packageQuery=false;modelPricingStage=null;
+      if(modelPricingIntent)modelPricingIntent={...modelPricingIntent,priceQuery:false,packageQuery:false,pricingStage:null,promotionOption:null};
+      rejectedModelPricing=false;
+    }
     const selectedPricingApproval = unresolvedAssessmentPrice
       ? {decision:null,reason:"assessment_or_treatment_fee_ambiguous"}
       : staleModelPricing
@@ -3092,24 +3101,21 @@ async function processIncomingMessage(
     // must NEVER allow unsolicited first-contact prices to slip through.
     // Actual current price enquiries still bypass the guard. Preserve all AI
     // intent fields, clinical escalation and Before & After media eligibility.
-    if (!flagged && !preserveTwoTreatmentDraft && fixedAdFirstReply?.campaignKey !== "neutro_breast_rm68_2026") {
-      const guardedOfferIntro = guardFutureOfferIntroductionReply({
-        channel,
-        isFirstMessage: clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled === true ? false : isFirstMessage,
-        customerText: text,
-        reply,
-        flagged,
-        language: mediaLanguage,
-        services: clinicConfig.services,
-        serviceAliases: clinicConfig.serviceAliases,
-      });
+    const verifiedPriceFormatterWillRun = !flagged && !marketingStopQuestion &&
+      !preserveTwoTreatmentDraft &&
+      fixedAdFirstReply?.campaignKey !== "neutro_breast_rm68_2026" &&
+      (aiPricingEnabled || clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled===true);
+    const deferToVerifiedPriceFormatter=deferAssessmentPricingRewrite({
+      config:clinicConfig,audit:replyOverrideAudit,pricingAuthorityRequired,
+      marketingStopQuestion,formatterWillRun:verifiedPriceFormatterWillRun,
+    });
+    // Where the independently authorized formatter owns the same checks,
+    // do not run the older assessment-first wording replacement at all.
+    if (!deferToVerifiedPriceFormatter && !flagged && !preserveTwoTreatmentDraft && fixedAdFirstReply?.campaignKey !== "neutro_breast_rm68_2026") {
       const finalOfferGuard = clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled === true
         ? guardAssessmentFirstPricingReply({
             channel, customerText: text, reply, flagged, language: mediaLanguage,
             services: clinicConfig.services, serviceAliases: clinicConfig.serviceAliases,
-            // Do not let Gemini's treatment guess create pricing permission.
-            // Short price follow-ups use only the verified customer-named
-            // treatment, with bounded history and topic-change safeguards.
             treatment: verifiedPriceService?.name || null,
             clarifiedPriceService,
             verifiedPricingIntent: Boolean(approvedPricingDecision),
@@ -3120,36 +3126,27 @@ async function processIncomingMessage(
             isFirstMessage,
             preserveNaturalReply:naturalReplyAuthority,
           })
-        : guardedOfferIntro;
+        : guardFutureOfferIntroductionReply({
+            channel, isFirstMessage, customerText: text, reply, flagged,
+            language: mediaLanguage, services: clinicConfig.services,
+            serviceAliases: clinicConfig.serviceAliases,
+          });
       if (finalOfferGuard.replaced) {
-        const deferToVerifiedPriceFormatter=deferAssessmentPricingRewrite({
-          config:clinicConfig,audit:replyOverrideAudit,pricingAuthorityRequired,
-          marketingStopQuestion,
-          // Match the mandatory formatter's actual eligibility below.
-          formatterWillRun: !flagged && !marketingStopQuestion &&
-            !preserveTwoTreatmentDraft &&
-            fixedAdFirstReply?.campaignKey !== "neutro_breast_rm68_2026" &&
-            (aiPricingEnabled || clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled===true),
-        });
-        if(!deferToVerifiedPriceFormatter){
-          console.warn("[Reply guard] Replaced unsolicited treatment price before sending.");
-          replyOverrideAudit.change("guardAssessmentFirstPricingReply",reply,finalOfferGuard.reply);
-          reply = finalOfferGuard.reply;
-        }
+        console.warn("[Reply guard] Replaced unsolicited treatment price before sending.");
+        replyOverrideAudit.change("guardAssessmentFirstPricingReply",reply,finalOfferGuard.reply);
+        reply = finalOfferGuard.reply;
       }
     }
 
     let verifiedPricingNonPriceGuidance = "";
+    let verifiedPricingModelExcerpt = null;
     let verifiedUnquotedPricingReply = null;
     let unresolvedKnownPrice = null;
     let verifiedEngagedPricingReply = null;
     // A real price question must receive an amount even when the model tries
     // to move straight to the assessment. Use only this verified treatment's
     // active configured packages, never a guessed amount or stacked voucher.
-    if (!flagged && !marketingStopQuestion && !preserveTwoTreatmentDraft &&
-        fixedAdFirstReply?.campaignKey !== "neutro_breast_rm68_2026" &&
-        (aiPricingEnabled ||
-         clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled === true)) {
+    if (verifiedPriceFormatterWillRun) {
       const priceReplyInput = {
         customerText: text, reply, treatment: verifiedPriceService?.name || null,
         clarifiedPriceService,
@@ -3213,8 +3210,21 @@ async function processIncomingMessage(
         priced={reply,restored:false};
       }
       if (priced.restored) {
-        console.info("[Pricing] Restored confirmed active package amounts for a verified price enquiry.");
+        // This formatter also removes unsolicited claims; do not report
+        // every text change as an independently verified price request.
+        console.info("[Pricing validation] "+JSON.stringify({
+          contactId:contact.id,inboundId:savedInbound.id,
+          priceRequested:priceReplyInput.priceRequested===true,
+          approvedPrice:Boolean(approvedPricingDecision),
+          outcome:priced.retainedModelText?"model_excerpt":
+            priced.verifiedQuote?"verified_quote":"claim_or_clarification_correction",
+        }));
       }
+      if(naturalReplyAuthority && !priceReplyInput.priceRequested &&
+         !approvedPricingDecision && priced.retainedModelText===priced.reply &&
+         priceReplyInput.reply===languageCheckedModelReply &&
+         replyOverrideAudit.modelAuthored(priceReplyInput.reply))
+        verifiedPricingModelExcerpt=priced.retainedModelText;
       replyOverrideAudit.change("ensureVerifiedPriceReply",reply,priced.reply);
       reply = priced.reply;
       verifiedPricingNonPriceGuidance = priced.verifiedNonPriceGuidance || "";
@@ -4760,7 +4770,23 @@ async function processIncomingMessage(
         !priceQuery&&!packageQuery&&!serviceQuery&&!reviewContinuationTextOnly&&!fixedAdFirstReply&&!rm68CampaignContinuationTextOnly&&
         !details?.appointmentScheduling&&!details?.appointmentProposal&&!details?.appointmentPreference&&!details?.appointmentIntent&&
         !contact.needs_attention&&!hasClinicalMediaRisk(text)&&!isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text);
+      // Do not require a second model call merely to rephrase a safe part of
+      // the original model response. Any other edit or protected fact/action
+      // invalidates this narrow provenance exception. All final validators
+      // and downstream delivery/media/ownership checks still run.
+      const excerptChanges=replyOverrideAudit.textChangeReasons();
+      const canRetainModelExcerpt=Boolean(verifiedPricingModelExcerpt&&reference===verifiedPricingModelExcerpt&&
+        excerptChanges.includes("ensureVerifiedPriceReply")&&
+        excerptChanges.every(reason=>reason==="ensureVerifiedPriceReply")&&
+        !priceDecision&&!priceQuery&&!packageQuery&&!flagged&&!reviewRequired&&!bookingReady&&
+        !reviewContinuationTextOnly&&!staffPriceConflict&&!rejectedModelPricing&&!unresolvedAssessmentPrice&&
+        !unresolvedKnownPrice&&!verifiedPricingNonPriceGuidance&&!fixedAdFirstReply&&!locationFacts&&!hoursFacts&&
+        !twoTreatmentQuote&&!comboOfferDecision&&!pelvicPackageComparison&&!repeatVisitPriceReply&&
+        !details?.appointmentScheduling&&!details?.appointmentProposal&&!details?.appointmentPreference&&!details?.appointmentIntent&&
+        !isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)&&
+        isSafeUnquotedReply(reference));
       const chosen=await finalizeModelOwnedWording({config:clinicConfig,audit:replyOverrideAudit,
+        verifiedModelExcerpt:value=>canRetainModelExcerpt&&value===verifiedPricingModelExcerpt,
         optionalReply:canCloseOptionalTurn,verifiedFallback:verifiedPriceFallback,
         reply:reference,language:mediaLanguage,exception:Boolean(fixedAdFirstReply&&!verifiedAdOpeningUnavailable&&
           reference===fixedAdFirstReply.reply),
@@ -4893,6 +4919,7 @@ async function processIncomingMessage(
         priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
         replyOverrideAudit.note("expired_offer_information_review");
       }
+      if(chosen.source==="model_excerpt")replyOverrideAudit.note("verified_model_excerpt_preserved");
       if(chosen.source==="verified_configured_facts"){
         replyOverrideAudit.note("verified_price_preserved_after_wording_hold");
       }

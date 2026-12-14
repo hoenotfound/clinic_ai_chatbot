@@ -46,9 +46,13 @@ test("configured intro is included in final reply review, after assembly and bef
   assert.equal(result.replaced,true);
   assert.equal(commercial(result.reply),false);
   const source=fs.readFileSync(path.join(__dirname,"../src/server.js"),"utf8");
-  const guard=source.indexOf("const guardedOfferIntro = guardFutureOfferIntroductionReply(");
-  const send=source.indexOf("const sendOutcome = await sendTrackedText(",guard);
-  assert.ok(guard>0 && send>guard);
+  const guard=source.indexOf("    const verifiedPriceFormatterWillRun =");
+  const legacy=source.indexOf("guardFutureOfferIntroductionReply({",guard);
+  const formatter=source.indexOf("if (verifiedPriceFormatterWillRun) {",legacy);
+  const send=source.indexOf("const sendOutcome = await sendTrackedText(",formatter);
+  assert.ok(guard>0 && legacy>guard && formatter>legacy && send>formatter);
+  assert.match(source.slice(guard,legacy),/if \(!deferToVerifiedPriceFormatter && !flagged/);
+  assert.match(source.slice(formatter,send),/ensureVerifiedPriceReply\(/);
 });
 test("actual current price requests are never censored",()=>{
   for(const customerText of [

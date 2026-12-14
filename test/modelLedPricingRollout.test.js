@@ -1261,3 +1261,48 @@ test("first-inbound two-clause ad price and location requires fresh unique creat
    assert.notEqual(candidate?.source,"meta_ad",kind);
  }
 });
+
+
+test("treatment outcome is not permission to quote even when model marks a price or package request",async()=>{
+ const {isTreatmentOutcomeOnly}=require("../src/utils/aiPricingIntentDecision");
+ const valid=resolveModelLedPricingDecision(args("What would I be paying?","骨盆调理"));
+ assert.ok(valid);
+ for(const current of ["我骨盆很大，想收小","我想改善体态","我想瘦脸","I want my hips to look smaller","I want to improve my posture","Saya nak kecilkan pinggul"]){
+  const a=args(current,"骨盆调理",{allowOfferEnquiries:true});
+  assert.equal(isTreatmentOutcomeOnly(current),true,current);
+  for(const metadata of [{priceQuery:true,packageQuery:false},{priceQuery:false,packageQuery:true}]){
+   const modelIntent={...a.modelIntent,...metadata};
+   assert.equal(resolveModelLedPricingDecision({...a,modelIntent}),null,current);
+   const approved=resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:{...valid,type:metadata.priceQuery?"price":"package_options"}});
+   assert.equal(approved.decision,null,current);
+   assert.equal(approved.reason,"noncommercial_treatment_outcome");
+   assert.equal(await resolvePricePromotionForReply({...a,aiPricingEnabled:true,pricingDecision:approved.decision,
+    treatment:"骨盆调理",verifiedServiceFromText:"骨盆调理",textSendSucceeded:true,contactId:1,
+    wasPromoRecentlySent:async()=>false,hasUnconfirmedMediaDelivery:async()=>false,now:new Date(now)}),null,current);
+  }
+ }
+ for(const current of ["What would I be paying?","那我要准备多少预算呢？","Berapa perlu saya sediakan?","我想收小骨盆，多少钱？","I want to improve my posture. What would I be paying?","Saya nak kecilkan pinggul, berapa harga?"]){
+  assert.equal(isTreatmentOutcomeOnly(current),false,current);
+  const decision=resolveModelLedPricingDecision(args(current,"骨盆调理"));
+  assert.equal(decision?.treatment,"骨盆调理",current);
+ }
+});
+
+test("actual server clears rejected outcome metadata before staff conflict and price formatting",()=>{
+ const fs=require("node:fs"),vm=require("node:vm");
+ const {isTreatmentOutcomeOnly}=require("../src/utils/aiPricingIntentDecision");
+ const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=source.indexOf("    const ordinaryOutcomeWithoutPrice =");
+ const end=source.indexOf("    const selectedPricingApproval =",start);
+ assert.ok(start>0&&end>start);
+ for(const [text,legacy,expected] of [["我骨盆很大，想收小",null,false],["我骨盆很大，想收小",{source:"customer_price_clarification"},true],["我想收小骨盆，多少钱？",null,true]]){
+  const ctx={text,aiPricingEnabled:true,isTreatmentOutcomeOnly,legacyPricingApproval:{decision:legacy},
+    semanticPricingApproval:null,twoTreatmentQuote:null,priceQuery:true,packageQuery:true,modelPricingStage:"first_trial",
+    modelPricingIntent:{structured:true,priceQuery:true,packageQuery:true,promotionOption:"Package A",treatment:"骨盆调理",serviceQuery:true},rejectedModelPricing:true};
+  vm.runInNewContext(source.slice(start,end),ctx);
+  assert.equal(ctx.priceQuery,expected,text);assert.equal(ctx.packageQuery,expected,text);
+  assert.equal(ctx.modelPricingIntent.serviceQuery,true);
+  assert.equal(ctx.modelPricingIntent.treatment,"骨盆调理");
+  if(!expected){assert.equal(ctx.rejectedModelPricing,false);assert.equal(ctx.modelPricingIntent.promotionOption,null);}
+ }
+});
