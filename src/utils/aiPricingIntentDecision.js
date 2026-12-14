@@ -1201,12 +1201,13 @@ function isTreatmentOutcomeOnly(customerText) {
 function resolveModelLedPricingDecision({
   modelIntent, customerText, conversationHistory = [], services = [],
   serviceAliases = [], promotions = [], resultMedia = [], allowOfferEnquiries = false,
-  complimentaryAssessmentExperienceEnabled = false, now = Date.now(),
+  complimentaryAssessmentExperienceEnabled = false, now = Date.now(), onContextRejected,
 } = {}) {
+  const rejectContext=reason=>{if(typeof onContextRejected==="function")onContextRejected(reason);return null;};
   const original = String(customerText || "").trim();
   if(isTreatmentOutcomeOnly(original))return null;
   if(unresolvedIntroAssessmentPriceReference({customerText:original,conversationHistory,services,serviceAliases,
-    enabled:complimentaryAssessmentExperienceEnabled,now}))return null;
+    enabled:complimentaryAssessmentExperienceEnabled,now}))return rejectContext("assessment_reference_unresolved");
   // Recover a missing model treatment only from an independently named
   // customer selection for a current explicit monetary question. The usual
   // timestamp, staff, conflicting-treatment and package checks below still
@@ -1252,7 +1253,7 @@ function resolveModelLedPricingDecision({
       (intent.priceQuery !== true &&
         !(allowOfferEnquiries && intent.packageQuery === true)) ||
       !original || original.length > 600 || !Number.isFinite(now) ||
-      !services.some(s => s?.name === intent.treatment)) return null;
+      !services.some(s => s?.name === intent.treatment)) return rejectContext("model_intent_or_treatment_unverified");
   const independent = resolveIndependentRefusalPriceRequest({
     customerText:original,services,serviceAliases,
   });
@@ -1349,7 +1350,7 @@ function resolveModelLedPricingDecision({
         usedDirectReference=true;
       }
     }
-    if (anchorIndex<0 || !isRecentPricingThread(turns,anchorIndex,now)) return null;
+    if (anchorIndex<0 || !isRecentPricingThread(turns,anchorIndex,now)) return rejectContext("customer_treatment_anchor_unverified");
     const responses=turns.slice(anchorIndex+1,-1).filter(t=>t.role==="assistant");
     // Assistant explanations and generic safety disclaimers are not customer
     // symptoms. An older bot introduction may name several applications;
@@ -1375,7 +1376,7 @@ function resolveModelLedPricingDecision({
         (latestNamedResponse && (!findServicesInText(pricingMessageText(latestNamedResponse),candidates)
           .includes(intent.treatment) ||
         (assistantIntroducesCompetingPaidService(latestNamedResponse,intent.treatment,candidates)&&
-          !(routineService===intent.treatment&&latestNamedResponse===turns.at(-2))))))) return null;
+          !(routineService===intent.treatment&&latestNamedResponse===turns.at(-2))))))) return rejectContext("delivered_treatment_context_conflict");
   }
   // Known readable staff assistance is conversation evidence, not a
   // takeover. Unknown/deleted echoes and unverified/conflicting staff prices
@@ -1392,14 +1393,14 @@ function resolveModelLedPricingDecision({
         (!(t.pricingDeliveredStaffImage===true || t.pricingVerifiedStaffText===true) ||
          t.pricingBusinessAppPlaceholder===true || /\[unsupported|message deleted/iu.test(content) ||
          /\b(?:RM|MYR)\s*\d|[价價][钱錢格位]|\b(?:price|cost|harga)\b/iu.test(content) ||
-         assistantIntroducesCompetingPaidService(t,intent.treatment,candidates))) return null;
+         assistantIntroducesCompetingPaidService(t,intent.treatment,candidates))) return rejectContext("staff_context_conflict");
   }
 
   // Verify all configured options first, then honor Gemini's single package
   // only when supported by a customer mention or a verified preceding menu.
   const active=getActivePromotions(promotions,new Date(now))
     .filter(p=>p.linkedService===intent.treatment && p.sendOnPriceQuery===true);
-  if (active.length!==1) return null;
+  if (active.length!==1) return rejectContext("active_promotion_not_unique");
   const options=promotionPackages(active[0]);
   const all=verifiedPricesForService(intent.treatment,promotions,"",[],
     {allowTextOnlyOffers:true,now});
