@@ -1213,7 +1213,9 @@ function resolveModelLedPricingDecision({
       intent.packageQuery!==true) {
     intent={...intent,priceQuery:true,treatment:directReference.treatment};
   }
-  if(routineService&&intent?.structured===true&&intent.outcome==="normal"&&intent.priceQuery===true&&intent.treatment==null&&intent.promotionOption==null)intent={...intent,treatment:routineService};
+  if(routineService&&intent?.structured===true&&intent.outcome==="normal"&&intent.priceQuery===true&&
+    intent.packageQuery!==true&&intent.pricingStage!=="subsequent_session"&&intent.promotionOption==null&&
+    (intent.treatment==null||intent.treatment==="1对1体态评估"))intent={...intent,treatment:routineService};
   if (intent?.structured === true && intent.outcome === "normal" &&
       intent.treatment == null && intent.pricingStage !== "subsequent_session" &&
       intent.promotionOption == null && hasCurrentPriceAmountRequest(original)) {
