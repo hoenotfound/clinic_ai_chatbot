@@ -240,7 +240,7 @@ function isGenericEnglishAmountQuestion(value) {
 
 function isStandalonePriceQuestion(customerText) {
   const t = String(customerText || "").normalize("NFKC").trim();
-  return isGenericEnglishAmountQuestion(t) || isGenericChineseFeeQuestion(t) || /^(?:(?:请问|請問)\s*)?(?:[价價](?:格|钱|錢|位)|收[费費]|[费費]用)\s*(?:怎么|怎麼|怎样|怎樣|如何)\s*(?:算|计算|計算|收)[\s?？!！。呢啊呀啦哦~]*$/iu.test(t) ||
+  return isGenericEnglishAmountQuestion(t) || /^(?:(?:请问|請問)\s*)?(?:[价價](?:格|钱|錢|位)|收[费費]|[费費]用)\s*(?:怎么|怎麼|怎样|怎樣|如何)\s*(?:算|计算|計算|收)[\s?？!！。呢啊呀啦哦~]*$/iu.test(t) ||
     /^(?:现在|現在|请问|請問|nak\s+tahu\s+)?\s*(?:多少钱|多少錢|几多钱|幾多錢|几钱|幾錢|价钱|價錢|价格|價[格位]|how\s+much|price|harga|berapa|brapa|brp|berapa\s+ya)[\s?.!！。？]*$/iu.test(t) ||
     // A short session-amount question may refer to an already independently
     // confirmed treatment. The context resolver enforces freshness and ownership.
