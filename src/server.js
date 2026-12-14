@@ -2856,7 +2856,9 @@ async function processIncomingMessage(
         // Preserve independently approved legacy/explicit menu continuations.
         // Shadow observes but never changes customer replies.
         staleModelPricing = aiPricingEnabled && staleIntent && !legacyPricingApproval.decision;
+        let semanticContextRejection=null;
         const semanticCandidate = resolveModelLedPricingDecision({
+          onContextRejected:reason=>{semanticContextRejection=reason;},
           modelIntent:modelPricingIntent,customerText:text,conversationHistory: commercialHistory,
           services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
           promotions:clinicConfig.promotions,resultMedia:clinicConfig.resultMedia,
@@ -2887,6 +2889,7 @@ async function processIncomingMessage(
           modelPackageQuery:modelPricingIntent.packageQuery===true,
           legacyApproved:Boolean(old),semanticApproved:Boolean(next),
           agreement:signature(old)===signature(next),reason:staleIntent && !semanticApproval.decision ? "stale_current_intent" : semanticApproval.reason,
+          ...(!next&&semanticContextRejection?{contextRejection:semanticContextRejection}:{}),
           legacyTreatment:old?.treatment||null,semanticTreatment:next?.treatment||null,
           legacyPackages:old?.prices?.map(p=>p.name)||[],
           semanticPackages:next?.prices?.map(p=>p.name)||[],
