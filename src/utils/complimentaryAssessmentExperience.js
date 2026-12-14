@@ -139,13 +139,25 @@ function verifiedRoutineAssessmentPriceService({customerText,conversationHistory
   if(!selected||selected.name==="1对1体态评估")return null;
   const prior=turns.slice(0,-2);
   const {safeServiceFromCustomer}=require("./initialOfferReplyGuard");
-  const anchor=prior.findLastIndex(t=>t.role==="user"&&
-    safeServiceFromCustomer(pricingMessageText(t),services,serviceAliases)?.name===selected.name);
+  // Repeated customer mentions during a concern discussion do not erase
+  // the earlier delivered explanation of that same selected treatment.
+  // Search for the latest customer anchor with actual delivered bot proof,
+  // without crossing a conflicting selection, unsafe or unreadable turn.
+  const {isVerifiedSameServiceStaffBridge}=require("./priceFollowUpContext");
+  const anchor=prior.findLastIndex((t,i)=>t.role==="user"&&
+    safeServiceFromCustomer(pricingMessageText(t),services,serviceAliases)?.name===selected.name&&
+    prior.slice(i+1).some(a=>a.role==="assistant"&&a.pricingDeliveredBotMessage===true&&
+      !a.verifiedOutboundImageUrl&&!isVerifiedStaffTurn(a)&&
+      findServicesInText(pricingMessageText(a),candidates).includes(selected.name)&&
+      !assistantIntroducesCompetingPaidService(a,selected.name,candidates)));
   if(anchor<0||!isRecentPricingThread(turns,anchor,now)||
-     !prior.slice(anchor+1).some(t=>t.role==="assistant"&&t.pricingDeliveredBotMessage===true&&
-       !t.verifiedOutboundImageUrl&&!isVerifiedStaffTurn(t)&&
-       findServicesInText(pricingMessageText(t),candidates).includes(selected.name)&&
-       !assistantIntroducesCompetingPaidService(t,selected.name,candidates)))return null;
+    prior.slice(anchor+1).some(t=>t.role==="user"?
+      require("./aiReviewPolicy").hasClinicalMediaRisk(pricingMessageText(t))||
+      findServicesInText(pricingMessageText(t),candidates).some(name=>name!==selected.name)||
+      /(?:不要|不想做|换个|換個|改做|退订|退訂|\b(?:switch|instead|stop|unsubscribe)\b)/iu.test(pricingMessageText(t)):
+      isVerifiedStaffTurn(t)?!isVerifiedSameServiceStaffBridge(t,selected.name,candidates):
+      t.role!=="assistant"||t.pricingDeliveredBotMessage!==true||
+      assistantIntroducesCompetingPaidService(t,selected.name,candidates)))return null;
   return selected.name;
 }
 function complimentaryAssessmentPriceNote(language="zh"){
