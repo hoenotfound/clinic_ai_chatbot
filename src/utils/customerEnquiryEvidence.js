@@ -240,7 +240,7 @@ function isGenericEnglishAmountQuestion(value) {
 
 function isStandalonePriceQuestion(customerText) {
   const t = String(customerText || "").normalize("NFKC").trim();
-  return isGenericEnglishAmountQuestion(t) || /^(?:(?:请问|請問)\s*)?(?:[价價](?:格|钱|錢|位)|收[费費]|[费費]用)\s*(?:怎么|怎麼|怎样|怎樣|如何)\s*(?:算|计算|計算|收)[\s?？!！。呢啊呀啦哦~]*$/iu.test(t) ||
+  return isGenericEnglishAmountQuestion(t) || isGenericChineseFeeQuestion(t) || /^(?:(?:请问|請問)\s*)?(?:[价價](?:格|钱|錢|位)|收[费費]|[费費]用)\s*(?:怎么|怎麼|怎样|怎樣|如何)\s*(?:算|计算|計算|收)[\s?？!！。呢啊呀啦哦~]*$/iu.test(t) ||
     /^(?:现在|現在|请问|請問|nak\s+tahu\s+)?\s*(?:多少钱|多少錢|几多钱|幾多錢|几钱|幾錢|价钱|價錢|价格|價[格位]|how\s+much|price|harga|berapa|brapa|brp|berapa\s+ya)[\s?.!！。？]*$/iu.test(t) ||
     // A short session-amount question may refer to an already independently
     // confirmed treatment. The context resolver enforces freshness and ownership.
@@ -311,7 +311,7 @@ function hasCustomerServiceEnquiry(customerText) {
 }
 
 // Shared, anchored generic amount question for paid and introductory offers.
-const GENERIC_CHINESE_FEE = /^(?:(?:那样|那樣|那么|那麼|那|所以|请问|請問|想问|想問|请告诉我|請告訴我|(?:想)?了解(?:一下|下)?|你们|你們|贵店|貴店)\s*){0,3}(?:价格|價格|价钱|價錢|价位|價位|收费|收費|费用|費用)(?:\s*(?:方面|是|要|大概|多少|几多|幾多|如何|怎么|怎麼|算|呢|吗|嗎|呀|啊)){0,6}[\s?？。.!！]*$/u;
+const GENERIC_CHINESE_FEE = /^(?:(?:那样|那樣|那么|那麼|那|所以|请问|請問|想问|想問|请告诉我|請告訴我|(?:想)?了解(?:一下|下)?|你们|你們|贵店|貴店)\s*){0,3}(?:(?:什么|什麼|甚么|甚麼)\s*)?(?:价格|價格|价钱|價錢|价位|價位|收费|收費|费用|費用)(?:\s*(?:方面|是|要|大概|多少|几多|幾多|如何|怎么|怎麼|算|呢|吗|嗎|呀|啊)){0,6}[\s?？。.!！]*$/u;
 function isGenericChineseFeeQuestion(text) { return GENERIC_CHINESE_FEE.test(String(text||"").normalize("NFKC").trim()); }
 
 // An answer selecting all offered areas is not a new topic. Only use it
