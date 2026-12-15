@@ -19,7 +19,7 @@ test("pricing is enabled for customer-initiated in-window enquiries, Neutro-only
  assert.equal(feature.settings({},base),null);
  assert.equal(feature.settings(flags({NEUTRO_STANDALONE_PRICING_REMINDER_ENABLED:"false"}),base),null);
  assert.equal(feature.settings(flags(),{...base,businessName:"Other Clinic"}),null);
- assert.equal(feature.settings(flags(),{...base,automatedFollowUp:{...base.automatedFollowUp,pricingReminder:{enabled:true}}}),null);
+ assert.deepEqual(feature.settings(flags(),{...base,automatedFollowUp:{...base.automatedFollowUp,pricingReminder:{enabled:true}}}),feature.settings(flags(),base));
  const active=feature.settings(flags(),base);
  assert.deepEqual(active.senderKeys,["neutro","neutro_secondary"]);
  assert.equal(active.requirePricingInterest,false);
@@ -40,9 +40,9 @@ test("pricing waits 45 minutes after any accepted consent or service message",()
    last_automation_at:"2026-11-13T00:10:00.000Z"};
  assert.equal(feature.dueAt(c).toISOString(),"2026-11-13T00:55:00.000Z");
 });
-test("quiet-hour pricing never jumps to only 17h after a morning enquiry",()=>{
+test("quiet-hour pricing uses the previous evening when reopening is too late",()=>{
  const candidate={source_at:"2026-11-11T22:00:00.000Z"}; // 06:00 MYT
- assert.equal(feature.dueAt(candidate),null);
+ assert.equal(feature.dueAt(candidate).toISOString(),"2026-11-12T15:20:00.000Z");
 });
 test("when at least 20 hours have elapsed, earlier evening is allowed",()=>{
  const candidate={source_at:"2026-11-11T18:00:00.000Z"}; // 02:00 MYT
@@ -55,16 +55,15 @@ test("07:00 MYT serves early-morning pricing within the safe 24-hour window",()=
  assert.equal(feature.dueAt(c).toISOString(),"2026-11-14T23:00:00.000Z");
  assert.equal(feature.beforeEnd(c,new Date("2026-11-14T23:00:00.000Z")),true);
 });
-test("07:00 cannot extend the WhatsApp window or become a premature offer",()=>{
- // 07:30 MYT exactly 23h30m before the next 07:00: no send.
- assert.equal(feature.dueAt({
-   source_at:"2026-11-13T23:30:00.000Z",
- }),null);
- // 06:00 MYT would be 25h before the next 07:00; earlier
- // 23:20 would be an aggressive 17h20 offer. Both are refused.
- assert.equal(feature.dueAt({
-   source_at:"2026-11-13T22:00:00.000Z",
- }),null);
+test("07:00 cannot extend the WhatsApp window; use the prior evening",()=>{
+ for(const source_at of ["2026-11-13T23:30:00.000Z","2026-11-13T22:00:00.000Z"]){
+   const candidate={source_at};
+   const due=feature.dueAt(candidate);
+   assert.equal(due.toISOString(),"2026-11-14T15:20:00.000Z");
+   assert.equal(feature.beforeEnd(candidate,due),true);
+ }
+ assert.equal(feature.dueAt({source_at:"2026-11-13T22:00:00.000Z",
+   last_automation_at:"2026-11-14T15:20:00.000Z"}),null);
 });
 test("quiet-hour boundary and automation gap never schedule past cutoff",()=>{
  // 08:26 MYT allows 07:00 next morning, but a message sent at
@@ -260,4 +259,22 @@ test("final eligibility shares the scheduler's quiet-hours collision rule for bo
    fresh.allowed=false;
    assert.equal((await repo.stillEligible(candidate,4,options,{},db)).reason,"pricing_live_eligibility_changed");
  }
+});
+
+
+test("Dec 10-14 missed morning windows have a safe prior-evening reminder",()=>{
+ for(const source_at of ["2026-12-09T21:26:00Z","2026-12-09T23:07:00Z","2026-12-10T23:15:00Z","2026-12-12T22:12:00Z","2026-12-13T22:13:00Z"]){
+   const c={source_at};
+   const due=feature.dueAt(c);
+   assert.ok(due);
+   assert.equal(due.getUTCHours(),15);
+   assert.equal(due.getUTCMinutes(),20);
+   assert.equal(feature.beforeEnd(c,due),true);
+ }
+});
+test("pricing uses appointment-only staff holds at scan and final eligibility",()=>{
+ const {temporaryStaffConversationSql}=require("../src/utils/temporaryStaffConversation");
+ const bookingOnly=temporaryStaffConversationSql("c","inbound",{appointmentOnly:true});
+ assert.ok(repo.ELIGIBLE_SQL.includes(bookingOnly));
+ assert.ok(repo.stillEligible.toString().includes('temporaryStaffConversationSql("c","inbound",{appointmentOnly:true})'));
 });
