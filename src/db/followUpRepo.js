@@ -125,6 +125,7 @@ function customerFollowUpIntentGuardSql(contactAlias = "c") {
 }
 
 function reserveFinalPricingWindow() {
+  if (/^Neutro\s+Sense\b/iu.test(String(clinicConfig.businessName||clinicConfig.clinicName||""))) return false;
   const config=clinicConfig.automatedFollowUp;
   return config?.enabled === true && config?.pricingReminder?.enabled === true;
 }
