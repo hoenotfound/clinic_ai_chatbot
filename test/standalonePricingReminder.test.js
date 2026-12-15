@@ -278,3 +278,21 @@ test("pricing uses appointment-only staff holds at scan and final eligibility",(
  assert.ok(repo.ELIGIBLE_SQL.includes(bookingOnly));
  assert.ok(repo.stillEligible.toString().includes('temporaryStaffConversationSql("c","inbound",{appointmentOnly:true})'));
 });
+
+
+test("late final follow-up cannot consume the previous evening price slot",()=>{
+ const c={source_at:"2026-12-13T22:00:00Z",last_automation_at:"2026-12-14T15:30:00Z",last_automation_slot_hours:"20"};
+ assert.equal(feature.dueAt(c).toISOString(),"2026-12-14T15:35:00.000Z");
+ assert.equal(feature.dueAt({...c,last_automation_slot_hours:"6"}),null);
+ assert.equal(feature.dueAt({...c,last_automation_at:"2026-12-14T15:58:00Z"}),null);
+});
+test("verified current selection is usable but ambiguous or stale CRM is not",()=>{
+ const cfg={services:[{name:"骨盆调理"},{name:"3D 小颜术"}],serviceAliases:[]};
+ const choose=(candidate,texts=["想了解更多"])=>feature.resolveRecentPricingTreatment(candidate,texts,cfg);
+ assert.equal(choose({verified_treatment_status:"selected",verified_treatment_name:"骨盆调理"}).service,"骨盆调理");
+ assert.equal(choose({verified_treatment_status:"ambiguous",ad_treatment_interest:"骨盆调理"}).service,null);
+ assert.equal(choose({treatment_interest:"骨盆调理"}).service,null);
+ assert.equal(choose({verified_treatment_status:"selected",verified_treatment_name:"骨盆调理"},["3D 小颜术"]).service,"3d 小颜术");
+ assert.match(repo.ELIGIBLE_SQL,/choice\.whatsapp_customer_mutation IS NULL/);
+ assert.match(repo.stillEligible.toString(),/verified_choice\.source_message_id IS NOT DISTINCT FROM/);
+});
