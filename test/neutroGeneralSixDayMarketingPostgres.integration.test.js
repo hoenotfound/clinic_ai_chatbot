@@ -313,6 +313,18 @@ test("general 48h/66h/Day4/Day6 candidate, recheck and scheduler SQL compile aga
     "manual Staff mode cancels the generic send");
   await parity();
   await db.query("DELETE FROM whatsapp_sender_marketing_followup_attempts WHERE id=$1",[attempt]);
+  // A service stop must suppress general marketing as well as treatment
+  // marketing; a proven step-only skip must not.
+  const generalStop=(await db.query(`INSERT INTO whatsapp_sender_followup_attempts
+    (sender_id,contact_id,anchor_message_id,slot_hours,status,error_code,claimed_at,completed_at)
+    VALUES($1,$2,$3,20,'blocked','secondary_contextual_ai_stop_sequence',$4::timestamptz-interval '2 hours',$4::timestamptz-interval '2 hours') RETURNING id`,
+    [sender,contact,consent.id,fixtureNow])).rows[0].id;
+  await db.query("UPDATE contacts SET mode='ai' WHERE id=$1",[contact]);
+  assert.deepEqual((await db.query(general.CANDIDATES_SQL,p)).rows,[]);
+  assert.equal((await db.query(general.POTENTIAL_DUE_SQL,hintArgs)).rows[0].has_overdue,false);
+  await db.query("UPDATE whatsapp_sender_followup_attempts SET error_code='secondary_contextual_ai_skip' WHERE id=$1",[generalStop]);
+  assert.equal((await db.query(general.CANDIDATES_SQL,p)).rows.length,1);
+  await db.query("DELETE FROM whatsapp_sender_followup_attempts WHERE id=$1",[generalStop]);
   // Reuse the same verified sender-bound journey as treatment marketing.
   // The consent and due anchors are deliberately different for ordinary
   // and extended stages. Test the *full* selectors, not just SQL fragments.
@@ -342,6 +354,21 @@ test("general 48h/66h/Day4/Day6 candidate, recheck and scheduler SQL compile aga
    return old;
   }
   const ordinaryArgs=p.slice(0,8);
+  // The exact production failure: CRM treatment NULL but verified selection
+  // and signed treatment consent are present.
+  await db.query("UPDATE leads SET treatment_interest=NULL WHERE id=$1",[lead]);
+  await db.query(`INSERT INTO whatsapp_sender_followup_treatment_state
+    (sender_id,contact_id,source_message_id,status,treatment_name)
+    VALUES($1,$2,$3,'selected','3D 小颜术')`,[sender,contact,consent.id]);
+  const consentArgs=[contact,conversation,consent.source_created_at,"3D 小颜术"];
+  const verify=async(args=consentArgs)=>(await db.query(secondaryPolicy.SECONDARY_AUTOMATED_MARKETING_CONSENT_SQL,args)).rows[0]?.verified;
+  assert.equal(await verify(),true);
+  assert.equal(await verify([...consentArgs.slice(0,3),"骨盆调理"]),false);
+  await db.query("UPDATE whatsapp_marketing_consent_events SET provider_message_id='wamid.wrong' WHERE message_id=$1",[consent.id]);
+  assert.equal(await verify(),false);
+  assert.deepEqual((await db.query(marketing.CANDIDATES_SQL,ordinaryArgs)).rows,[]);
+  await db.query("UPDATE whatsapp_marketing_consent_events SET provider_message_id='wamid.generic-consent' WHERE message_id=$1",[consent.id]);
+  assert.equal(await verify(),true);
   async function compareTreatment({candidateSql,recheckSql,scopedSql,dueSql,args,anchor,slot,label}){
    const hArgs=[...args.slice(0,4),...args.slice(5)];
    const rows=(await db.query(candidateSql,args)).rows;
@@ -367,6 +394,17 @@ test("general 48h/66h/Day4/Day6 candidate, recheck and scheduler SQL compile aga
    await db.query("UPDATE contacts SET whatsapp_marketing_opt_out_at=now() WHERE id=$1",[contact]);
    assert.deepEqual((await db.query(scopedSql,[...args,contact])).rows,[]);
    await db.query("UPDATE contacts SET whatsapp_marketing_opt_out_at=NULL WHERE id=$1",[contact]);
+   // A terminal service decision between discovery and final send cancels
+   // every form of marketing recheck, without treating a skip as a stop.
+   const stop=(await db.query(`INSERT INTO whatsapp_sender_followup_attempts
+     (sender_id,contact_id,anchor_message_id,slot_hours,status,error_code,claimed_at,completed_at)
+     VALUES($1,$2,$3,20,'blocked','secondary_contextual_ai_stop_sequence',$4::timestamptz-interval '1 hour',$4::timestamptz-interval '1 hour') RETURNING id`,
+     [sender,contact,consent.id,args[3]])).rows[0].id;
+   assert.deepEqual((await db.query(recheckSql,args)).rows,[]);
+   assert.deepEqual((await db.query(scopedSql,[...args,contact])).rows,[]);
+   await db.query("UPDATE whatsapp_sender_followup_attempts SET error_code='secondary_contextual_ai_skip' WHERE id=$1",[stop]);
+   assert.ok((await db.query(scopedSql,[...args,contact])).rows.length);
+   await db.query("DELETE FROM whatsapp_sender_followup_attempts WHERE id=$1",[stop]);
    await db.query("DELETE FROM whatsapp_sender_marketing_followup_attempts WHERE id=$1",[claim]);
   }
   await compareTreatment({candidateSql:marketing.CANDIDATES_SQL,recheckSql:marketing.RECHECK_SQL,
