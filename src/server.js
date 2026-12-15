@@ -4681,11 +4681,12 @@ async function processIncomingMessage(
       const priceDecision=approvedPricingDecision?.prices?.length?approvedPricingDecision:null;
       const expectedQuote=priceDecision?finalApprovedQuoteStatus(reference,priceDecision,quoteContext):null;
       const livePrice=priceDecision&&approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now());
-      const mixedPriceLocation=priceDecision?.source==="meta_ad"
-        ?require("./utils/verifiedPricingBusinessFacts").splitPriceLocationQuestion(text):null;
+      const businessFacts=require("./utils/verifiedPricingBusinessFacts");
+      const mixedPriceLocation=priceDecision?businessFacts.splitPriceLocationQuestion(text):null;
+      const mixedPriceHours=priceDecision?businessFacts.splitPriceHoursQuestion(text):null;
       const locationFacts=confirmedSingleBranchLocationAnswer({customerText:mixedPriceLocation?.locationText||text,branches:clinicConfig.branches,
         language:mediaLanguage,resolvedLanguage:mediaLanguage,omitInvitation:true});
-      const hoursFacts=confirmedBusinessHoursAnswer({customerText:text,hours:clinicConfig.hours,language:mediaLanguage});
+      const hoursFacts=confirmedBusinessHoursAnswer({customerText:mixedPriceHours?.hoursText||text,hours:clinicConfig.hours,language:mediaLanguage});
       // A changed offer is not permission to quote the old price, but the
       // model may independently acknowledge that the current fee is unknown.
       // Keep mixed, clinical and special-offer turns on their stricter path.
@@ -4717,9 +4718,11 @@ async function processIncomingMessage(
       };
       const durationContext=approvedOrdinaryRequest&&livePrice?require("./utils/verifiedPriceReply").verifiedPriceDurationContext({
         customerText:text,decision:priceDecision,services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,language:mediaLanguage}):null;
+      const guidanceContext=approvedOrdinaryRequest&&livePrice?require("./utils/verifiedPriceReply").verifiedPriceGuidanceContext(text,mediaLanguage):null;
       const configuredOrdinaryPrice=()=>{
-        const mixed=Boolean(mixedPriceLocation&&locationFacts&&priceDecision?.source==="meta_ad"&&
-          approvedOrdinaryRequest);
+        const mixed=Boolean(mixedPriceLocation&&locationFacts&&approvedOrdinaryRequest);
+        const mixedHours=Boolean(mixedPriceHours&&hoursFacts&&approvedOrdinaryRequest);
+        const guidance=guidanceContext?.answer?guidanceContext:null;
         if(!priceDecision)return null;
         const unavailable=reason=>{priceReject(reason);return null;};
         if(!livePrice||!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now()))
@@ -4753,11 +4756,11 @@ async function processIncomingMessage(
         if(["customer_concern_both","confirmed_prior_quote"].includes(priceDecision.source)||
           (!approvedOrdinaryRequest&&!require("./utils/customerEnquiryEvidence").isStandalonePriceQuestion(text)))
           return unavailable("request_not_verified");
-        if(verifiedPricingNonPriceGuidance||(!mixed&&locationFacts)||hoursFacts||
-          (!mixed&&!durationContext&&require("./utils/verifiedPriceReply").hasAdditionalPriceFallbackQuestion(text))||
+        if(verifiedPricingNonPriceGuidance&&verifiedPricingNonPriceGuidance!==guidance?.answer||(!mixed&&locationFacts)||(!mixedHours&&hoursFacts)||
+          (!mixed&&!mixedHours&&!guidance&&!durationContext&&require("./utils/verifiedPriceReply").hasAdditionalPriceFallbackQuestion(text))||
           (!mixed&&isBusinessLocationQuestion(text))||require("./utils/verifiedPricingBusinessFacts").standaloneBusinessHoursQuestion(text))
           return unavailable("additional_answer_required");
-        const configured=ensureVerifiedPriceReply({...quoteContext,customerText:mixed?mixedPriceLocation.priceText:durationContext?.priceText||text,
+        const configured=ensureVerifiedPriceReply({...quoteContext,customerText:mixed?mixedPriceLocation.priceText:mixedHours?mixedPriceHours.priceText:guidance?.priceText||durationContext?.priceText||text,
           reply:priceDecision.treatment,treatment:priceDecision.treatment,pricingDecision:priceDecision,
           priceRequested:true,priceOnlyResponse:true,resultMedia:clinicConfig.resultMedia,
           conversationHistory:commercialHistory,language:mediaLanguage,aiFirstReplyAuthority:true,
@@ -4765,12 +4768,12 @@ async function processIncomingMessage(
         const complete=[configured,requiredAssessment?assessmentUtil.complimentaryAssessmentPriceNote(mediaLanguage):null,durationContext?.durationAnswer].filter(Boolean).join("\n\n");
         if(finalApprovedQuoteStatus(complete,priceDecision,quoteContext)!=="quoted")
           return unavailable("configured_quote_invalid");
-        return {configured:complete,mixed,fullPackageTerms,durationContext};
+        return {configured:complete,mixed,mixedHours,guidance,fullPackageTerms,durationContext};
       };
       const verifiedPriceFallback=()=>{
         const verified=configuredOrdinaryPrice();
         if(!verified)return null;
-        return verified.mixed?[verified.configured,locationFacts.reply].join("\n\n"):verified.configured;
+        return [verified.configured,verified.mixed?locationFacts.reply:null,verified.mixedHours?hoursFacts.reply:null,verified.guidance?.answer].filter(Boolean).join("\n\n");
       };
       // Reuse the same independent price contract for an authored draft,
       // a successful correction and the configured last resort.
@@ -4873,7 +4876,7 @@ async function processIncomingMessage(
           promotionOption:typeof modelPricingIntent==="undefined"?null:modelPricingIntent?.promotionOption||null,
           pricingStage:typeof modelPricingStage==="undefined"?null:modelPricingStage,details},
         correctionContext:{reasons:replyOverrideAudit.correctionReasons(),
-          pricing:priceDecision?{treatment:priceDecision.treatment,status:livePrice?(durationContext?"quoted":expectedQuote):"stale",
+          pricing:priceDecision?{treatment:priceDecision.treatment,status:livePrice?(durationContext||guidanceContext||mixedPriceLocation&&locationFacts||mixedPriceHours&&hoursFacts?"quoted":expectedQuote):"stale",
             packages:livePrice?priceDecision.prices:[]}:null,
           location:locationFacts,routine:staleOrdinaryQuote?{priceStatus:"unknown",treatment:priceDecision.treatment}:
             hoursFacts?{weeklyHours:clinicConfig.hours?.weekly}:null,
@@ -4902,20 +4905,22 @@ async function processIncomingMessage(
             // Keep a genuinely authored, unchanged quote that already passed
             // the upstream fact/action guards. Independent recovery must not
             // impose a new wording whitelist on normal accepted replies.
-            if(!ordinary.mixed&&!ordinary.fullPackageTerms&&!ordinary.durationContext&&draft===reference&&expectedQuote==="quoted"&&
+            if(!ordinary.mixed&&!ordinary.mixedHours&&!ordinary.guidance&&!ordinary.fullPackageTerms&&!ordinary.durationContext&&draft===reference&&expectedQuote==="quoted"&&
               replyOverrideAudit.modelAuthored(draft)&&
               (!requiredAssessment||require("./utils/verifiedPriceReply").splitVerifiedAssessmentPriceClauses(draft,mediaLanguage,assessmentEnabled)?.hasAssessment))return true;
+            const validatePrice=value=>matchesOrdinaryPrice(value,ordinary.configured,ordinary.fullPackageTerms,ordinary.durationContext);
             const valid=ordinary.mixed
-              ?require("./utils/verifiedPricingBusinessFacts").verifyMixedPriceLocationDraft(
-                draft,locationFacts,value=>matchesOrdinaryPrice(value,ordinary.configured,ordinary.fullPackageTerms))
-              :matchesOrdinaryPrice(draft,ordinary.configured,ordinary.fullPackageTerms,ordinary.durationContext);
+              ?businessFacts.verifyMixedPriceLocationDraft(draft,locationFacts,validatePrice)
+              :ordinary.mixedHours?businessFacts.verifyMixedPriceAdditionalDraft(draft,value=>verifyBusinessHoursDraft(value,hoursFacts,{allowNeutralCourtesy:true}),validatePrice)
+              :ordinary.guidance?businessFacts.verifyMixedPriceAdditionalDraft(draft,value=>require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(value,ordinary.guidance.answer,mediaLanguage),validatePrice)
+              :validatePrice(draft);
             return valid||priceReject(ordinary.mixed?"draft_price_location_mismatch":"draft_price_claim_mismatch");
           }
           // Non-ordinary quotes and mixed requests without a complete
           // independent contract retain their existing stricter behavior.
           if(priceDecision && (finalApprovedQuoteStatus(draft,priceDecision,quoteContext)!==expectedQuote||
               expectedQuote==="unverified"))return priceReject("draft_quote_status_mismatch");
-          if(mixedPriceLocation&&priceDecision&&locationFacts)return priceReject("mixed_contract_unavailable");
+          if(priceDecision&&(mixedPriceLocation&&locationFacts||mixedPriceHours&&hoursFacts))return priceReject("mixed_contract_unavailable");
           if(draft===reference)return true;
           if(replyOverrideAudit.correctionReasons().includes("supersededOptionalAppointmentInvite"))return false;
           const simpleQuote=priceDecision?.prices?.length &&
