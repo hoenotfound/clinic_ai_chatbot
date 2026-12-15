@@ -5,6 +5,8 @@ const { runFollowUpRead } = require("../utils/namedFollowUpRead");
 // Never share primary Neutro marketing templates, opt-in or billing entries.
 // Exact one-shot sender, contact, inbound and template authorization required.
 const {pool}=require("../db/db");
+const {recordSecondaryDueDecision}=require("../utils/refreshWakeDiagnostics");
+const {sequenceAllowedSql,treatmentConsentSql,unsentMarketingValidationSql,recoverableMarketingAttemptSql}=require("../utils/whatsappSecondaryFollowUpEligibility");
 const {temporaryStaffConversationSql}=require("../utils/temporaryStaffConversation");
 const {marketingReplyAnchorSql,latestUnresolvedStaffSql,recentStaffReplySql}=require("../utils/whatsappSecondaryStaffReplyPolicy");
 const {pendingCancellationFollowupAllowedSql}=require("../utils/appointmentCancellationSafety");
@@ -17,7 +19,7 @@ const tools=require("./whatsappTemplateService");
 const generalSql=require("./neutroSecondaryGeneralMarketingSql");
 const {pinned:pinnedGeneralTemplate}=require("./neutroSecondaryGeneralMarketingTemplates");
 const {sendSecondaryStaffText}=require("./whatsappSecondaryStaffDispatch");
-const {deferProvenUnsent,reclaimClause,deferredRetryAtSql,DEFERRED_READY_PREDICATE}=require("./whatsappSecondaryPreSendDeferral");
+const {deferProvenUnsent,reclaimClause,marketingRecoveryReclaimClause,deferredRetryAtSql,DEFERRED_READY_PREDICATE}=require("./whatsappSecondaryPreSendDeferral");
 const {secondaryAutomationActivation,secondaryAutomationEligibleSql,adsOnlyEligibleSql,
   reviewedContactFollowupGuardSql,originalAdsOnlyCutoff,secondaryAutomationAttentionAllowedSql }=require("./whatsappSecondaryAdsOnlyEligibility");
 const {clinicalFollowUpAnchorAllowedSql}=require("../utils/aiReviewPolicy");
@@ -204,7 +206,7 @@ const CANDIDATES_SQL=`
   AND verified_choice.contact_id=c.id
   AND verified_choice.source_message_id<=inbound.id
  JOIN LATERAL(
-   SELECT l.marketing_consent,
+   SELECT l.id,l.marketing_consent,
      CASE WHEN verified_choice.status='selected' AND
         NULLIF(BTRIM(verified_choice.treatment_name),'') IS NOT NULL
        THEN verified_choice.treatment_name
@@ -242,6 +244,7 @@ const CANDIDATES_SQL=`
    )
    AND ${reviewedContactFollowupGuardSql("c","inbound")}
    AND ${pendingAcceptedAppointmentAllowedSql("c")}
+   AND ${sequenceAllowedSql()}
    ${MARKETING_CUSTOMER_INTENT_SQL}
    AND NOT ${temporaryStaffConversationSql('c','inbound')}
    AND ${pendingCancellationFollowupAllowedSql('c')}
@@ -259,20 +262,7 @@ const CANDIDATES_SQL=`
      NOT IN('appointment_set','visited','confirmed','booked','completed')
    -- Only explicit, message-linked marketing opt-in belonging to this
    -- sender conversation; imported history or CTWA prefill alone is NOT proof.
-   AND EXISTS (
-     SELECT 1 FROM whatsapp_marketing_consent_events consent
-     JOIN messages cm ON cm.id=consent.message_id
-       AND cm.contact_id=c.id AND cm.role='user'
-       AND cm.whatsapp_message_id IS NOT NULL
-     JOIN whatsapp_sender_message_context consent_ctx
-       ON consent_ctx.message_id=cm.id AND consent_ctx.conversation_id=sc.id
-     WHERE consent.contact_id=c.id AND consent.consent_category='MARKETING'
-       AND consent.consent_scope='treatment_followups_and_related_offers'
-       AND consent.consented_at>=c.whatsapp_opt_in_at
-       AND LOWER(BTRIM(consent.consent_service))=LOWER(BTRIM(lead.treatment_interest))
-       AND NOT EXISTS(SELECT 1 FROM whatsapp_sender_coexistence_history_messages h
-         WHERE h.sender_id=sa.id AND h.message_id=cm.id)
-   )
+   AND ${treatmentConsentSql()}
    -- The 20h invitation already asks for an assessment. Only send a
    -- second booking invitation at 66h after a verified customer re-engages
    -- following the first normal AI reply in this sender conversation.
@@ -398,6 +388,7 @@ const CANDIDATES_SQL=`
      WHERE bad.sender_id=sa.id AND bad.contact_id=c.id
        AND bad.anchor_message_id=inbound.id
        AND bad.status IN('unknown','blocked')
+       AND NOT ${unsentMarketingValidationSql('bad')}
        AND NOT (${deliveryOnlySql()} AND bad.status='unknown' AND bad.completed_at IS NOT NULL)
    )
    -- An actual customer reply changes the anchor, not the marketing
@@ -418,6 +409,7 @@ const CANDIDATES_SQL=`
        AND attempted.anchor_message_id=inbound.id
        AND attempted.slot_hours=rule.slot_hours
        AND (${DEFERRED_READY_PREDICATE})
+     AND NOT ${recoverableMarketingAttemptSql('attempted')}
    )
    -- Discovery must not consume a one-shot slot for an unreviewed hold.
    -- The billing reservation validates this evidence again under a lock.
@@ -456,8 +448,11 @@ const POTENTIAL_DUE_SQL=deriveSecondaryPotentialDueSql(CANDIDATES_SQL,{
  deferredReadyPredicate:DEFERRED_READY_PREDICATE,
  quietWindowEndMarker:"   AND inbound.created_at>$4::timestamptz-INTERVAL '7 days'",
 });
-// Day4/Day6 must be anchored to the first verified reply in the seven-day
-// ad-originated free-entry session, never the latest customer inbound.
+// Day4/Day6 remain anchored to the first verified reply in the seven-day
+// ad-originated session, never the latest customer inbound. Delivery-only
+// intentionally discards pricing metadata (PR #767). Its exact signed,
+// matched receipt proves delivery evidence, not free pricing or consent.
+// Explicit historical pricing conflicts remain disqualifying.
 const EXTENDED_SESSION_SQL=`
  JOIN LATERAL(
   SELECT origin.id AS origin_id, reply.created_at AS first_reply_at
@@ -482,8 +477,9 @@ const EXTENDED_SESSION_SQL=`
   ) reply ON TRUE
   JOIN whatsapp_sender_status_receipts receipt ON receipt.sender_id=sa.id
     AND receipt.wamid=reply.whatsapp_message_id
-    AND receipt.matched=TRUE AND receipt.pricing_type='free_entry_point'
-    AND receipt.pricing_billable=FALSE
+    AND receipt.matched=TRUE AND ((receipt.pricing_type='free_entry_point'
+    AND receipt.pricing_billable=FALSE) OR (${deliveryOnlySql()}
+      AND receipt.pricing_type IS NULL AND receipt.pricing_billable IS NULL))
     AND receipt.delivery_status IN('sent','delivered','read')
     AND receipt.meta_phone_number_id=sa.meta_phone_number_id
     AND receipt.meta_account_id=sa.meta_account_id
@@ -497,9 +493,11 @@ const EXTENDED_SESSION_SQL=`
     AND $4::timestamptz<reply.created_at+INTERVAL '167 hours'
     AND NOT EXISTS(SELECT 1 FROM whatsapp_sender_status_receipts conflict
       WHERE conflict.sender_id=sa.id AND conflict.wamid=reply.whatsapp_message_id
-        AND (conflict.pricing_billable IS DISTINCT FROM FALSE
-          OR conflict.pricing_type IS DISTINCT FROM 'free_entry_point'
-          OR conflict.delivery_status='failed'))
+        AND (conflict.delivery_status='failed' OR (
+          NOT (${deliveryOnlySql()} AND conflict.pricing_type IS NULL
+            AND conflict.pricing_billable IS NULL)
+          AND (conflict.pricing_billable IS DISTINCT FROM FALSE
+            OR conflict.pricing_type IS DISTINCT FROM 'free_entry_point'))))
   ORDER BY reply.created_at,origin.id LIMIT 1
  ) qualified_session ON TRUE
 `;
@@ -567,7 +565,10 @@ const EXTENDED_CANDIDATES_SQL=CANDIDATES_SQL
  .replaceAll("first_reply.at","qualified_session.first_reply_at")
  .replace("inbound.created_at>$4::timestamptz-INTERVAL '7 days'",
   "qualified_session.first_reply_at>$4::timestamptz-INTERVAL '7 days'")
- .replace("bad.anchor_message_id=inbound.id","bad.anchor_message_id IS NOT NULL")
+ .replace("bad.anchor_message_id=inbound.id",`bad.anchor_message_id IS NOT NULL
+       AND (bad.status='unknown' OR bad.message_id IS NOT NULL OR bad.wamid IS NOT NULL
+         OR bad.claimed_at>=qualified_session.first_reply_at
+         OR bad.anchor_message_id=qualified_session.origin_id)`)
  // Preserve the single-attempt ban for the *same* slot below. The shared
  // session blocker applies only to genuinely uncertain/unsent-unverified rows.
  .replace("bad.status IN('unknown','blocked')",
@@ -590,7 +591,9 @@ const EXTENDED_CANDIDATES_SQL=CANDIDATES_SQL
         AND other.slot_hours=rule.slot_hours
         AND other.claimed_at>=qualified_session.first_reply_at
         AND other.claimed_at<qualified_session.first_reply_at+INTERVAL '167 hours'
-        AND other.status IN('accepted','unknown','blocked'))
+        AND other.status IN('accepted','unknown','blocked')
+        AND NOT (other.anchor_message_id=qualified_session.origin_id
+          AND ${recoverableMarketingAttemptSql('other')}))
    AND (SELECT COUNT(*) FROM whatsapp_sender_marketing_followup_attempts sent
       WHERE sent.sender_id=sa.id AND sent.contact_id=c.id
         AND sent.claimed_at>=qualified_session.first_reply_at
@@ -622,6 +625,7 @@ const RECHECK_SQL=CANDIDATES_SQL.replace(MARKETING_DISCOVERY_RESERVATION_GUARD,"
        AND attempted.anchor_message_id=inbound.id
        AND attempted.slot_hours=rule.slot_hours
        AND (${DEFERRED_READY_PREDICATE})
+     AND NOT ${recoverableMarketingAttemptSql('attempted')}
    )`,
  `   AND EXISTS (
      SELECT 1 FROM whatsapp_sender_marketing_followup_attempts attempted
@@ -649,6 +653,7 @@ const EXTENDED_RECHECK_SQL=EXTENDED_CANDIDATES_SQL.replace(MARKETING_DISCOVERY_R
        AND attempted.anchor_message_id=qualified_session.origin_id
        AND attempted.slot_hours=rule.slot_hours
        AND (${DEFERRED_READY_PREDICATE})
+     AND NOT ${recoverableMarketingAttemptSql('attempted')}
    )`,
  `   AND EXISTS (
      SELECT 1 FROM whatsapp_sender_marketing_followup_attempts attempted
@@ -769,15 +774,17 @@ async function runOnce({
        Number(candidate.consent_id)<=0)) ||
      (!isGeneral &&
        (customerTemplateLocale(candidate.customer_messages,candidate.reply_language_preference)!==candidate.language_code ||
-        !intentMatches(candidate))))continue;
+        !intentMatches(candidate)))){
+   recordSecondaryDueDecision("secondary_marketing","candidate_language_or_intent");continue;
+  }
   const expectedSignature=isGeneral?approvedGeneral.signature:candidate.template_signature;
   const claimed=await database.query(
    `INSERT INTO whatsapp_sender_marketing_followup_attempts
      (sender_id,contact_id,anchor_message_id,slot_hours)
-    VALUES($1,$2,$3,$4) ${reclaimClause("whatsapp_sender_marketing_followup_attempts")}`,
+    VALUES($1,$2,$3,$4) ${isGeneral?reclaimClause("whatsapp_sender_marketing_followup_attempts"):marketingRecoveryReclaimClause()}`,
    [candidate.sender_id,candidate.contact_id,candidate.inbound_id,slot]);
   const id=claimed.rows?.[0]?.id;
-  if(!id)continue;
+  if(!id){recordSecondaryDueDecision("secondary_marketing","candidate_claim_conflict");continue;}
   attempted++;
   let savedMessageId=null;
   const fail=async code=>{
@@ -855,12 +862,16 @@ async function runOnce({
     const result=await templatePolicy.previewSecondaryTemplatePolicy(contact,{
      name:candidate.template_name,languageCode:candidate.language_code,
      treatmentInterest:isGeneral?null:candidate.treatment_interest,
+     automatedMarketing:true,
      env,database,fetchImpl,now:new Date(),
     });
-    if(result.policyAllowed!==true || result.template?.category!=="MARKETING")
-      return null;
-    return approvedStaticMarketingTemplate(
-      result.template.definition,expectedSignature);
+    if(result.policyAllowed!==true || result.template?.category!=="MARKETING"){
+     recordSecondaryDueDecision("secondary_marketing",/consent|opt_in|opted_out/.test(String(result.code||""))?"template_consent_denied":"template_catalog_denied");
+     return null;
+    }
+    const approved=approvedStaticMarketingTemplate(result.template.definition,expectedSignature);
+    if(!approved)recordSecondaryDueDecision("secondary_marketing","template_signature_denied");
+    return approved;
    };
    const template=await validateTemplate();
    if(!template){await fail("secondary_marketing_template_or_consent_unverified");continue;}

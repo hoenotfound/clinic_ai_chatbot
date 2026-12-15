@@ -16,7 +16,7 @@ const GLOBAL_OPT_OUT_PATTERNS = [
   /^don['’]?t (?:message|whatsapp|contact) me$/i,
   /^(?:please )?stop (?:message|messaging|whatsapp|contacting) me$/i,
   /^please don['’]?t (?:message|whatsapp|contact) me$/i,
-  /^不要再发(?:消息)?$/,
+  /^(?:请|請)?(?:不要再|别再|別再|请勿|請勿)(?:发|發|发送|發送)(?:给我|給我|我)?(?:消息|信息|訊息)?(?:了)?(?:[\s,，。!！]*(?:谢谢|謝謝|感谢|感謝|thank you|thanks))?$/iu,
   /^不要联系我$/,
   /^停止(?:消息|联系)?$/,
   /^jangan (?:mesej|whatsapp|hubungi) saya$/i,

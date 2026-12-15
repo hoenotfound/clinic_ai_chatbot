@@ -478,3 +478,16 @@ test("marketing refusal with a separate explanatory question remains a STOP plus
     assert.equal(result.code, "marketing_opted_out", channel);
   }
 });
+
+
+test("explicit bare stop requests with polite Chinese endings persist as global opt-outs",()=>{
+ for(const text of ["别再发 谢谢","別再發，謝謝","不要再发，谢谢","请不要再发了 感谢"]){
+  assert.equal(policy.classifyOptOutText(text),"all",text);
+ }
+ for(const text of ["别再发优惠 谢谢","不要再发优惠"]){
+  assert.equal(policy.classifyOptOutText(text),"marketing",text);
+ }
+ for(const text of ["别再发价格图，我想问地址","谢谢","我想了解护理"]){
+  assert.equal(policy.classifyOptOutText(text),null,text);
+ }
+});

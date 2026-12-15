@@ -182,7 +182,8 @@ test("marketing candidate uses verified 9D choice but still requires independent
    assert.match(sql,/verified_choice.status='selected'/);
    assert.match(sql,/THEN verified_choice.treatment_name/);
    assert.match(sql,/LOWER\(BTRIM\(consent.consent_service\)\)=LOWER\(BTRIM\(lead.treatment_interest\)\)/);
-   assert.match(sql,/consent.consented_at>=c.whatsapp_opt_in_at/);
+   assert.match(sql,/consent.consented_at=c.whatsapp_opt_in_at/);
+   assert.match(sql,/cm.whatsapp_message_id=consent.provider_message_id/);
    assert.match(sql,/decision_hold.status IN\('declined','deferred','ambiguous'\)/);
  }
 });

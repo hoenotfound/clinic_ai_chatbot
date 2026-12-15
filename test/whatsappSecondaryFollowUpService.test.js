@@ -198,7 +198,7 @@ test("live opt-out/staff takeover/service-window change blocks after claim",asyn
   assert.equal(result.attempted,1);
   assert.equal(result.accepted,0);
   assert.equal(f.sends,0);
-  assert.ok(f.calls.some(x=>x.sql?.includes("status='blocked'")));
+  assert.ok(f.calls.some(x=>x.sql?.startsWith("UPDATE whatsapp_sender_followup_attempts SET status='blocked'")));
 });
 
 test("provider exception marks attempt unknown and never retries automatically",async()=>{
@@ -285,7 +285,7 @@ test("secondary video removed from primary config cannot create an outbound or u
  assert.equal(result.accepted,0);
  assert.equal(f.sends,0);
  assert.equal(f.calls.filter(x=>x.save).length,0);
- assert.ok(f.calls.some(x=>x.sql?.includes("status='blocked'")));
+ assert.ok(f.calls.some(x=>x.sql?.startsWith("UPDATE whatsapp_sender_followup_attempts SET status='blocked'")));
 });
 test("secondary video revoked while uploading is never submitted to WhatsApp",async()=>{
  const f=fake({rows:[{...candidate,media_key:"approved-video",
@@ -560,7 +560,7 @@ test("20h does not fallback for customer replies, missing proof or revoked polic
   assert.equal(result.accepted,0,code);
   assert.equal(f.sends,0,code);
   assert.equal(f.calls.some(x=>x.save),false,code);
-  const blocked=f.calls.find(x=>x.sql?.includes("status='blocked'"));
+  const blocked=f.calls.find(x=>x.sql?.startsWith("UPDATE whatsapp_sender_followup_attempts SET status='blocked'"));
   assert.equal(blocked?.args?.[1],code);
  }
  const f=fake({rows:[{...candidate,slot_hours:20}],fresh:false});
@@ -996,7 +996,7 @@ test("definitive video upload HTTP rejection is separately recorded as blocked",
     code:"secondary_provider_definitively_rejected"}});
  await worker.runOnce({...f,env:{...env,WHATSAPP_SECONDARY_AI_MEDIA_ENABLED:"true"},
    videoApproved:()=>true,storage:{downloadMedia:async()=>Buffer.from("video")}});
- assert.ok(f.calls.some(x=>x.sql?.includes("status='blocked'") &&
+ assert.ok(f.calls.some(x=>x.sql?.startsWith("UPDATE whatsapp_sender_followup_attempts SET status='blocked'") &&
    x.args?.[1]==="sender_followup_video_upload_rejected"));
 });
 
@@ -1156,7 +1156,7 @@ test("early secondary AI skip and stop are never replaced by generic follow-ups"
     assert.equal(result.accepted,0);
     assert.equal(f.sends,0);
     assert.equal(f.calls.some(x=>x.save),false);
-    assert.equal(f.calls.find(x=>x.sql?.includes("status='blocked'"))?.args?.[1],
+    assert.equal(f.calls.find(x=>x.sql?.startsWith("UPDATE whatsapp_sender_followup_attempts SET status='blocked'"))?.args?.[1],
       "secondary_contextual_ai_"+action);
   }
 });
@@ -1221,7 +1221,7 @@ test("signed staff captions suppress ONLY their matching secondary video follow-
   assert.equal(result.accepted,0,"slot "+slot);
   assert.equal(f.sends,0,"slot "+slot);
   assert.equal(f.calls.some(x=>x.save),false);
-  const blocked=f.calls.find(x=>x.sql?.includes("status='blocked'"));
+  const blocked=f.calls.find(x=>x.sql?.startsWith("UPDATE whatsapp_sender_followup_attempts SET status='blocked'"));
   assert.equal(blocked?.args?.[1],slot===2
     ?"staff_already_sent_video_introduction"
     :"staff_already_sent_customer_example_video");
@@ -1320,4 +1320,15 @@ test("AI topic drift does not send an unreviewed fallback when contextual genera
    assert.equal(result.accepted,0);
    assert.equal(f.calls.some(x=>x.save),false);
  }
+});
+
+
+test("only a completed, unsent contextual step skip permits later service stages",()=>{
+ for(const sql of [worker.CANDIDATES_SQL,worker.RECHECK_SQL,worker.POTENTIAL_DUE_SQL]){
+  assert.match(sql,/COALESCE\(preceding_sent\.error_code,''\) IN \('secondary_contextual_ai_skip','staff_already_sent_video_introduction','staff_already_sent_customer_example_video'\)/);
+  assert.match(sql,/preceding_sent\.message_id IS NULL AND preceding_sent\.wamid IS NULL/);
+  assert.match(sql,/preceding_sent\.completed_at IS NOT NULL/);
+ }
+ assert.match(worker.CANDIDATES_SQL,/NOT \(previous\.status='blocked' AND COALESCE\(previous\.error_code,''\) IN \('secondary_contextual_ai_skip'/);
+ assert.match(worker.RECHECK_SQL,/NOT \(prior_problem\.status='blocked' AND COALESCE\(prior_problem\.error_code,''\) IN \('secondary_contextual_ai_skip'/);
 });
