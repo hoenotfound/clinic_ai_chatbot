@@ -1321,3 +1321,14 @@ test("AI topic drift does not send an unreviewed fallback when contextual genera
    assert.equal(f.calls.some(x=>x.save),false);
  }
 });
+
+
+test("only a completed, unsent contextual step skip permits later service stages",()=>{
+ for(const sql of [worker.CANDIDATES_SQL,worker.RECHECK_SQL,worker.POTENTIAL_DUE_SQL]){
+  assert.match(sql,/preceding_sent\.error_code IS NOT DISTINCT FROM 'secondary_contextual_ai_skip'/);
+  assert.match(sql,/preceding_sent\.message_id IS NULL AND preceding_sent\.wamid IS NULL/);
+  assert.match(sql,/preceding_sent\.completed_at IS NOT NULL/);
+ }
+ assert.match(worker.CANDIDATES_SQL,/NOT \(previous\.status='blocked' AND previous\.error_code IS NOT DISTINCT FROM 'secondary_contextual_ai_skip'/);
+ assert.match(worker.RECHECK_SQL,/NOT \(prior_problem\.status='blocked' AND prior_problem\.error_code IS NOT DISTINCT FROM 'secondary_contextual_ai_skip'/);
+});
