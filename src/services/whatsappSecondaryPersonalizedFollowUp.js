@@ -85,14 +85,14 @@ async function createPersonalized20h({
      treatmentInterest:clean(candidate.adFollowUpPolicy
        ? candidate.adFollowUpPolicy.treatment
        : lead.treatment_interest),
-     restrictTreatmentContext:candidate.recovery_topic_reset===true || candidate.ai_topic_drift===true,
+     restrictTreatmentContext:candidate.recovery_topic_reset===true || candidate.unsafe_followup_topic===true || candidate.ai_topic_drift===true,
      verifiedTreatment:clean(candidate.adFollowUpPolicy?.treatment),
      staffDiscussedTreatment:Boolean(candidate.staff_discussed_followup_topic),
      mediaTreatment,mediaAttached,
      stageName:clean(lead.stage_name),
      branchName:clean(lead.branch_name),
      appointmentStatus:clean(lead.appointment_status),
-     instruction:"Second WhatsApp number; " + slot + "-hour follow-up. Read the verified conversation. No prices; never invent a price, appointment or claim to attach a video." + (candidate.ai_topic_drift===true?" The latest discussion introduced another care option without a confirmed customer selection. Address the latest stated concern naturally, without naming or promoting an unselected treatment, making medical claims or claiming media is attached.":" "),
+     instruction:"Second WhatsApp number; " + slot + "-hour follow-up. Read the verified conversation. No prices; never invent a price, appointment or claim to attach a video." + ((candidate.unsafe_followup_topic===true || candidate.ai_topic_drift===true)?" The care choice is unresolved. Address the latest concern or ask a neutral clarifying question without naming or promoting an unselected treatment, making medical claims or claiming media is attached.":" ") + " An unanswered genuine enquiry about price, process, duration, location or assessment, or explicit ongoing interest, is not itself a refusal. For a due 20-hour step, consider a distinct low-pressure assessment invitation if it has not already been given; skip only if this particular step adds no value. Respect explicit deferral, withdrawal, staff ownership, clinical review and confirmed appointments.",
      channel:"whatsapp",contactId:ids[0],leadId:lead.id||null,env,
    });
  }catch{return{ok:false,code:"secondary_20h_ai_unavailable",...(slot===20?{appointmentConversation:context}:{})};}
