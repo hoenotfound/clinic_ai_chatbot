@@ -1075,6 +1075,21 @@ test("central wording correction never adds price, action or staff takeover perm
   assert.equal(calls,1);
  }
 });
+test("configured Chinese duration tokens can directly precede package descriptions",()=>{
+ const {verifiedPriceDurationContext,normalizeVerifiedDurationDraft}=require("../src/utils/verifiedPriceReply");
+ for(const title of ["60分钟女性护理配套","60分鐘女性護理配套"]){
+   const context=verifiedPriceDurationContext({
+     customerText:"嗨，想了解调骨盆会多久，收费多少？谢谢",
+     decision:{treatment:"骨盆调理",prices:[{name:"Package A",title:"尊享护理配套｜2小时30分钟",price:"RM388"},{name:"Package B",title,price:"RM268"}]},
+     serviceAliases:[{alias:"骨盆",officialService:"骨盆调理"}],language:"zh"
+   });
+   assert.ok(context,title);
+   const quote="Package A 两个半小时 RM388\nPackage B 1小时 RM268";
+   assert.match(normalizeVerifiedDurationDraft(quote,context),/Package B 60分[钟鐘] RM268/u);
+   assert.equal(normalizeVerifiedDurationDraft(quote.replace("1小时","90分钟"),context),null);
+ }
+});
+
 test("actual server final wording boundary holds backend output and never bypasses provider gates",async()=>{
  const fs=require("node:fs"),vm=require("node:vm");
  const authority=require("../src/utils/neutroAiReplyAuthority");
