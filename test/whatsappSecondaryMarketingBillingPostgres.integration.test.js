@@ -341,6 +341,40 @@ test("approved secondary marketing billing requires one claimed attempt for each
     "WHERE contact_id=$1 AND slot_hours=2",[returningContact])).rows[0].n,1,
    "inheritance must never send a second 2h media message");
 
+  // Exercise the exact shared decision and step-prerequisite expressions
+  // with real rows; no provider calls or live customer data.
+  const {sequenceAllowedSql}=require("../src/utils/whatsappSecondaryFollowUpEligibility");
+  const allowed=async()=> (await db.query(`SELECT ${sequenceAllowedSql("NOW()")} AS allowed
+    FROM contacts c JOIN whatsapp_sender_accounts sa ON sa.id=c.whatsapp_sender_id
+    JOIN whatsapp_sender_conversations sc ON sc.contact_id=c.id AND sc.sender_id=sa.id
+    WHERE c.id=$1`,[returningContact])).rows[0].allowed;
+  const terminalId=(await db.query(`INSERT INTO whatsapp_sender_followup_attempts
+    (sender_id,contact_id,anchor_message_id,slot_hours,status,error_code,claimed_at,completed_at)
+    VALUES($1,$2,$3,2,'blocked','secondary_contextual_ai_skip',
+    NOW()-INTERVAL '10 minutes',NOW()-INTERVAL '10 minutes') RETURNING id`,
+    [sender,returningContact,latestInbound])).rows[0].id;
+  assert.equal(await allowed(),true);
+  assert.ok((await prerequisite(6)).completed_at,"exact unsent skip satisfies preceding step");
+  await db.query("UPDATE whatsapp_sender_followup_attempts SET error_code='secondary_contextual_ai_stop_sequence' WHERE id=$1",[terminalId]);
+  assert.equal(await allowed(),false);
+  await db.query("UPDATE whatsapp_sender_followup_attempts SET error_code='secondary_contextual_ai_human_review' WHERE id=$1",[terminalId]);
+  assert.equal(await allowed(),false);
+  await db.query("UPDATE whatsapp_sender_followup_attempts SET error_code='secondary_contextual_ai_stop_sequence' WHERE id=$1",[terminalId]);
+  const reopened=(await db.query(`INSERT INTO messages(contact_id,role,content,whatsapp_message_id,created_at,source_created_at)
+    VALUES($1,'user','Can I book an assessment?','wamid.reengage.fresh',NOW()-interval '5 minutes',NOW()-interval '5 minutes') RETURNING id`,[returningContact])).rows[0].id;
+  await db.query("INSERT INTO whatsapp_sender_message_context(message_id,conversation_id) VALUES($1,$2)",[reopened,returningConversation]);
+  assert.equal(await allowed(),false,"fresh inbound alone does not reopen a terminal sequence");
+  const reopenedReply=(await db.query(`INSERT INTO messages(contact_id,role,content,whatsapp_message_id,created_at,delivery_status)
+    VALUES($1,'assistant','We can help arrange an assessment','wamid.reengage.fresh.reply',NOW()-interval '4 minutes','delivered') RETURNING id`,[returningContact])).rows[0].id;
+  await db.query("INSERT INTO whatsapp_sender_message_context(message_id,conversation_id) VALUES($1,$2)",[reopenedReply,returningConversation]);
+  assert.equal(await allowed(),true,"new provider-bound answered enquiry reopens ordinary stop");
+  await db.query("UPDATE messages SET content='别再发 谢谢' WHERE id=$1",[latestInbound]);
+  assert.equal(await allowed(),false,"explicit stop requires fresh opt-in, not merely an enquiry");
+  await db.query("UPDATE messages SET content='What is the treatment duration?' WHERE id=$1",[latestInbound]);
+  await db.query("DELETE FROM whatsapp_sender_message_context WHERE message_id IN($1,$2)",[reopened,reopenedReply]);
+  await db.query("DELETE FROM messages WHERE id IN($1,$2)",[reopened,reopenedReply]);
+  await db.query("DELETE FROM whatsapp_sender_followup_attempts WHERE id=$1",[terminalId]);
+
   // Routine forwarded photos do not break previously accepted progress.
   const photoId=(await db.query(
     "INSERT INTO messages(contact_id,role,content,whatsapp_message_id,sent_by_username,is_forwarded,media_mime_type,created_at) "+
