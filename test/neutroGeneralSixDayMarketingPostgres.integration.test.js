@@ -377,6 +377,40 @@ test("general 48h/66h/Day4/Day6 candidate, recheck and scheduler SQL compile aga
    await compareTreatment({candidateSql:marketing.EXTENDED_CANDIDATES_SQL,recheckSql:marketing.EXTENDED_RECHECK_SQL,
     scopedSql:marketing.SCOPED_EXTENDED_RECHECK_SQL,dueSql:marketing.EXTENDED_POTENTIAL_DUE_SQL,args,anchor:ad,slot,label:slot+"h"});
   }
+  // Rebuild the real SQL with Neutro's delivery-only mode enabled.
+  const modulePath=require.resolve("../src/services/whatsappSecondaryMarketingFollowUpService");
+  const oldSender=process.env.WHATSAPP_SECONDARY_SENDER_KEY;
+  const oldMode=process.env.WHATSAPP_SECONDARY_DELIVERY_ONLY;
+  const oldModule=require.cache[modulePath];
+  let direct;
+  try{
+   process.env.WHATSAPP_SECONDARY_SENDER_KEY="neutro_secondary";
+   process.env.WHATSAPP_SECONDARY_DELIVERY_ONLY="true";
+   delete require.cache[modulePath];
+   direct=require(modulePath);
+  }finally{
+   require.cache[modulePath]=oldModule;
+   if(oldSender===undefined)delete process.env.WHATSAPP_SECONDARY_SENDER_KEY;
+   else process.env.WHATSAPP_SECONDARY_SENDER_KEY=oldSender;
+   if(oldMode===undefined)delete process.env.WHATSAPP_SECONDARY_DELIVERY_ONLY;
+   else process.env.WHATSAPP_SECONDARY_DELIVERY_ONLY=oldMode;
+  }
+  // This is the receipt shape persisted by PR #767. Signed matched delivery
+  // still proves the original ad reply, without claiming it was free.
+  await db.query("UPDATE whatsapp_sender_status_receipts SET pricing_type=NULL,pricing_billable=NULL WHERE fingerprint=$1",["b".repeat(64)]);
+  for(const slot of [96,144]){
+   const args=[...ordinaryArgs];
+   args[3]=new Date(fixtureNow.getTime()+(slot-48)*3600000);
+   assert.equal((await db.query(marketing.EXTENDED_CANDIDATES_SQL,args)).rows.length,0,
+    "legacy mode still requires verified free-entry pricing");
+   await compareTreatment({candidateSql:direct.EXTENDED_CANDIDATES_SQL,recheckSql:direct.EXTENDED_RECHECK_SQL,
+    scopedSql:direct.SCOPED_EXTENDED_RECHECK_SQL,dueSql:direct.EXTENDED_POTENTIAL_DUE_SQL,args,anchor:ad,slot,label:"delivery-only "+slot+"h"});
+   for(const [set,reason] of [["matched=FALSE","unmatched"],["delivery_status='failed'","failed"],["pricing_type='regular',pricing_billable=TRUE","explicit historical pricing conflict"]]){
+    await db.query("UPDATE whatsapp_sender_status_receipts SET "+set+" WHERE fingerprint=$1",["b".repeat(64)]);
+    assert.equal((await db.query(direct.EXTENDED_CANDIDATES_SQL,args)).rows.length,0,reason+" cannot authorize a reminder");
+    await db.query("UPDATE whatsapp_sender_status_receipts SET matched=TRUE,delivery_status='delivered',pricing_type=NULL,pricing_billable=NULL WHERE fingerprint=$1",["b".repeat(64)]);
+   }
+  }
   await db.query("DEALLOCATE ALL");
  }finally{
   await db.query("SET search_path TO public").catch(()=>{});
