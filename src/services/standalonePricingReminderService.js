@@ -369,7 +369,7 @@ async function reviewUnknownSecondaryBillingHoldsOnce(nowMs=Date.now()){
     unknownHoldReviewInFlight=false;
   }
 }
-async function runOnce(now=new Date(),{contactIds}={}){
+async function runOnce(now=new Date(),{contactIds,pricingPriorityContacts}={}){
   const options=settings();
   if(!options)return null;
   // Surface existing unknown billing states even while quiet hours prevent
@@ -387,6 +387,18 @@ async function runOnce(now=new Date(),{contactIds}={}){
     const date=new Date(timestamp);
     if(!nextDue || date<nextDue)nextDue=date;
   };
+  // Reserve due/near-due price slots against optional consent in this sweep.
+  // Keep ordinary earlier follow-ups unchanged and do not reserve unverified
+  // or already quoted offers. No additional candidate scan is necessary.
+  if(pricingPriorityContacts){
+    for(const candidate of candidates){
+      const due=dueAt(candidate,options.quietHours);
+      if(due && beforeEnd(candidate,now) &&
+         due.getTime()<=new Date(now).getTime()+45*60000 &&
+         select(candidate,options).offers?.length)
+        pricingPriorityContacts.add(Number(candidate.contact_id));
+    }
+  }
   for(const candidate of candidates){
     const due=dueAt(candidate,options.quietHours);
     if(!due){
