@@ -396,13 +396,17 @@ async function runOnce(now=new Date(),{contactIds}={}){
     }
     if(!beforeEnd(candidate,now)){
       for(const row of await repo.cancelExpiredTiming([candidate.contact_id],candidate.inbound_id))publish(row);
+      await repo.recordDecision(candidate,"expired_before_dispatch").catch(()=>{});
       continue;
     }
     const retryAt=Date.parse(candidate.next_preflight_retry_at||"");
     if(Number.isFinite(retryAt) && retryAt>new Date(now).getTime()){
       const next=new Date(Math.max(due.getTime(),retryAt));
       if(beforeEnd(candidate,next))track(next.toISOString());
-      else for(const row of await repo.cancelExpiredTiming([candidate.contact_id],candidate.inbound_id))publish(row);
+      else {
+        for(const row of await repo.cancelExpiredTiming([candidate.contact_id],candidate.inbound_id))publish(row);
+        await repo.recordDecision(candidate,"retry_window_expired").catch(()=>{});
+      }
       continue;
     }
     if(due.getTime()>new Date(now).getTime()){
@@ -429,7 +433,10 @@ async function runOnce(now=new Date(),{contactIds}={}){
     // still verify current promotions, recipient and follow-up state.
     let sentForCandidate=0;
     for(const offer of selected.offers){
-      if(!beforeEnd(candidate))break;
+      if(!beforeEnd(candidate)){
+        await repo.recordDecision(candidate,"expired_before_package:"+offer.packageName).catch(()=>{});
+        break;
+      }
       const result=await sendOne(candidate,offer,options,selected.offers);
       if(result.sent){sends++;sentForCandidate++;continue;}
       if(result.nextAt)track(result.nextAt);
