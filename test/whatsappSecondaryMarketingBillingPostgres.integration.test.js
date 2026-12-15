@@ -355,6 +355,8 @@ test("approved secondary marketing billing requires one claimed attempt for each
     [sender,returningContact,latestInbound])).rows[0].id;
   assert.equal(await allowed(),true);
   assert.ok((await prerequisite(6)).completed_at,"exact unsent skip satisfies preceding step");
+  await db.query("UPDATE whatsapp_sender_followup_attempts SET error_code='staff_already_sent_video_introduction' WHERE id=$1",[terminalId]);
+  assert.ok((await prerequisite(6)).completed_at,"verified staff-fulfilled video allows later distinct step");
   await db.query("UPDATE whatsapp_sender_followup_attempts SET error_code='secondary_contextual_ai_stop_sequence' WHERE id=$1",[terminalId]);
   assert.equal(await allowed(),false);
   await db.query("UPDATE whatsapp_sender_followup_attempts SET error_code='secondary_contextual_ai_human_review' WHERE id=$1",[terminalId]);
@@ -367,10 +369,17 @@ test("approved secondary marketing billing requires one claimed attempt for each
   const reopenedReply=(await db.query(`INSERT INTO messages(contact_id,role,content,whatsapp_message_id,created_at,delivery_status)
     VALUES($1,'assistant','We can help arrange an assessment','wamid.reengage.fresh.reply',NOW()-interval '4 minutes','delivered') RETURNING id`,[returningContact])).rows[0].id;
   await db.query("INSERT INTO whatsapp_sender_message_context(message_id,conversation_id) VALUES($1,$2)",[reopenedReply,returningConversation]);
-  assert.equal(await allowed(),true,"new provider-bound answered enquiry reopens ordinary stop");
+  assert.equal(await allowed(),false,"an answered inbound without a verified AI reopen must not release a stop");
+  const reopenLead=(await db.query("INSERT INTO leads(contact_id,marketing_consent) VALUES($1,'opted_in') RETURNING id",[returningContact])).rows[0].id;
+  const reopenActivity=(await db.query(`INSERT INTO lead_activities(lead_id,activity_type,description,actor,metadata)
+    VALUES($1,'updated','Verified renewed interest','Automation',
+    jsonb_build_object('outcome','customer_sales_followup_state','inboundMessageId',$2::integer,'state','reopened')) RETURNING id`,[reopenLead,reopened])).rows[0].id;
+  assert.equal(await allowed(),true,"new provider-bound answered enquiry plus verified AI reopening releases ordinary stop");
   await db.query("UPDATE messages SET content='别再发 谢谢' WHERE id=$1",[latestInbound]);
   assert.equal(await allowed(),false,"explicit stop requires fresh opt-in, not merely an enquiry");
   await db.query("UPDATE messages SET content='What is the treatment duration?' WHERE id=$1",[latestInbound]);
+  await db.query("DELETE FROM lead_activities WHERE id=$1",[reopenActivity]);
+  await db.query("DELETE FROM leads WHERE id=$1",[reopenLead]);
   await db.query("DELETE FROM whatsapp_sender_message_context WHERE message_id IN($1,$2)",[reopened,reopenedReply]);
   await db.query("DELETE FROM messages WHERE id IN($1,$2)",[reopened,reopenedReply]);
   await db.query("DELETE FROM whatsapp_sender_followup_attempts WHERE id=$1",[terminalId]);
