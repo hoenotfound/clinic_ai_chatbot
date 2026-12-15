@@ -163,6 +163,28 @@ function splitPriceLocationQuestion(value){
   return amountOnly?{priceText:price,locationText:location[0]}:null;
 }
 
+// A separately complete hours question may share a turn with an already
+// approved price. Reuse the standalone hours and price evidence checks.
+function splitPriceHoursQuestion(value){
+  const clauses=String(value||"").normalize("NFKC").split(/[?？。;；\n，,]+|(?:和|以及)|\b(?:and|dan)\b/iu).map(x=>x.trim()).filter(Boolean);
+  if(clauses.length!==2)return null;
+  const hours=clauses.filter(standaloneBusinessHoursQuestion);
+  if(hours.length!==1)return null;
+  const priceText=clauses.find(x=>x!==hours[0]),evidence=require("./customerEnquiryEvidence");
+  if(!priceText||!(evidence.isStandalonePriceQuestion(priceText)||evidence.isGenericChineseFeeQuestion(priceText)||
+    evidence.isGenericEnglishAmountQuestion(priceText)||/^(?:berapa|brapa|brp)\s+(?:caj|harga|kos)$/iu.test(priceText)))return null;
+  return {priceText,hoursText:hours[0]};
+}
+function verifyMixedPriceAdditionalDraft(reply,validateAdditional,validatePrice){
+  const value=String(reply||"").trim();
+  if(!value||value.length>1800||typeof validateAdditional!=="function"||typeof validatePrice!=="function")return false;
+  for(const boundary of value.matchAll(/[\r\n;；。！？]+|[.!?](?=\s|$)|[,，]\s*|\s+(?:and|dan|以及|另外)\s+/giu)){
+    const left=value.slice(0,boundary.index).trim(),right=value.slice(boundary.index+boundary[0].length).trim();
+    if(left&&right&&((validateAdditional(left)&&validatePrice(right))||(validateAdditional(right)&&validatePrice(left))))return true;
+  }
+  return false;
+}
+
 function confirmedSingleBranchLocationAnswer({
   customerText = "", branches = [], language = "zh", modelLocationOnly = false, resolvedLanguage = null, omitInvitation = false,
 } = {}) {
@@ -428,4 +450,4 @@ function correctUnsupportedBranchReply({customerText="",reply="",branches=[],lan
 }
 
 module.exports = { appendRequestedBusinessFacts, correctUnsupportedBranchReply,
-  isBusinessLocationQuestion, splitPriceLocationQuestion, confirmedSingleBranchLocationAnswer, verifyLocationDraft, verifyMixedPriceLocationDraft, standaloneLocationQuestion, singleBranchLocationFacts, standaloneBusinessHoursQuestion, confirmedBusinessHoursAnswer, verifyBusinessHoursDraft };
+  isBusinessLocationQuestion, splitPriceLocationQuestion, splitPriceHoursQuestion, verifyMixedPriceAdditionalDraft, confirmedSingleBranchLocationAnswer, verifyLocationDraft, verifyMixedPriceLocationDraft, standaloneLocationQuestion, singleBranchLocationFacts, standaloneBusinessHoursQuestion, confirmedBusinessHoursAnswer, verifyBusinessHoursDraft };
