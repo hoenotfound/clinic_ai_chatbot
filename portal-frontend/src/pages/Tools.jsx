@@ -3226,7 +3226,7 @@ function FollowUpTool({
                   </p>
                 )}
               </div>
-              {form.pricingReminder?.enabled === true && (
+              {!/^Neutro\s+Sense\b/iu.test(clinicName) && form.pricingReminder?.enabled === true && (
                 <section aria-label="Pricing reminder dependency" className="mt-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-semibold">Optional pricing reminder</p>
@@ -3757,6 +3757,19 @@ function FollowUpTool({
 
           </div>
           <div id="follow-up-panel-pricing" role="tabpanel" aria-labelledby="follow-up-tab-pricing" className={followUpTab === "pricing" ? "space-y-5" : "hidden"}>
+          {/^Neutro\s+Sense\b/iu.test(clinicName) ? (
+            <Card>
+              <SectionHeading number="4" title="Standalone pricing reminder"
+                description="WhatsApp pricing reminders run independently of Follow-up 3." />
+              <p className="mt-3 text-xs leading-5 text-[var(--color-text-muted)]">
+                The legacy conditional reminder is retired for Neutro Sense. The standalone
+                worker is controlled by server activation and sender settings. It sends
+                eligible treatment offers before the customer reply window expires,
+                respecting quiet hours, appointment holds, opt-outs and existing pricing.
+                This panel does not indicate live worker activation or delivery.
+              </p>
+            </Card>
+          ) : <>
           <PricingPromotionReadiness
             services={services}
             promotions={promotions}
@@ -3892,6 +3905,7 @@ function FollowUpTool({
               </div>
             </div>
           </Card>
+          </>}
           <Card>
             <SectionHeading
               number="5"
