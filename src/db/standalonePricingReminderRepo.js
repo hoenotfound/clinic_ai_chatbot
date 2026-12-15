@@ -55,6 +55,26 @@ function verifiedAdLateralSql(){return `LEFT JOIN LATERAL (
       WHERE historic.message_id=ad_inbound.id)
   ORDER BY ad_inbound.created_at DESC,ad_inbound.id DESC LIMIT 1
 ) verified_ad ON TRUE`;}
+
+// Reuse the current sender's verified customer selection, never an old CRM label.
+// Recheck exactly the same evidence at final send, including source edits.
+function verifiedTreatmentSql(){return `SELECT state.status,state.treatment_name,state.source_message_id
+ FROM whatsapp_sender_followup_treatment_state state
+ JOIN messages choice ON choice.id=state.source_message_id AND choice.contact_id=c.id
+   AND choice.role='user' AND choice.whatsapp_message_id LIKE 'wamid.%'
+   AND choice.source_created_at IS NOT NULL AND choice.whatsapp_customer_mutation IS NULL
+   AND choice.is_forwarded IS DISTINCT FROM TRUE
+ JOIN whatsapp_sender_message_context choice_ctx ON choice_ctx.message_id=choice.id
+ JOIN whatsapp_sender_conversations choice_sc ON choice_sc.id=choice_ctx.conversation_id
+   AND choice_sc.sender_id=sa.id AND choice_sc.contact_id=c.id
+   AND choice_sc.customer_wa_id=c.whatsapp_number AND choice_sc.state='bound'
+ WHERE state.sender_id=sa.id AND state.contact_id=c.id
+   AND choice.created_at>=inbound.created_at-INTERVAL '24 hours'
+   AND (choice.created_at,choice.id)<=(inbound.created_at,inbound.id)
+   AND NOT EXISTS(SELECT 1 FROM whatsapp_sender_coexistence_history_messages history
+                  WHERE history.message_id=choice.id)
+ LIMIT 1`;}
+
 function buildEligibleSql(contactIds){return `
 WITH latest_inbound AS (
   SELECT DISTINCT ON (m.contact_id)
@@ -75,6 +95,9 @@ SELECT c.id AS contact_id,c.channel,c.whatsapp_number,c.reply_language_preferenc
        verified_ad.treatment_interest AS ad_treatment_interest,
        verified_ad.origin_message_id AS ad_origin_message_id,
        verified_ad.treatment_source AS ad_treatment_source,
+       verified_choice.status AS verified_treatment_status,
+       verified_choice.treatment_name AS verified_treatment_name,
+       verified_choice.source_message_id AS verified_treatment_message_id,
        EXISTS (
          SELECT 1 FROM whatsapp_marketing_consent_events permission
          JOIN messages proof ON proof.id=permission.message_id
@@ -154,6 +177,7 @@ LEFT JOIN LATERAL (
 -- WhatsApp sender. Never infer a price from old ads, CRM first-touch data,
 -- historical coexistence imports, or an unrelated sender's ad.
 ${verifiedAdLateralSql()}
+LEFT JOIN LATERAL (${verifiedTreatmentSql()}) verified_choice ON TRUE
 WHERE c.channel='whatsapp' AND c.whatsapp_number IS NOT NULL
   ${contactIds ? 'AND c.id = ANY($3::int[])' : ''}
   AND c.mode='ai' AND c.takeover_by IS NULL
@@ -273,6 +297,7 @@ async function stillEligible(candidate,messageId,{senderKeys,activatedAt,quietHo
       JOIN messages inbound ON inbound.id=$2 AND inbound.contact_id=c.id
       LEFT JOIN LATERAL (${latestAutomationSql("c","inbound")}) automation ON TRUE
       ${verifiedAdLateralSql()}
+      LEFT JOIN LATERAL (${verifiedTreatmentSql()}) verified_choice ON TRUE
       WHERE outbound.id=$1 AND outbound.contact_id=$3
         AND outbound.pricing_reminder_anchor_id=inbound.id
         AND outbound.whatsapp_message_id IS NULL
@@ -322,6 +347,9 @@ async function stillEligible(candidate,messageId,{senderKeys,activatedAt,quietHo
         AND verified_ad.ad_name IS NOT DISTINCT FROM $13::text
         AND verified_ad.treatment_interest IS NOT DISTINCT FROM $14::text
         AND verified_ad.treatment_source IS NOT DISTINCT FROM $15::text
+        AND verified_choice.status IS NOT DISTINCT FROM $16::text
+        AND verified_choice.treatment_name IS NOT DISTINCT FROM $17::text
+        AND verified_choice.source_message_id IS NOT DISTINCT FROM $18::integer
         AND (${followUpAttentionAllowedSql("c")} OR ${deliveryOnlyAttentionSql("c")})
    AND ${pendingAcceptedAppointmentAllowedSql("c")}
    AND ${pendingCancellationFollowupAllowedSql("c")}
@@ -367,7 +395,8 @@ async function stillEligible(candidate,messageId,{senderKeys,activatedAt,quietHo
       candidate.whatsapp_sender_id,senderKeys,offer?.identities||[],offer?.serviceName||"",
       candidate.lead_id??null,candidate.treatment_interest??null,
       JSON.stringify(candidate.recent_customer_messages||[]),candidate.ad_origin_message_id??null,
-      candidate.ad_name??null,candidate.ad_treatment_interest??null,candidate.ad_treatment_source??null]);
+      candidate.ad_name??null,candidate.ad_treatment_interest??null,candidate.ad_treatment_source??null,
+       candidate.verified_treatment_status??null,candidate.verified_treatment_name??null,candidate.verified_treatment_message_id??null]);
   const fresh=result.rows?.[0];
   const decision=fresh?.allowed===true
     ? timingDecision(fresh,quietHours,new Date(fresh.checked_at))
