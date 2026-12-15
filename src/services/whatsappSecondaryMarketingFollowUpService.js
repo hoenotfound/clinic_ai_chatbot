@@ -212,7 +212,7 @@ const CANDIDATES_SQL=`
        ELSE l.treatment_interest END AS treatment_interest,
      l.is_closed,l.appointment_status,stage.system_key AS stage_key
    FROM leads l LEFT JOIN pipeline_stages stage ON stage.id=l.stage_id
-   WHERE l.contact_id=c.id ORDER BY l.is_closed ASC,l.created_at DESC,l.id DESC LIMIT 1
+   WHERE l.contact_id=c.id ORDER BY l.created_at DESC,l.id DESC LIMIT 1
  ) lead ON TRUE
  WHERE rule.enabled=TRUE AND (${deliveryOnlySql()} OR rule.operator_billing_approved=TRUE)
    AND rule.slot_hours IN(48,66)
