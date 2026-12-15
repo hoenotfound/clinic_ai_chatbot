@@ -2,6 +2,7 @@ const { acceptedNormalOutboundSql } = require("../utils/normalOutboundProofSql")
 const { followUpAttentionAllowedSql } = require("../utils/aiReviewPolicy");
 const { terminalFollowUpDecisionSql, continuableFollowUpSkipSql } = require("../utils/followUpDecisionSql");
 const { pool } = require("./db");
+const clinicConfig = require("../config/clinicConfig");
 const { beforeExpiryDueSql } = require("../utils/followUpAdaptiveTiming");
 const { normalizeQuietHours, quietHoursStatus } = require("../utils/quietHours");
 const { automatedRepliesEnabled } = require("../services/automaticReplyControl");
@@ -29,7 +30,7 @@ function normalizeTimingSettings(config) {
     modes: normalized.map((s) => s.mode),
     offsets: normalized.map((s) => s.offset),
     triggerMode: config.triggerMode, activatedAt: config.activatedAt, quietHours,
-    pricingEnabled: config.pricingReminder?.enabled === true,
+    pricingEnabled: !/^Neutro\s+Sense\b/iu.test(String(clinicConfig.businessName||clinicConfig.clinicName||"")) && config.pricingReminder?.enabled === true,
     pricingSocial: config.pricingReminder?.enableSocialChannels === true,
   };
 }
