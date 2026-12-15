@@ -69,3 +69,13 @@ test("changing pricing eligibility rules still starts a fresh pricing cohort",()
   assert.notEqual(updated.pricingReminder.activatedAt,old);
   assert.notEqual(updated.pricingReminder.socialActivatedAt,old);
 });
+
+
+test("Neutro stale portal settings cannot reactivate the retired legacy reminder",()=>{
+ const existing={...currentConfig({pricingSocial:true,socialActivatedAt:old}),businessName:"Neutro Sense TCM Centre"};
+ const updated=save(existing.automatedFollowUp,existing);
+ assert.equal(updated.pricingReminder.enabled,false);
+ assert.equal(updated.pricingReminder.activatedAt,null);
+ assert.equal(updated.pricingReminder.socialActivatedAt,null);
+ assert.equal(updated.enabled,true);
+});
