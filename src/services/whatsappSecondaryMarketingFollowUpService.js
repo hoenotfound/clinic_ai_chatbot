@@ -5,6 +5,7 @@ const { runFollowUpRead } = require("../utils/namedFollowUpRead");
 // Never share primary Neutro marketing templates, opt-in or billing entries.
 // Exact one-shot sender, contact, inbound and template authorization required.
 const {pool}=require("../db/db");
+const {sequenceAllowedSql,treatmentConsentSql}=require("../utils/whatsappSecondaryFollowUpEligibility");
 const {temporaryStaffConversationSql}=require("../utils/temporaryStaffConversation");
 const {marketingReplyAnchorSql,latestUnresolvedStaffSql,recentStaffReplySql}=require("../utils/whatsappSecondaryStaffReplyPolicy");
 const {pendingCancellationFollowupAllowedSql}=require("../utils/appointmentCancellationSafety");
@@ -204,14 +205,14 @@ const CANDIDATES_SQL=`
   AND verified_choice.contact_id=c.id
   AND verified_choice.source_message_id<=inbound.id
  JOIN LATERAL(
-   SELECT l.marketing_consent,
+   SELECT l.id,l.marketing_consent,
      CASE WHEN verified_choice.status='selected' AND
         NULLIF(BTRIM(verified_choice.treatment_name),'') IS NOT NULL
        THEN verified_choice.treatment_name
        ELSE l.treatment_interest END AS treatment_interest,
      l.is_closed,l.appointment_status,stage.system_key AS stage_key
    FROM leads l LEFT JOIN pipeline_stages stage ON stage.id=l.stage_id
-   WHERE l.contact_id=c.id ORDER BY l.created_at DESC,l.id DESC LIMIT 1
+   WHERE l.contact_id=c.id ORDER BY l.is_closed ASC,l.created_at DESC,l.id DESC LIMIT 1
  ) lead ON TRUE
  WHERE rule.enabled=TRUE AND (${deliveryOnlySql()} OR rule.operator_billing_approved=TRUE)
    AND rule.slot_hours IN(48,66)
@@ -242,6 +243,7 @@ const CANDIDATES_SQL=`
    )
    AND ${reviewedContactFollowupGuardSql("c","inbound")}
    AND ${pendingAcceptedAppointmentAllowedSql("c")}
+   AND ${sequenceAllowedSql()}
    ${MARKETING_CUSTOMER_INTENT_SQL}
    AND NOT ${temporaryStaffConversationSql('c','inbound')}
    AND ${pendingCancellationFollowupAllowedSql('c')}
@@ -259,20 +261,7 @@ const CANDIDATES_SQL=`
      NOT IN('appointment_set','visited','confirmed','booked','completed')
    -- Only explicit, message-linked marketing opt-in belonging to this
    -- sender conversation; imported history or CTWA prefill alone is NOT proof.
-   AND EXISTS (
-     SELECT 1 FROM whatsapp_marketing_consent_events consent
-     JOIN messages cm ON cm.id=consent.message_id
-       AND cm.contact_id=c.id AND cm.role='user'
-       AND cm.whatsapp_message_id IS NOT NULL
-     JOIN whatsapp_sender_message_context consent_ctx
-       ON consent_ctx.message_id=cm.id AND consent_ctx.conversation_id=sc.id
-     WHERE consent.contact_id=c.id AND consent.consent_category='MARKETING'
-       AND consent.consent_scope='treatment_followups_and_related_offers'
-       AND consent.consented_at>=c.whatsapp_opt_in_at
-       AND LOWER(BTRIM(consent.consent_service))=LOWER(BTRIM(lead.treatment_interest))
-       AND NOT EXISTS(SELECT 1 FROM whatsapp_sender_coexistence_history_messages h
-         WHERE h.sender_id=sa.id AND h.message_id=cm.id)
-   )
+   AND ${treatmentConsentSql()}
    -- The 20h invitation already asks for an assessment. Only send a
    -- second booking invitation at 66h after a verified customer re-engages
    -- following the first normal AI reply in this sender conversation.
@@ -573,7 +562,10 @@ const EXTENDED_CANDIDATES_SQL=CANDIDATES_SQL
  .replaceAll("first_reply.at","qualified_session.first_reply_at")
  .replace("inbound.created_at>$4::timestamptz-INTERVAL '7 days'",
   "qualified_session.first_reply_at>$4::timestamptz-INTERVAL '7 days'")
- .replace("bad.anchor_message_id=inbound.id","bad.anchor_message_id IS NOT NULL")
+ .replace("bad.anchor_message_id=inbound.id",`bad.anchor_message_id IS NOT NULL
+       AND (bad.status='unknown' OR bad.message_id IS NOT NULL OR bad.wamid IS NOT NULL
+         OR bad.claimed_at>=qualified_session.first_reply_at
+         OR bad.anchor_message_id=qualified_session.origin_id)`)
  // Preserve the single-attempt ban for the *same* slot below. The shared
  // session blocker applies only to genuinely uncertain/unsent-unverified rows.
  .replace("bad.status IN('unknown','blocked')",
@@ -861,6 +853,7 @@ async function runOnce({
     const result=await templatePolicy.previewSecondaryTemplatePolicy(contact,{
      name:candidate.template_name,languageCode:candidate.language_code,
      treatmentInterest:isGeneral?null:candidate.treatment_interest,
+     automatedMarketing:true,
      env,database,fetchImpl,now:new Date(),
     });
     if(result.policyAllowed!==true || result.template?.category!=="MARKETING")
