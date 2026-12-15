@@ -29,7 +29,7 @@ function liveEnabled(settings) {
 }
 function pricingCoordination(settings) {
   const pricing=settings?.pricingReminder;
-  const active=pricing?.enabled===true &&
+  const active=!/^Neutro\s+Sense\b/iu.test(String(clinicConfig.businessName||clinicConfig.clinicName||"")) && pricing?.enabled===true &&
     clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled!==true &&
     Number.isFinite(Date.parse(pricing?.activatedAt));
   return { pricingEnabled:active, pricingActivation:active?pricing.activatedAt:null };
