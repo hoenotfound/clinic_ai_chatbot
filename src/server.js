@@ -4778,19 +4778,15 @@ async function processIncomingMessage(
         if(finalApprovedQuoteStatus(value,priceDecision,quoteContext)!=="quoted")return false;
         const {verifiedRoutineEquivalent,comboDraftMatches}=require("./utils/verifiedSpecialReply");
         if(verifiedRoutineEquivalent(value,configured,mediaLanguage))return true;
-        // Each requested package duration must be on its own price line.
-        // An amount alone is not a complete answer to the duration question.
-        if(duration?.requiredTitles?.length){
-          const norm=s=>String(s||"").normalize("NFKC").toLowerCase().replace(/\s+/gu,"");
-          const lines=String(value||"").split(/\r?\n|[;；。]/u).map(norm);
-          if(!duration.requiredTitles.every(p=>lines.some(line=>line.includes(norm(p.name))&&line.includes(norm(p.title)))))return false;
-        }
-        if(duration?.durationAnswer){
-          // The independent configured duration is required exactly; the
-          // remaining price claims still pass the existing quote validator.
-          if(!value.includes(duration.durationAnswer))return false;
-          value=value.replace(duration.durationAnswer,"").trim();
-          configured=configured.replace(duration.durationAnswer,"").trim();
+        if(duration){
+          const normalized=require("./utils/verifiedPriceReply").normalizeVerifiedDurationDraft(value,duration);
+          if(!normalized)return false;
+          value=normalized;
+          if(duration.durationAnswer){
+            if(!value.includes(duration.durationAnswer))return false;
+            value=value.replace(duration.durationAnswer,"").trim();
+            configured=configured.replace(duration.durationAnswer,"").trim();
+          }
         }
         // Separate verified assessment sentences from the paid quote. This
         // does not make the paid treatment free or authorize a new action.
@@ -4804,7 +4800,7 @@ async function processIncomingMessage(
         // named package titles, voucher conditions or additional terms.
         // Retain the complete independently formatted quote instead.
         if(fullPackageTerms)return Boolean(priceUtil.preserveVerifiedPackageQuote({
-          reply:value,decision:priceDecision,promotions:clinicConfig.promotions,language:mediaLanguage,
+          reply:value,decision:priceDecision,promotions:clinicConfig.promotions,language:mediaLanguage,durationContext:duration,
           firstTrialQuote:/(?:first\s*trial|首次体验|首次體驗|初次体验|初次體驗|体验优惠价|體驗優惠價|percubaan pertama)/iu.test(configured)
         }));
         const shared=require("./utils/verifiedPriceReply").verifiedSharedFacialOffer(clinicConfig.promotions);
@@ -4987,6 +4983,7 @@ async function processIncomingMessage(
         // No provider reservation has been made and all normal ownership,
         // expiry, safety and billing checks will run again on recovery.
         if(typeof processingJobId!=="undefined"&&processingJobId&&!responseAttempted&&
+          !(typeof isRecovery!=="undefined"&&isRecovery)&&
           !reviewRequired&&!reviewContinuationTextOnly&&!bookingReady&&!staffPriceConflict&&
           !hasClinicalMediaRisk(text)&&!isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&
           !priceDecision?.clinicalHistory&&!priceDecision?.pendingClinicalContinuation&&
@@ -5001,7 +4998,11 @@ async function processIncomingMessage(
           throw retryError;
         }
         recordPricingStage(null,"final_non_model_wording_held","held_before_send");
-        await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),"information",{unansweredOnly:true,adAttentionOnly:true});
+        // A second final wording failure is an explicit, durable review,
+        // not another cycle of model calls. Preserve the original inbound
+        // anchor and the existing Neutro non-ad notification policy.
+        const holdCategory=reviewRequired||hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)?"clinical":"information";
+        await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),holdCategory,{unansweredOnly:true,adAttentionOnly:holdCategory==="information"&&!isExplicitStaffRequest(text)});
         replyOverrideAudit.note("final_non_model_wording_held");
         replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"review_required"});
         return {wasFirstMessage,keywordReason};
