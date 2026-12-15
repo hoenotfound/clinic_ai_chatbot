@@ -6,7 +6,7 @@ const { runFollowUpRead } = require("../utils/namedFollowUpRead");
 // Exact one-shot sender, contact, inbound and template authorization required.
 const {pool}=require("../db/db");
 const {recordSecondaryDueDecision}=require("../utils/refreshWakeDiagnostics");
-const {sequenceAllowedSql,treatmentConsentSql}=require("../utils/whatsappSecondaryFollowUpEligibility");
+const {sequenceAllowedSql,treatmentConsentSql,unsentMarketingValidationSql,recoverableMarketingAttemptSql}=require("../utils/whatsappSecondaryFollowUpEligibility");
 const {temporaryStaffConversationSql}=require("../utils/temporaryStaffConversation");
 const {marketingReplyAnchorSql,latestUnresolvedStaffSql,recentStaffReplySql}=require("../utils/whatsappSecondaryStaffReplyPolicy");
 const {pendingCancellationFollowupAllowedSql}=require("../utils/appointmentCancellationSafety");
@@ -19,7 +19,7 @@ const tools=require("./whatsappTemplateService");
 const generalSql=require("./neutroSecondaryGeneralMarketingSql");
 const {pinned:pinnedGeneralTemplate}=require("./neutroSecondaryGeneralMarketingTemplates");
 const {sendSecondaryStaffText}=require("./whatsappSecondaryStaffDispatch");
-const {deferProvenUnsent,reclaimClause,deferredRetryAtSql,DEFERRED_READY_PREDICATE}=require("./whatsappSecondaryPreSendDeferral");
+const {deferProvenUnsent,reclaimClause,marketingRecoveryReclaimClause,deferredRetryAtSql,DEFERRED_READY_PREDICATE}=require("./whatsappSecondaryPreSendDeferral");
 const {secondaryAutomationActivation,secondaryAutomationEligibleSql,adsOnlyEligibleSql,
   reviewedContactFollowupGuardSql,originalAdsOnlyCutoff,secondaryAutomationAttentionAllowedSql }=require("./whatsappSecondaryAdsOnlyEligibility");
 const {clinicalFollowUpAnchorAllowedSql}=require("../utils/aiReviewPolicy");
@@ -388,6 +388,7 @@ const CANDIDATES_SQL=`
      WHERE bad.sender_id=sa.id AND bad.contact_id=c.id
        AND bad.anchor_message_id=inbound.id
        AND bad.status IN('unknown','blocked')
+       AND NOT ${unsentMarketingValidationSql('bad')}
        AND NOT (${deliveryOnlySql()} AND bad.status='unknown' AND bad.completed_at IS NOT NULL)
    )
    -- An actual customer reply changes the anchor, not the marketing
@@ -408,6 +409,7 @@ const CANDIDATES_SQL=`
        AND attempted.anchor_message_id=inbound.id
        AND attempted.slot_hours=rule.slot_hours
        AND (${DEFERRED_READY_PREDICATE})
+     AND NOT ${recoverableMarketingAttemptSql('attempted')}
    )
    -- Discovery must not consume a one-shot slot for an unreviewed hold.
    -- The billing reservation validates this evidence again under a lock.
@@ -589,7 +591,9 @@ const EXTENDED_CANDIDATES_SQL=CANDIDATES_SQL
         AND other.slot_hours=rule.slot_hours
         AND other.claimed_at>=qualified_session.first_reply_at
         AND other.claimed_at<qualified_session.first_reply_at+INTERVAL '167 hours'
-        AND other.status IN('accepted','unknown','blocked'))
+        AND other.status IN('accepted','unknown','blocked')
+        AND NOT (other.anchor_message_id=qualified_session.origin_id
+          AND ${recoverableMarketingAttemptSql('other')}))
    AND (SELECT COUNT(*) FROM whatsapp_sender_marketing_followup_attempts sent
       WHERE sent.sender_id=sa.id AND sent.contact_id=c.id
         AND sent.claimed_at>=qualified_session.first_reply_at
@@ -621,6 +625,7 @@ const RECHECK_SQL=CANDIDATES_SQL.replace(MARKETING_DISCOVERY_RESERVATION_GUARD,"
        AND attempted.anchor_message_id=inbound.id
        AND attempted.slot_hours=rule.slot_hours
        AND (${DEFERRED_READY_PREDICATE})
+     AND NOT ${recoverableMarketingAttemptSql('attempted')}
    )`,
  `   AND EXISTS (
      SELECT 1 FROM whatsapp_sender_marketing_followup_attempts attempted
@@ -648,6 +653,7 @@ const EXTENDED_RECHECK_SQL=EXTENDED_CANDIDATES_SQL.replace(MARKETING_DISCOVERY_R
        AND attempted.anchor_message_id=qualified_session.origin_id
        AND attempted.slot_hours=rule.slot_hours
        AND (${DEFERRED_READY_PREDICATE})
+     AND NOT ${recoverableMarketingAttemptSql('attempted')}
    )`,
  `   AND EXISTS (
      SELECT 1 FROM whatsapp_sender_marketing_followup_attempts attempted
@@ -775,7 +781,7 @@ async function runOnce({
   const claimed=await database.query(
    `INSERT INTO whatsapp_sender_marketing_followup_attempts
      (sender_id,contact_id,anchor_message_id,slot_hours)
-    VALUES($1,$2,$3,$4) ${reclaimClause("whatsapp_sender_marketing_followup_attempts")}`,
+    VALUES($1,$2,$3,$4) ${isGeneral?reclaimClause("whatsapp_sender_marketing_followup_attempts"):marketingRecoveryReclaimClause()}`,
    [candidate.sender_id,candidate.contact_id,candidate.inbound_id,slot]);
   const id=claimed.rows?.[0]?.id;
   if(!id){recordSecondaryDueDecision("secondary_marketing","candidate_claim_conflict");continue;}
