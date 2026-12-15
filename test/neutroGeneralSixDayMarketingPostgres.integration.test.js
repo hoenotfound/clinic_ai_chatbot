@@ -313,6 +313,18 @@ test("general 48h/66h/Day4/Day6 candidate, recheck and scheduler SQL compile aga
     "manual Staff mode cancels the generic send");
   await parity();
   await db.query("DELETE FROM whatsapp_sender_marketing_followup_attempts WHERE id=$1",[attempt]);
+  // A service stop must suppress general marketing as well as treatment
+  // marketing; a proven step-only skip must not.
+  const generalStop=(await db.query(`INSERT INTO whatsapp_sender_followup_attempts
+    (sender_id,contact_id,anchor_message_id,slot_hours,status,error_code,claimed_at,completed_at)
+    VALUES($1,$2,$3,20,'blocked','secondary_contextual_ai_stop_sequence',$4::timestamptz-interval '2 hours',$4::timestamptz-interval '2 hours') RETURNING id`,
+    [sender,contact,consent.id,fixtureNow])).rows[0].id;
+  await db.query("UPDATE contacts SET mode='ai' WHERE id=$1",[contact]);
+  assert.deepEqual((await db.query(general.CANDIDATES_SQL,p)).rows,[]);
+  assert.equal((await db.query(general.POTENTIAL_DUE_SQL,hintArgs)).rows[0].has_overdue,false);
+  await db.query("UPDATE whatsapp_sender_followup_attempts SET error_code='secondary_contextual_ai_skip' WHERE id=$1",[generalStop]);
+  assert.equal((await db.query(general.CANDIDATES_SQL,p)).rows.length,1);
+  await db.query("DELETE FROM whatsapp_sender_followup_attempts WHERE id=$1",[generalStop]);
   // Reuse the same verified sender-bound journey as treatment marketing.
   // The consent and due anchors are deliberately different for ordinary
   // and extended stages. Test the *full* selectors, not just SQL fragments.
@@ -342,6 +354,21 @@ test("general 48h/66h/Day4/Day6 candidate, recheck and scheduler SQL compile aga
    return old;
   }
   const ordinaryArgs=p.slice(0,8);
+  // The exact production failure: CRM treatment NULL but verified selection
+  // and signed treatment consent are present.
+  await db.query("UPDATE leads SET treatment_interest=NULL WHERE id=$1",[lead]);
+  await db.query(`INSERT INTO whatsapp_sender_followup_treatment_state
+    (sender_id,contact_id,source_message_id,status,treatment_name)
+    VALUES($1,$2,$3,'selected','3D 小颜术')`,[sender,contact,consent.id]);
+  const consentArgs=[contact,conversation,consent.source_created_at,"3D 小颜术"];
+  const verify=async(args=consentArgs)=>(await db.query(secondaryPolicy.SECONDARY_AUTOMATED_MARKETING_CONSENT_SQL,args)).rows[0]?.verified;
+  assert.equal(await verify(),true);
+  assert.equal(await verify([...consentArgs.slice(0,3),"骨盆调理"]),false);
+  await db.query("UPDATE whatsapp_marketing_consent_events SET provider_message_id='wamid.wrong' WHERE message_id=$1",[consent.id]);
+  assert.equal(await verify(),false);
+  assert.deepEqual((await db.query(marketing.CANDIDATES_SQL,ordinaryArgs)).rows,[]);
+  await db.query("UPDATE whatsapp_marketing_consent_events SET provider_message_id='wamid.generic-consent' WHERE message_id=$1",[consent.id]);
+  assert.equal(await verify(),true);
   async function compareTreatment({candidateSql,recheckSql,scopedSql,dueSql,args,anchor,slot,label}){
    const hArgs=[...args.slice(0,4),...args.slice(5)];
    const rows=(await db.query(candidateSql,args)).rows;
@@ -367,8 +394,39 @@ test("general 48h/66h/Day4/Day6 candidate, recheck and scheduler SQL compile aga
    await db.query("UPDATE contacts SET whatsapp_marketing_opt_out_at=now() WHERE id=$1",[contact]);
    assert.deepEqual((await db.query(scopedSql,[...args,contact])).rows,[]);
    await db.query("UPDATE contacts SET whatsapp_marketing_opt_out_at=NULL WHERE id=$1",[contact]);
+   // A terminal service decision between discovery and final send cancels
+   // every form of marketing recheck, without treating a skip as a stop.
+   const stop=(await db.query(`INSERT INTO whatsapp_sender_followup_attempts
+     (sender_id,contact_id,anchor_message_id,slot_hours,status,error_code,claimed_at,completed_at)
+     VALUES($1,$2,$3,20,'blocked','secondary_contextual_ai_stop_sequence',$4::timestamptz-interval '1 hour',$4::timestamptz-interval '1 hour') RETURNING id`,
+     [sender,contact,consent.id,args[3]])).rows[0].id;
+   assert.deepEqual((await db.query(recheckSql,args)).rows,[]);
+   assert.deepEqual((await db.query(scopedSql,[...args,contact])).rows,[]);
+   await db.query("UPDATE whatsapp_sender_followup_attempts SET error_code='secondary_contextual_ai_skip' WHERE id=$1",[stop]);
+   assert.ok((await db.query(scopedSql,[...args,contact])).rows.length);
+   await db.query("DELETE FROM whatsapp_sender_followup_attempts WHERE id=$1",[stop]);
    await db.query("DELETE FROM whatsapp_sender_marketing_followup_attempts WHERE id=$1",[claim]);
   }
+  // Old validation failures had no saved message or provider identifier.
+  // Reclaim only once within the original eligible slot, atomically.
+  const oldBlocked=(await db.query(`INSERT INTO whatsapp_sender_marketing_followup_attempts
+    (sender_id,contact_id,anchor_message_id,slot_hours,status,error_code,claimed_at,completed_at)
+    VALUES($1,$2,$3,48,'blocked','secondary_marketing_template_or_consent_unverified',
+      $4::timestamptz-interval '5 minutes',$4::timestamptz-interval '5 minutes') RETURNING id`,
+    [sender,contact,consent.id,fixtureNow])).rows[0].id;
+  assert.equal((await db.query(marketing.CANDIDATES_SQL,ordinaryArgs)).rows.length,1);
+  const {marketingRecoveryReclaimClause}=require("../src/services/whatsappSecondaryPreSendDeferral");
+  const claimSql=`INSERT INTO whatsapp_sender_marketing_followup_attempts
+    (sender_id,contact_id,anchor_message_id,slot_hours) VALUES($1,$2,$3,48)
+    ${marketingRecoveryReclaimClause()}`;
+  assert.equal(Number((await db.query(claimSql,[sender,contact,consent.id])).rows[0].id),Number(oldBlocked));
+  assert.equal((await db.query(claimSql,[sender,contact,consent.id])).rows.length,0);
+  await db.query("UPDATE whatsapp_sender_marketing_followup_attempts SET status='blocked',error_code='secondary_marketing_template_or_consent_unverified',completed_at=NOW() WHERE id=$1",[oldBlocked]);
+  assert.equal((await db.query(claimSql,[sender,contact,consent.id])).rows.length,0,"no repeated recovery of same blocked slot");
+  assert.equal((await db.query(marketing.CANDIDATES_SQL,ordinaryArgs)).rows.length,0);
+  await db.query("UPDATE whatsapp_sender_marketing_followup_attempts SET status='unknown',defer_count=0 WHERE id=$1",[oldBlocked]);
+  assert.equal((await db.query(claimSql,[sender,contact,consent.id])).rows.length,0,"unknown provider outcome is never reclaimed");
+  await db.query("DELETE FROM whatsapp_sender_marketing_followup_attempts WHERE id=$1",[oldBlocked]);
   await compareTreatment({candidateSql:marketing.CANDIDATES_SQL,recheckSql:marketing.RECHECK_SQL,
     scopedSql:marketing.SCOPED_RECHECK_SQL,dueSql:marketing.POTENTIAL_DUE_SQL,args:ordinaryArgs,anchor:consent.id,slot:48,label:"48h"});
   for(const slot of [96,144]){
@@ -376,6 +434,40 @@ test("general 48h/66h/Day4/Day6 candidate, recheck and scheduler SQL compile aga
    args[3]=new Date(fixtureNow.getTime()+(slot-48)*3600000);
    await compareTreatment({candidateSql:marketing.EXTENDED_CANDIDATES_SQL,recheckSql:marketing.EXTENDED_RECHECK_SQL,
     scopedSql:marketing.SCOPED_EXTENDED_RECHECK_SQL,dueSql:marketing.EXTENDED_POTENTIAL_DUE_SQL,args,anchor:ad,slot,label:slot+"h"});
+  }
+  // Rebuild the real SQL with Neutro's delivery-only mode enabled.
+  const modulePath=require.resolve("../src/services/whatsappSecondaryMarketingFollowUpService");
+  const oldSender=process.env.WHATSAPP_SECONDARY_SENDER_KEY;
+  const oldMode=process.env.WHATSAPP_SECONDARY_DELIVERY_ONLY;
+  const oldModule=require.cache[modulePath];
+  let direct;
+  try{
+   process.env.WHATSAPP_SECONDARY_SENDER_KEY="neutro_secondary";
+   process.env.WHATSAPP_SECONDARY_DELIVERY_ONLY="true";
+   delete require.cache[modulePath];
+   direct=require(modulePath);
+  }finally{
+   require.cache[modulePath]=oldModule;
+   if(oldSender===undefined)delete process.env.WHATSAPP_SECONDARY_SENDER_KEY;
+   else process.env.WHATSAPP_SECONDARY_SENDER_KEY=oldSender;
+   if(oldMode===undefined)delete process.env.WHATSAPP_SECONDARY_DELIVERY_ONLY;
+   else process.env.WHATSAPP_SECONDARY_DELIVERY_ONLY=oldMode;
+  }
+  // This is the receipt shape persisted by PR #767. Signed matched delivery
+  // still proves the original ad reply, without claiming it was free.
+  await db.query("UPDATE whatsapp_sender_status_receipts SET pricing_type=NULL,pricing_billable=NULL WHERE fingerprint=$1",["b".repeat(64)]);
+  for(const slot of [96,144]){
+   const args=[...ordinaryArgs];
+   args[3]=new Date(fixtureNow.getTime()+(slot-48)*3600000);
+   assert.equal((await db.query(marketing.EXTENDED_CANDIDATES_SQL,args)).rows.length,0,
+    "legacy mode still requires verified free-entry pricing");
+   await compareTreatment({candidateSql:direct.EXTENDED_CANDIDATES_SQL,recheckSql:direct.EXTENDED_RECHECK_SQL,
+    scopedSql:direct.SCOPED_EXTENDED_RECHECK_SQL,dueSql:direct.EXTENDED_POTENTIAL_DUE_SQL,args,anchor:ad,slot,label:"delivery-only "+slot+"h"});
+   for(const [set,reason] of [["matched=FALSE,reservation_id=NULL,wamid=NULL","unmatched"],["delivery_status='failed'","failed"],["pricing_type='regular',pricing_billable=TRUE","explicit historical pricing conflict"]]){
+    await db.query("UPDATE whatsapp_sender_status_receipts SET "+set+" WHERE fingerprint=$1",["b".repeat(64)]);
+    assert.equal((await db.query(direct.EXTENDED_CANDIDATES_SQL,args)).rows.length,0,reason+" cannot authorize a reminder");
+    await db.query("UPDATE whatsapp_sender_status_receipts SET matched=TRUE,reservation_id=$2,wamid='wamid.fixture.marketing-reply',delivery_status='delivered',pricing_type=NULL,pricing_billable=NULL WHERE fingerprint=$1",["b".repeat(64),reservation]);
+   }
   }
   await db.query("DEALLOCATE ALL");
  }finally{

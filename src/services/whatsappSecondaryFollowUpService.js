@@ -7,6 +7,8 @@ const {deliveryOnlySql,deliveryOnlyEnabled}=require("../utils/whatsappSecondaryD
 // A claimed slot is one-shot even after timeout, worker crash or uncertain
 // provider acceptance. Nothing sends while either flag or rules are disabled.
 const {pool}=require("../db/db");
+const {recordSecondaryDueDecision}=require("../utils/refreshWakeDiagnostics");
+const {sequenceAllowedSql}=require("../utils/whatsappSecondaryFollowUpEligibility");
 const {temporaryStaffConversationSql}=require('../utils/temporaryStaffConversation');
 const {serviceReplyAnchorSql,gentleStaffQuestionNudge,staffQuestionSql,
  staffPendingSql,staffBookingCoordinationSql,verifiedStaffReplySql}=require("../utils/whatsappSecondaryStaffReplyPolicy");
@@ -153,6 +155,13 @@ const FOLLOWUP_DUE_SQL=`(CASE WHEN ${RECOVERY_NO_SELECTION_SQL}
 // still prevents resending the same 2h/6h video. Do not bridge staff
 // intervention, unconfirmed sends, imported history, or a new treatment
 // choice/withdrawal. All sends remain bound to the new inbound and AI reply.
+// A model's step-only skip is not a failed send or a terminal stop. Require
+// exact pre-provider evidence; never bypass an ambiguous/attempted message.
+function stepOnlySkipSql(alias){
+ return `(${alias}.status='blocked' AND COALESCE(${alias}.error_code,'') IN ('secondary_contextual_ai_skip','staff_already_sent_video_introduction','staff_already_sent_customer_example_video')
+   AND ${alias}.message_id IS NULL AND ${alias}.wamid IS NULL
+   AND ${alias}.completed_at IS NOT NULL)`;
+}
 const PREVIOUS_STEP_SQL=`
  LEFT JOIN LATERAL (
    SELECT preceding.slot_hours,
@@ -163,7 +172,8 @@ const PREVIOUS_STEP_SQL=`
           AND preceding_sent.contact_id=c.id
           AND preceding_sent.anchor_message_id=inbound.id
           AND preceding_sent.slot_hours=preceding.slot_hours
-          AND (preceding_sent.status='accepted' OR (${deliveryOnlySql()} AND preceding_sent.status='unknown' AND preceding_sent.completed_at IS NOT NULL))
+          AND (preceding_sent.status='accepted' OR (${deliveryOnlySql()} AND preceding_sent.status='unknown' AND preceding_sent.completed_at IS NOT NULL)
+            OR ${stepOnlySkipSql('preceding_sent')})
         ORDER BY preceding_sent.completed_at DESC LIMIT 1),
        (SELECT earlier.completed_at
         FROM whatsapp_sender_followup_attempts earlier
@@ -217,6 +227,7 @@ const PREVIOUS_STEP_SQL=`
             WHERE uncertain_between.sender_id=sa.id
               AND uncertain_between.contact_id=c.id
               AND uncertain_between.status IN('unknown','blocked')
+              AND NOT ${stepOnlySkipSql('uncertain_between')}
               AND uncertain_between.claimed_at>=earlier.completed_at
               AND uncertain_between.claimed_at<=inbound.created_at
           )
@@ -269,7 +280,8 @@ const EXPIRED_UNSENT_PREDECESSORS_SQL=`(
         WHERE earlier_sent.sender_id=sa.id AND earlier_sent.contact_id=c.id
           AND earlier_sent.anchor_message_id=inbound.id
           AND earlier_sent.slot_hours=earlier_rule.slot_hours
-          AND earlier_sent.status='accepted' AND earlier_sent.completed_at IS NOT NULL
+          AND (earlier_sent.status='accepted' OR ${stepOnlySkipSql('earlier_sent')})
+          AND earlier_sent.completed_at IS NOT NULL
       )
       AND (
         GREATEST(
@@ -752,6 +764,7 @@ const CANDIDATES_SQL=`
    AND (${secondaryAutomationEligibleSql('c','$6','inbound','$7','$8')} OR ${MANUAL_SERVICE_CONTINUATION_SQL})
    AND ${reviewedContactFollowupGuardSql("c","inbound")}
    AND ${pendingAcceptedAppointmentAllowedSql("c")}
+   AND ${sequenceAllowedSql()}
    ${CUSTOMER_FOLLOWUP_GUARD_SQL}
    ${SECONDARY_DECISION_HOLD_SQL}
    AND NOT ${temporaryStaffConversationSql('c','inbound')}
@@ -803,6 +816,7 @@ const CANDIDATES_SQL=`
      WHERE previous.sender_id=sa.id AND previous.contact_id=c.id
        AND previous.anchor_message_id=inbound.id
        AND previous.status IN('unknown','blocked')
+       AND NOT ${stepOnlySkipSql('previous')}
        AND NOT (${deliveryOnlySql()} AND previous.status='unknown' AND previous.completed_at IS NOT NULL)
    )
    AND NOT EXISTS (
@@ -878,6 +892,7 @@ const RECHECK_SQL=`
    AND (${secondaryAutomationEligibleSql('c','$8','inbound','$9','$10')} OR ${MANUAL_SERVICE_CONTINUATION_SQL})
    AND ${reviewedContactFollowupGuardSql("c","inbound")}
    AND ${pendingAcceptedAppointmentAllowedSql("c")}
+   AND ${sequenceAllowedSql("NOW()")}
    ${CUSTOMER_FOLLOWUP_GUARD_SQL}
    ${SECONDARY_DECISION_HOLD_SQL}
    AND NOT ${temporaryStaffConversationSql('c','inbound')}
@@ -934,6 +949,7 @@ const RECHECK_SQL=`
        AND prior_problem.anchor_message_id=inbound.id
        AND prior_problem.id<>attempt.id
        AND prior_problem.status IN('unknown','blocked')
+       AND NOT ${stepOnlySkipSql('prior_problem')}
        AND NOT (${deliveryOnlySql()} AND prior_problem.status='unknown' AND prior_problem.completed_at IS NOT NULL)
    )
    AND EXTRACT(HOUR FROM (NOW() AT TIME ZONE 'Asia/Kuala_Lumpur')) BETWEEN 7 AND 23
@@ -981,7 +997,9 @@ async function runOnce({
     // Reject the entire reminder after an explicit withdrawal or deferral.
     const resetDecision=recoveryTopicDecision(candidate.customer_texts,clinicConfig);
     if(isStoppedDecision(latestDecision?.status) || isStoppedDecision(resetDecision?.status) ||
-       isStoppedDecision(candidate.verified_treatment_status))continue;
+       isStoppedDecision(candidate.verified_treatment_status)){
+       recordSecondaryDueDecision("secondary_service","candidate_stopped_treatment");continue;
+     }
     const choice=chooseSecondaryFollowUpTreatment({
       candidate,clinicConfig,adFollowUpPolicy,latestDecision,
     });
@@ -1062,14 +1080,14 @@ async function runOnce({
       : candidate.staff_reply && candidate.staff_question
         ? gentleStaffQuestionNudge(replyLanguage) : localized);
     // Do not burn a one-shot attempt for a language we cannot establish.
-    if(!safeText&&!campaignReminder?.stop)continue;
+    if(!safeText&&!campaignReminder?.stop){recordSecondaryDueDecision("secondary_service","candidate_no_safe_copy");continue;}
     const staffVideoSent=candidate.staff_video_sent===true ||
       candidate.staff_video_placeholder_sent===true;
     // Do not consume a one-shot follow-up attempt or send media from a
     // configured 2h/6h rule until secondary media has independent approval.
     if(!requestedNextDayContact && !campaignReminder && candidate.media_key && !staffVideoSent && !generalOnly && !candidate.staff_reply &&
        !candidate.recovery_no_selection &&
-       env.WHATSAPP_SECONDARY_AI_MEDIA_ENABLED!=="true")continue;
+       env.WHATSAPP_SECONDARY_AI_MEDIA_ENABLED!=="true"){recordSecondaryDueDecision("secondary_service","candidate_media_disabled");continue;}
     // Atomic unique one-shot claim across Render worker instances.
     const claimed=await database.query(
       `INSERT INTO whatsapp_sender_followup_attempts
@@ -1078,7 +1096,7 @@ async function runOnce({
       [candidate.sender_id,candidate.contact_id,candidate.inbound_id,slot]
     );
     const id=claimed.rows?.[0]?.id;
-    if(!id)continue;
+    if(!id){recordSecondaryDueDecision("secondary_service","candidate_claim_conflict");continue;}
     attempted++;
     let messageId=null;
     let phase="initial_recheck";
@@ -1212,7 +1230,11 @@ async function runOnce({
       const modelOwnedFollowup=resolveAiReplyAuthorityMode(clinicConfig)!=="legacy";
       let appointmentConversation=[];
       phase="ai_generation";
-      const contextualAiEnabled = !campaignReminder && !candidate.recovery_no_selection && (!generalOnly || (aiTopicDrift && !safety.unsafe)) &&
+      // An unresolved comparison is not a clinical contraindication. Let the
+      // enabled model ask a neutral clarifying question without old media.
+      // Explicit withdrawal and staff treatment cautions remain blocked.
+      const neutralComparison = ["staff_multiple_treatment_options","customer_unresolved_treatment_comparison"].includes(safety.reason);
+      const contextualAiEnabled = !campaignReminder && !candidate.recovery_no_selection && (!generalOnly || (aiTopicDrift && !safety.unsafe) || neutralComparison) &&
         (slot===20
           ? env.WHATSAPP_SECONDARY_20H_AI_PERSONALIZATION_ENABLED==="true"
           : env.WHATSAPP_SECONDARY_EARLY_AI_FOLLOWUPS_ENABLED==="true");

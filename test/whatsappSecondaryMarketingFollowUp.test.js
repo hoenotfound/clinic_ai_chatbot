@@ -496,7 +496,9 @@ test("Day4/Day6 use ad-origin seed without weakening verified send or due checks
    assert.match(sql,/recent.created_at > \$4::timestamptz - INTERVAL '8 days'/);
    assert.match(sql,/consent_seed.marketing_consent='opted_in'/);
    assert.match(sql,/JOIN whatsapp_sender_status_receipts receipt/);
-   assert.match(sql,/receipt.matched=TRUE AND receipt.pricing_type='free_entry_point'/);
+   assert.match(sql,/receipt\.matched=TRUE AND \(\(receipt\.pricing_type='free_entry_point'/);
+   assert.match(sql,/receipt\.pricing_type IS NULL AND receipt\.pricing_billable IS NULL/);
+   assert.match(sql,/conflict\.delivery_status='failed' OR/);
    assert.match(sql,/receipt.pricing_billable=FALSE/);
    assert.match(sql,/qualified_session.first_reply_at>=rule.updated_at/);
  }

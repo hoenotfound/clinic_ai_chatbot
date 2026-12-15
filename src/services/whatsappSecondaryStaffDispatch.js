@@ -265,6 +265,7 @@ async function sendSecondaryStaffText({
           name: templateRequest.name,
           languageCode: templateRequest.languageCode,
           treatmentInterest: templateRequest.treatmentInterest || null,
+          automatedMarketing: origin === "marketing_followup" && templateRequest.automatedMarketingApproved === true,
           database, env, now: now(), fetchImpl,
         })
       : await policyService.previewSecondaryFreeformPolicy(contact, {
