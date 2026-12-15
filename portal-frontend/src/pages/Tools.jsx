@@ -2383,6 +2383,19 @@ function FollowUpTool({
   const [templateCatalog, setTemplateCatalog] = useState(null);
   const [templateCatalogLoading, setTemplateCatalogLoading] = useState(false);
   const [templateCatalogError, setTemplateCatalogError] = useState("");
+  const [standalonePricingStatus,setStandalonePricingStatus]=useState(null);
+  const [standalonePricingError,setStandalonePricingError]=useState("");
+  const [standalonePricingLoading,setStandalonePricingLoading]=useState(false);
+  const refreshStandalonePricing=useCallback(async()=>{
+    setStandalonePricingLoading(true);
+    setStandalonePricingError("");
+    try{setStandalonePricingStatus(await api.getStandalonePricingStatus());}
+    catch(error){setStandalonePricingStatus(null);setStandalonePricingError(error.message||"Status unavailable.");}
+    finally{setStandalonePricingLoading(false);}
+  },[]);
+  useEffect(()=>{
+    if(/^Neutro\s+Sense\b/iu.test(clinicName) && followUpTab==="pricing")refreshStandalonePricing();
+  },[clinicName,followUpTab,refreshStandalonePricing]);
   const [freeEntryStatus, setFreeEntryStatus] = useState(null);
   const [freeEntryStatusError, setFreeEntryStatusError] = useState("");
   const [freeEntryStatusLoading, setFreeEntryStatusLoading] = useState(false);
@@ -3766,8 +3779,27 @@ function FollowUpTool({
                 worker is controlled by server activation and sender settings. It sends
                 eligible treatment offers before the customer reply window expires,
                 respecting quiet hours, appointment holds, opt-outs and existing pricing.
-                This panel does not indicate live worker activation or delivery.
+                Activation reflects server configuration, not a guarantee of delivery.
               </p>
+              <div className="mt-3 space-y-2 text-xs">
+                <button type="button" className="rounded-lg border px-3 py-2"
+                  onClick={refreshStandalonePricing} disabled={standalonePricingLoading}>
+                  {standalonePricingLoading?"Checking…":"Refresh pricing status"}
+                </button>
+                {standalonePricingError && <p role="status">{standalonePricingError}</p>}
+                {standalonePricingStatus && <>
+                  <p>Server activation: {standalonePricingStatus.enabled?"Enabled":"Disabled"}</p>
+                  <p>Configured senders: {standalonePricingStatus.senderKeys.join(", ")||"None"}</p>
+                  <p>Pricing messages delivered/read (7 days): {standalonePricingStatus.delivered}</p>
+                  <p className="font-semibold">Recorded decisions (7 days, including multiple packages)</p>
+                  {Object.entries(standalonePricingStatus.decisions||{}).map(([reason,count])=>
+                    <p key={reason}>{reason.replace(/^standalone:/,"").replaceAll("_"," ")}: {count}</p>)}
+                  <p className="font-semibold">Expired latest enquiries (24–48 hours, current evidence)</p>
+                  {Object.entries(standalonePricingStatus.expired||{}).map(([reason,count])=>
+                    <p key={reason}>{reason.replaceAll("_"," ")}: {count}</p>)}
+                  <p className="text-[var(--color-text-muted)]">No recorded decision requires investigation; it is not proof a promotion was missed.</p>
+                </>}
+              </div>
             </Card>
           ) : <>
           <PricingPromotionReadiness
