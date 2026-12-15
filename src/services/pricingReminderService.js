@@ -1,5 +1,5 @@
 const clinicConfig = require("../config/clinicConfig");
-const { isNeutroBusiness } = require("../utils/appointmentInviteContinuity");
+const isNeutroPricingClinic = config => /^Neutro\s+Sense\b/iu.test(String(config.businessName || config.clinicName || ""));
 const pricingRepo = require("../db/pricingReminderRepo");
 const messagesRepo = require("../db/messagesRepo");
 const contactsRepo = require("../db/contactsRepo");
@@ -112,7 +112,7 @@ async function sendPricingReminder(candidate, offer, settings, imageCount = 1, o
   };
   const preSendCheck = async () => {
     const live = clinicConfig.automatedFollowUp;
-    if (isNeutroBusiness(clinicConfig) || !live?.enabled || live?.pricingReminder?.enabled !== true ||
+    if (isNeutroPricingClinic(clinicConfig) || !live?.enabled || live?.pricingReminder?.enabled !== true ||
         live.activatedAt !== settings.activatedAt ||
         live.pricingReminder?.activatedAt !== settings.pricingReminder.activatedAt ||
         (channel !== "whatsapp" && live.pricingReminder?.socialActivatedAt !== settings.pricingReminder.socialActivatedAt) ||
@@ -249,7 +249,7 @@ async function sendPricingReminder(candidate, offer, settings, imageCount = 1, o
 // scheduler, timer, or process to each clinic's Render instance.
 async function runPricingReminders(settings, now = new Date(), {contactIds} = {}) {
   // Preserve the scheduled worker's Date-or-null return contract.
-  if (isNeutroBusiness(clinicConfig) || clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled === true) return null;
+  if (isNeutroPricingClinic(clinicConfig) || clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled === true) return null;
   if (settings?.pricingReminder?.enabled !== true ||
       settings.steps.length < 3) return null;
 
