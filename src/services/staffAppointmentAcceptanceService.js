@@ -30,7 +30,7 @@ function hasSpecificStaffTimeOffer(value) {
   const text = normalizeExplicitStaffClock(value);
   const date = /(?:\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b|星期[一二三四五六日天]|周[一二三四五六日天]|週[一二三四五六日天]|\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|isnin|selasa|rabu|khamis|jumaat|sabtu|ahad|tomorrow|today|esok)\b|明天|今天|后天|後天)/iu;
   const time = /(?:\b(?:[01]?\d|2[0-3])[:：.][0-5]\d\s*(?:a\.?m\.?|p\.?m\.?)?\b|\b(?:1[0-2]|0?[1-9])\s*(?:a\.?m\.?|p\.?m\.?)\b|(?:[一二三四五六七八九十]|\d{1,2})\s*[点點](?:半|[0-5]?\d\s*分)?)/iu;
-  const isSchedulingOffer = /(?:方便吗|方便嗎|可以吗|可以嗎|合适吗|合適嗎|这个时间|這個時間|预约|預約|安排|时间你|時間你|works?\??|\bok(?:ay)?\s*[?？]|availab|time\s*slot|appointment|booking|temujanji|boleh\s*(?:tak|ke)|sesuai\s*(?:tak|ke))/iu;
+  const isSchedulingOffer = /(?:方便吗|方便嗎|可以吗|可以嗎|合适吗|合適嗎|这个时间|這個時間|预约|預約|安排|时间你|時間你|works?\??|\bcan\s*[?？]|\bok(?:ay)?\s*[?？]|availab|time\s*slot|appointment|booking|temujanji|boleh\s*(?:tak|ke)|sesuai\s*(?:tak|ke))/iu;
   const namedDate=/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}\b|\b\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/iu;
   const directOffer=/\b(?:can|could)\s+(?:you|u)\s+make\s+it\b/iu;
   return (date.test(text)||namedDate.test(text)) && time.test(text) && (isSchedulingOffer.test(text)||directOffer.test(text));
@@ -146,7 +146,7 @@ function sameSpecificOfferedSlot(staffText, relayText) {
 // authenticated staff offer and a brief customer acceptance. Never use it
 // to infer a slot or silently confirm a CRM appointment.
 function recoverSplitStaffOffer(row,config,now){
-  if(!row?.prior_staff_message_id || !row.prior_staff_text || !row.prior_staff_at)return null;
+  if(row?.prior_staff_role==="user"||!row?.prior_staff_message_id || !row.prior_staff_text || !row.prior_staff_at)return null;
   const rejected=String(row.staff_text||"").normalize("NFKC").trim().match(/^(1[0-2]|0?[1-9])(?:(?:[:.]?)([0-5][0-9]))?\s*(am|pm)\s+(?:is\s+)?not\s+available(?:\s+ya)?[.!\s]*$/iu);
   if(!rejected || !hasSpecificStaffTimeOffer(row.prior_staff_text))return null;
   const slot=verifiedStaffSlot(row.prior_staff_text,new Date(row.prior_staff_at),now,config.hours);
@@ -154,6 +154,19 @@ function recoverSplitStaffOffer(row,config,now){
   const rejectedMinute=(Number(rejected[1])%12+(rejected[3].toLowerCase()==="pm"?12:0))*60+Number(rejected[2]||0);
   if(localParts(slot)?.minute===rejectedMinute)return null;
   return {...row,staff_message_id:row.prior_staff_message_id,staff_text:row.prior_staff_text,staff_at:row.prior_staff_at};
+}
+
+// The customer may supply a calendar date and staff respond with a single
+// time on that date. Only accept this exact adjacent, sender-verified pattern.
+function recoverCustomerDateStaffTime(row,config,now){
+  if(row?.prior_staff_role!=="user"||!row.prior_staff_message_id||!row.prior_staff_at)return null;
+  const date=String(row.prior_staff_text||"").normalize("NFKC").trim();
+  if(!/^\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?$/u.test(date))return null;
+  const time=String(row.staff_text||"").normalize("NFKC").trim().match(/^(?:[1-9][.)]\s*)?((?:1[0-2]|0?[1-9])(?:[:.][0-5]\d)?\s*(?:am|pm))\s*(?:can|ok(?:ay)?|works?|available|boleh)\s*[?？]$/iu);
+  if(!time)return null;
+  const joined=date+" "+time[1]+" "+ "can?";
+  if(!verifiedStaffSlot(joined,new Date(row.staff_at),now,config.hours))return null;
+  return {...row,staff_text:joined,customer_date_message_id:row.prior_staff_message_id};
 }
 
 function createStaffAppointmentAcceptanceService({
@@ -167,7 +180,7 @@ function createStaffAppointmentAcceptanceService({
   config=clinicConfig,
   now=()=>new Date(),
 } = {}) {
-  return async function recordStaffAppointmentAcceptance(contactId, inboundMessageId, customerText, { modelStaffEvidence = null } = {}) {
+  return async function recordStaffAppointmentAcceptance(contactId, inboundMessageId, customerText, { modelStaffEvidence = null, recordOnly = false } = {}) {
     if (!Number.isSafeInteger(Number(contactId)) || !Number.isSafeInteger(Number(inboundMessageId))) return null;
     const strictEvidence=config.businessType==="tcm_clinic"&&/^neutro\s+sense\b/iu.test(String(config.businessName||config.clinicName||""));
     const modelAccepted = modelStaffEvidence && Number.isSafeInteger(modelStaffEvidence.id) &&
@@ -176,7 +189,7 @@ function createStaffAppointmentAcceptanceService({
       !/(?:\b(?:no|not|cannot|can[’']t|cancel|reschedule|maybe|not sure|later|tomorrow instead|bukan|tidak|tak|mungkin|tukar)\b|不行|不能|不要|取消|改期|改时间|改時間|可能|不确定|不確定|再看看)/iu.test(String(customerText||""));
     if (modelStaffEvidence && !modelAccepted) return null;
     if (!isBriefAcceptance(customerText) && !modelAccepted) {
-      if (isDirectBookingIntent(customerText)) {
+      if (!recordOnly && isDirectBookingIntent(customerText)) {
         await markPendingBooking(contactId,inboundMessageId,{
           reason:"Booking ready: customer explicitly requested an appointment; staff should confirm availability.",
           activityDescription:"Customer explicitly requested booking. Staff must verify an available date and time.",
@@ -199,7 +212,7 @@ function createStaffAppointmentAcceptanceService({
         [
           "SELECT staff.id AS staff_message_id, staff.content AS staff_text, staff.created_at AS staff_at,",
           "       lead.id AS lead_id, lead.appointment_status, lead.stage_id AS old_stage_id, lead.appointment_at"+
-          (strictEvidence&&!modelStaffEvidence?", prior_offer.id AS prior_staff_message_id, prior_offer.content AS prior_staff_text, prior_offer.created_at AS prior_staff_at":""),
+          (strictEvidence&&!modelStaffEvidence?", prior_offer.id AS prior_staff_message_id, prior_offer.content AS prior_staff_text, prior_offer.created_at AS prior_staff_at, prior_offer.role AS prior_staff_role":""),
           "FROM messages inbound",
           "JOIN LATERAL (",
           "  SELECT m.id, m.content, m.sent_by_username, m.created_at",
@@ -218,15 +231,14 @@ function createStaffAppointmentAcceptanceService({
           ") lead ON true",
           ...(strictEvidence&&!modelStaffEvidence?[
           "LEFT JOIN LATERAL (",
-          "  SELECT p.id,p.content,p.created_at FROM messages p WHERE p.contact_id=inbound.contact_id",
+          "  SELECT p.id,p.content,p.created_at,p.role FROM messages p WHERE p.contact_id=inbound.contact_id",
           "    AND p.id=(SELECT max(q.id) FROM messages q WHERE q.contact_id=inbound.contact_id AND q.id<staff.id)",
-          "    AND p.role='assistant' AND p.sent_by_username=staff.sent_by_username",
-          "    AND p.sent_by_username NOT IN ('Follow-up automation','Consent request automation')",
+          "    AND ((p.role='assistant' AND p.sent_by_username=staff.sent_by_username AND p.sent_by_username NOT IN ('Follow-up automation','Consent request automation')) OR p.role='user')",
           "    AND p.whatsapp_message_id LIKE 'wamid.%' AND p.whatsapp_customer_mutation IS NULL",
           "    AND p.is_forwarded IS DISTINCT FROM TRUE AND p.is_automated_follow_up IS DISTINCT FROM TRUE",
           "    AND p.media_mime_type IS NULL AND p.media_url IS NULL",
           "    AND COALESCE(p.delivery_status,'pending') IN ('pending','sent','delivered','read')",
-          "    AND p.created_at>=staff.created_at-interval '5 minutes' AND p.created_at<=staff.created_at",
+          "    AND p.created_at>=staff.created_at-CASE WHEN p.role='user' THEN interval '2 hours' ELSE interval '5 minutes' END AND p.created_at<=staff.created_at",
           // Only the newly added split-offer path requires three authenticated
           // same-sender records; preserve existing direct-offer behaviour.
           "    AND EXISTS (SELECT 1 FROM whatsapp_sender_message_context ic",
@@ -260,7 +272,7 @@ function createStaffAppointmentAcceptanceService({
         await client.query("COMMIT");return null;
       }
       if(strictEvidence && !modelStaffEvidence && isBriefAcceptance(customerText) && offer && !hasSpecificStaffTimeOffer(offer.staff_text)) {
-        offer=recoverSplitStaffOffer(offer,config,now()) || offer;
+        offer=recoverCustomerDateStaffTime(offer,config,now()) || recoverSplitStaffOffer(offer,config,now()) || offer;
       }
       if (!offer && !modelStaffEvidence) {
         // The immediately preceding message may be an AI relay of an actual
@@ -326,6 +338,7 @@ function createStaffAppointmentAcceptanceService({
         inboundMessageId: Number(inboundMessageId),
         staffMessageId: Number(offer.staff_message_id),
         ...(offer.relay_message_id ? { relayMessageId: Number(offer.relay_message_id) } : {}),
+        ...(offer.customer_date_message_id ? { customerDateMessageId: Number(offer.customer_date_message_id) } : {}),
         agreedTimeText: String(offer.staff_text).trim().slice(0, 400),
       };
       const inserted = await client.query(
@@ -347,7 +360,7 @@ function createStaffAppointmentAcceptanceService({
           (isExplicitRescheduleOffer(offer.staff_text) ||
             (strictEvidence && Number.isFinite(Date.parse(offer.appointment_at)) && Number.isFinite(Date.parse(verifiedStaffSlot(offer.staff_text,new Date(offer.staff_at),now(),config.hours))) && Date.parse(verifiedStaffSlot(offer.staff_text,new Date(offer.staff_at),now(),config.hours))!==Date.parse(offer.appointment_at)) ||
             conflictsWithConfirmedSlot(offer.staff_text, offer.appointment_at));
-        if (offer.appointment_status !== "set" || changedConfirmedSlot) {
+        if (!recordOnly && (offer.appointment_status !== "set" || changedConfirmedSlot)) {
           const attentionUpdate = await client.query(
             [
               "UPDATE contacts SET needs_attention = true, attention_reason = $2, updated_at = now()",
@@ -390,7 +403,7 @@ function createStaffAppointmentAcceptanceService({
 }
 const recordStaffAppointmentAcceptance = createStaffAppointmentAcceptanceService();
 module.exports = {
-  AGREED_TIME_REASON, recoverSplitStaffOffer, isBriefAcceptance, isDirectBookingIntent, hasSpecificStaffTimeOffer,
+  AGREED_TIME_REASON, recoverSplitStaffOffer, recoverCustomerDateStaffTime, isBriefAcceptance, isDirectBookingIntent, hasSpecificStaffTimeOffer,
   isExplicitRescheduleOffer, conflictsWithConfirmedSlot, sameSpecificOfferedSlot,
   createStaffAppointmentAcceptanceService,
   recordStaffAppointmentAcceptance,
