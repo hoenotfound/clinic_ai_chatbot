@@ -174,6 +174,44 @@ const SECONDARY_MARKETING_CONSENT_SQL = `
   FROM active_lead l
 `;
 
+// Automated treatment templates use the same effective choice and signed
+// consent as discovery. Do not extend this to manually initiated templates.
+const {treatmentConsentSql}=require("../utils/whatsappSecondaryFollowUpEligibility");
+const SECONDARY_AUTOMATED_MARKETING_CONSENT_SQL=`
+ SELECT lead.marketing_consent,
+   (${treatmentConsentSql({optIn:"$3::timestamptz"})}
+    AND NULLIF(BTRIM($4::text),'') IS NOT NULL
+    AND LOWER(BTRIM(lead.treatment_interest))=LOWER(BTRIM($4::text))
+    AND COALESCE(verified_choice.status,'') NOT IN ('declined','deferred','ambiguous')
+    AND lead.is_closed=FALSE) AS verified
+ FROM contacts c
+ JOIN whatsapp_sender_conversations sc ON sc.contact_id=c.id AND sc.id=$2
+   AND sc.sender_id=c.whatsapp_sender_id AND sc.state='bound'
+   AND sc.customer_wa_id=c.whatsapp_number
+ JOIN whatsapp_sender_accounts sa ON sa.id=sc.sender_id AND sa.state='active'
+ JOIN LATERAL (
+   SELECT m.id FROM messages m
+   JOIN whatsapp_sender_message_context ctx ON ctx.message_id=m.id AND ctx.conversation_id=sc.id
+   WHERE m.contact_id=c.id AND m.role='user' AND m.whatsapp_message_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM whatsapp_sender_coexistence_history_messages h
+       WHERE h.sender_id=sa.id AND h.message_id=m.id)
+   ORDER BY m.created_at DESC,m.id DESC LIMIT 1
+ ) inbound ON TRUE
+ LEFT JOIN whatsapp_sender_followup_treatment_state verified_choice
+   ON verified_choice.sender_id=sa.id AND verified_choice.contact_id=c.id
+   AND verified_choice.source_message_id<=inbound.id
+ JOIN LATERAL (
+   SELECT l.marketing_consent,l.is_closed,
+     CASE WHEN verified_choice.status='selected' AND
+       NULLIF(BTRIM(verified_choice.treatment_name),'') IS NOT NULL
+       THEN verified_choice.treatment_name ELSE l.treatment_interest END AS treatment_interest
+   FROM leads l WHERE l.contact_id=c.id
+   ORDER BY l.created_at DESC,l.id DESC LIMIT 1
+ ) lead ON TRUE
+ WHERE c.id=$1 AND c.whatsapp_opt_in_at=$3::timestamptz
+   AND c.whatsapp_opt_out_at IS NULL AND c.whatsapp_marketing_opt_out_at IS NULL
+`;
+
 const SECONDARY_GENERIC_MARKETING_CONSENT_SQL = 
   "WITH active_lead AS ("+
   " SELECT l.id,l.marketing_consent FROM leads l WHERE l.contact_id=$1"+
@@ -242,7 +280,7 @@ async function verifySecondaryApprovedTemplate({
 // Called only by a future sender-specific dispatcher after the Graph catalog,
 // consent and billing integration exists. It remains read-only today.
 async function previewSecondaryTemplatePolicy(contact, {
-  name, languageCode, treatmentInterest = null, env = process.env,
+  name, languageCode, treatmentInterest = null, automatedMarketing = false, env = process.env,
   database = pool, fetchImpl = global.fetch, now = new Date(),
 } = {}) {
   const binding = await secondaryPolicySnapshot(contact, { env, database });
@@ -265,7 +303,8 @@ async function previewSecondaryTemplatePolicy(contact, {
     if (row.whatsapp_marketing_opt_out_at) return deny("secondary_marketing_opted_out");
     try {
       const consent = await database.query(
-        genericTemplate?SECONDARY_GENERIC_MARKETING_CONSENT_SQL:SECONDARY_MARKETING_CONSENT_SQL,
+        genericTemplate?SECONDARY_GENERIC_MARKETING_CONSENT_SQL:
+          automatedMarketing?SECONDARY_AUTOMATED_MARKETING_CONSENT_SQL:SECONDARY_MARKETING_CONSENT_SQL,
         genericTemplate
           ? [Number(contact.id),row.sender_conversation_id,optInAt.toISOString()]
           : [Number(contact.id),row.sender_conversation_id,optInAt.toISOString(),
@@ -345,6 +384,7 @@ async function inspectSecondaryCtwaEvidence(contact, {
 module.exports = {
   SECONDARY_POLICY_SNAPSHOT_SQL,
   SECONDARY_MARKETING_CONSENT_SQL,
+  SECONDARY_AUTOMATED_MARKETING_CONSENT_SQL,
   SECONDARY_GENERIC_MARKETING_CONSENT_SQL,
   SECONDARY_CTWA_EVIDENCE_SQL,
   secondaryPolicySnapshot,
