@@ -178,7 +178,7 @@ WHERE c.channel='whatsapp' AND c.whatsapp_number IS NOT NULL
     AND NOT EXISTS (
       SELECT 1 FROM whatsapp_sender_coexistence_history_messages history
       WHERE history.sender_id=sa.id AND history.message_id=inbound.id)))
-  AND NOT ${temporaryStaffConversationSql("c","inbound")}
+  AND NOT ${temporaryStaffConversationSql("c","inbound",{appointmentOnly:true})}
   -- A polite thank-you does not revoke the verified service enquiry.
   AND COALESCE(inbound.content,'') !~*
      '(不要了|不需要|没兴趣|沒興趣|not interested|stop promotions|unsubscribe|tak berminat|不要优惠|停止优惠|停止推送|停止跟进|停止跟進)'
@@ -329,7 +329,7 @@ async function stillEligible(candidate,messageId,{senderKeys,activatedAt,quietHo
           WHERE withdrawal.sender_id=sa.id AND withdrawal.contact_id=c.id
             AND withdrawal.status IN ('declined','deferred')
             AND withdrawal.source_message_id<=inbound.id)
-        AND NOT ${temporaryStaffConversationSql("c","inbound")}
+        AND NOT ${temporaryStaffConversationSql("c","inbound",{appointmentOnly:true})}
         AND NOT EXISTS(
           SELECT 1 FROM messages quote WHERE quote.contact_id=c.id AND quote.role='assistant'
             AND quote.pricing_reminder_anchor_id IS NULL
