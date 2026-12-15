@@ -713,7 +713,7 @@ function followUpTargetedServiceNames(value) {
   );
 }
 
-function prepareAutomatedFollowUpConfig(requested, current) {
+function prepareAutomatedFollowUpConfig(requested, current, { retireLegacyPricing = false } = {}) {
   if (!isPlainObject(requested)) return null;
 
   const enabled = requested.enabled;
@@ -846,7 +846,7 @@ function prepareAutomatedFollowUpConfig(requested, current) {
     (current?.pricingReminder?.enableSocialChannels === true);
   // Assessment-first never queues unsolicited reminder graphics, including
   // when older browsers re-submit a stale enabled checkbox.
-  const pricingEnabled = assessmentFirstPricingEnabled
+  const pricingEnabled = (assessmentFirstPricingEnabled || retireLegacyPricing)
     ? false
     : requestedPricing === undefined
       ? current?.pricingReminder?.enabled === true
@@ -1026,7 +1026,8 @@ function prepareConfigUpdatePayload(input, currentConfig = configRepo.getConfig(
   if (Object.prototype.hasOwnProperty.call(updates, "automatedFollowUp")) {
     const prepared = prepareAutomatedFollowUpConfig(
       updates.automatedFollowUp,
-      currentConfig.automatedFollowUp
+      currentConfig.automatedFollowUp,
+      { retireLegacyPricing: /^Neutro\s+Sense\b/iu.test(String(currentConfig.businessName || currentConfig.clinicName || "")) }
     );
     if (!prepared) {
       return {
