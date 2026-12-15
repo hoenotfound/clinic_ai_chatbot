@@ -51,13 +51,13 @@ function manualOnlySecondaryAttention(text,{receivedAt=Date.now()}={}){
  if(isGreetingOrLanguageOnly(value)||ACK.test(value)||REFUSAL.test(value))return null;
  const consent=stripFutureFollowUpPermission(value);
  const requestText=String(consent.text||"").trim();
- if(consent.hasFuturePermission&&!REQUEST.test(requestText)&&
+ if(consent.hasFuturePermission&&!hasCustomerServiceEnquiry(requestText)&&!REQUEST.test(requestText)&&
     !/(?:[?？]|\b(?:check|how much|price|cost|remaining)\b|价钱|价格|收费|剩几次)/iu.test(requestText))return null;
  if(hasExplicitMarketingRefusal(value)&&!/(?:[?？]|(?:but|但是|不过|不過).{0,80}(?:check|help|price|预约|預約|查|价钱|價格))/iu.test(value))return null;
  // Broad fallback for direct questions/requests (including admin questions
  // and unfamiliar wording) rather than a treatment-specific keyword list.
  // This raises staff attention only; it does not trigger Gemini or a send.
- if(REQUEST.test(requestText)||(!consent.hasFuturePermission&&hasCustomerServiceEnquiry(requestText)))
+ if(REQUEST.test(requestText)||hasCustomerServiceEnquiry(requestText))
    return {reason:generalReason,kind:"enquiry"};
  return null;
 }
