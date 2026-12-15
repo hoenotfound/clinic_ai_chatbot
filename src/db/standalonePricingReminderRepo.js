@@ -20,7 +20,9 @@ function latestAutomationSql(contact,inbound){return `
   SELECT busy.created_at AS last_automation_at,
          CASE WHEN busy.is_automated_follow_up=TRUE
                 AND busy.sent_by_username IS DISTINCT FROM 'Consent request automation'
-              THEN busy.whatsapp_template->>'slotHours' END AS last_automation_slot_hours
+              THEN COALESCE(busy.whatsapp_template->>'slotHours',
+                    CASE WHEN busy.automated_follow_up_step=3 THEN '20' END)
+          END AS last_automation_slot_hours
   FROM messages busy WHERE busy.contact_id=${contact}.id AND busy.role='assistant'
     AND busy.created_at>=${inbound}.created_at
     AND busy.whatsapp_message_id IS NOT NULL
