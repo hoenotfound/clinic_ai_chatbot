@@ -144,7 +144,11 @@ test("vague follow-up uses only verified recent same-sender evidence, not old CR
 
 test("query is independent of third follow-up, sender-bound and uses fresh inbound evidence",()=>{
  const sql=repo.ELIGIBLE_SQL;
- assert.doesNotMatch(sql,/automated_follow_up_step\s*=\s*3/i);
+ // Reading the third-step marker to calculate spacing is allowed. It must
+ // not become a prerequisite for standalone candidate discovery.
+ const timingProjection=/CASE WHEN busy\.automated_follow_up_step\s*=\s*3 THEN '20' END/i;
+ assert.match(sql,timingProjection);
+ assert.doesNotMatch(sql.replace(timingProjection,"NULL"),/automated_follow_up_step\s*=\s*3/i);
  assert.match(sql,/sa\.sender_key=ANY\(\$1::text\[\]\)/);
  assert.match(sql,/inbound\.whatsapp_message_id LIKE 'wamid\.%'/);
  assert.match(sql,/inbound\.source_created_at IS NOT NULL/);
