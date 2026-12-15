@@ -227,6 +227,7 @@ async function dispatch(candidate,offer,options,row,allOffers){
   const result=await secondaryDispatch.sendSecondaryStaffText({
     contact,messageId:row.id,text:sendCaption,
     origin:"ai_media",anchorMessageId:candidate.inbound_id,preSendCheck,
+    standalonePricingReminder:true,
     dispatchTransport:async transport=>{
       // A failed /media upload or local validation is not a /messages
       // request. Use the dispatcher's existing proven-unsent contract.
