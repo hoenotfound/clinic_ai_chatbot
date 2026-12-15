@@ -1008,7 +1008,7 @@ test("AI-owned appointment facts detect real conflicts without generating replac
 
 test("appointment correction is bounded and happens before accepting model intent",()=>{
  const source=require("node:fs").readFileSync(require.resolve("../src/server.js"),"utf8");
- const before=source.indexOf("const rawAiReply = await modelGetReply");
+ const before=source.indexOf("rawAiReply = await modelGetReply");
  const correction=source.indexOf("appointmentReplyCorrection:true",before);
  const accepted=source.indexOf("const salesState = salesFollowUpIntent",before);
  assert.ok(before>0&&before<correction&&correction<accepted);
@@ -1952,4 +1952,48 @@ test("routine assessment remains distinct from standalone offers across clinic l
    assert.equal(isVerifiedRoutineAssessmentStep({role:"assistant",content,pricingDeliveredBotMessage:true},candidates),false,content);
  }
  assert.equal(isSeparateAssessmentOffer("中医师会先帮你做一个1对1的体态评估+入门体验，了解你的体态和困扰，再看适合怎样调理 ❤️"),false);
+});
+
+test("initial model failure uses one shared-budget retry before accepting any reply",async()=>{
+ const fs=require("node:fs"),vm=require("node:vm");
+ const {createReplyOverrideAudit}=require("../src/utils/neutroAiReplyAuthority");
+ const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=source.indexOf("        let rawAiReply;");
+ const end=source.indexOf("        let parsedReply = parseAiReplyResult(rawAiReply);",start);
+ assert.ok(start>0&&end>start);
+ const block=source.slice(start,end);
+ const transient=Object.assign(new Error("timed out"),{code:"AI_TIMEOUT"});
+ const permanent=Object.assign(new Error("permission denied"),{code:"INVALID_API_KEY"});
+ const history=[{role:"user",content:"How much?"}],options={pricingIntentMode:"enabled"};
+ async function run({firstError=transient,secondError=null,staff=false,cancelled=false,unsafe=false,legacy=false,urgent=false,success=false}={}){
+   let calls=0,ownerChecks=0;
+   const audit=createReplyOverrideAudit(()=>{});
+   const reply={structured:true,outcome:"normal",text:"Which treatment?"};
+   const modelGetReply=audit.wrapModel(async(h,o)=>{
+     assert.equal(h,history);assert.equal(o,options);
+     calls++;
+     if(calls===1&&!success)throw firstError;
+     if(calls===2&&secondError)throw secondError;
+     return reply;
+   },x=>x,{maxCalls:2});
+   const context={modelGetReply,modelReplyHistory:history,replyOptions:options,
+     naturalReplyAuthority:!legacy,ai:{isRecoverableAiReplyFailure:e=>e.code==="AI_TIMEOUT"},
+     keywordReason:null,urgentSafety:urgent,marketingStopQuestion:false,hasClinicalMediaRisk:()=>unsafe,
+     isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,text:"How much?",
+     canSendAutomatedReply:()=>!cancelled,contact:{id:1},channel:"whatsapp",from:"test",
+     savedInbound:{id:2},wasFirstMessage:false,replyOverrideAudit:audit,
+     getAiOwnedContact:async(c,o)=>{ownerChecks++;assert.equal(o.inboundMessageId,2);return staff?null:c;}};
+   let result,error;
+   try{result=await vm.runInNewContext("(async()=>{"+block+"\\nreturn rawAiReply;})()",context);}catch(e){error=e;}
+   return {calls,ownerChecks,result,error,audit,reply};
+ }
+ const recovered=await run();
+ assert.equal(recovered.result,recovered.reply);assert.equal(recovered.calls,2);assert.equal(recovered.ownerChecks,1);
+ assert.equal(recovered.audit.modelCallCount(),2);assert.equal(recovered.audit.modelAuthored("Which treatment?"),false);
+ for(const patch of [{firstError:permanent},{unsafe:true},{legacy:true},{urgent:true},{cancelled:true}]){
+   const held=await run(patch);assert.ok(held.error);assert.equal(held.calls,1);assert.equal(held.ownerChecks,0);
+ }
+ const takeover=await run({staff:true});assert.equal(takeover.calls,1);assert.equal(takeover.ownerChecks,1);assert.equal(takeover.result.wasFirstMessage,false);
+ const failed=await run({secondError:transient});assert.equal(failed.error,transient);assert.equal(failed.calls,2);
+ const ordinary=await run({success:true});assert.equal(ordinary.result,ordinary.reply);assert.equal(ordinary.calls,1);assert.equal(ordinary.ownerChecks,0);
 });
