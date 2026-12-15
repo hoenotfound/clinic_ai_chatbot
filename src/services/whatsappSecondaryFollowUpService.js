@@ -156,7 +156,7 @@ const FOLLOWUP_DUE_SQL=`(CASE WHEN ${RECOVERY_NO_SELECTION_SQL}
 // A model's step-only skip is not a failed send or a terminal stop. Require
 // exact pre-provider evidence; never bypass an ambiguous/attempted message.
 function stepOnlySkipSql(alias){
- return `(${alias}.status='blocked' AND ${alias}.error_code='secondary_contextual_ai_skip'
+ return `(${alias}.status='blocked' AND ${alias}.error_code IS NOT DISTINCT FROM 'secondary_contextual_ai_skip'
    AND ${alias}.message_id IS NULL AND ${alias}.wamid IS NULL
    AND ${alias}.completed_at IS NOT NULL)`;
 }
