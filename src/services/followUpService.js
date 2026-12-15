@@ -2383,17 +2383,18 @@ async function runAutomatedFollowUps({ now = new Date(), contactIds } = {}) {
     }
 
     const pricingNextDueAt = await pricingReminderService.runPricingReminders(settings, now, {contactIds});
-    const consentNextDueAt = await whatsappConsentPromptService.runFinalConsentPrompts(settings, now, {contactIds});
-
-    // Pricing is lowest priority. Never spend image-upload time ahead of the
-    // existing 2h / 6h / 20h and consent workers.
+    // Service follow-ups retain priority. Process standalone pricing before
+    // the optional consent prompt so the latter cannot take a due price slot.
+    const pricingPriorityContacts=new Set();
     const standalonePricingNextDueAt = await standalonePricingReminderService
-      .runOnce(now, {contactIds}).catch(error => {
+      .runOnce(now, {contactIds,pricingPriorityContacts}).catch(error => {
         console.error("[Standalone pricing] Isolated scheduler failed:", error);
         // A failed lane cannot establish its next due time. Keep a full retry
         // even when this was the only contact with outstanding pricing work.
         return new Date(Date.now() + FOLLOW_UP_CHECK_INTERVAL_MS).toISOString();
       });
+
+    const consentNextDueAt = await whatsappConsentPromptService.runFinalConsentPrompts(settings, now, {contactIds,pricingPriorityContacts});
 
     const liveSettings = getActiveSettings();
     const nextDueAt = liveSettings && typeof followUpRepo.getNextCandidateDueAt === "function"
