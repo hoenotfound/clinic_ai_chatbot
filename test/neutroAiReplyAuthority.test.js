@@ -1270,6 +1270,19 @@ test("actual server final wording boundary holds backend output and never bypass
  const failed=await run();
  assert.equal(failed.reviews,1);assert.equal(failed.result.reply,undefined);
  assert.deepEqual(failed.pricingStages,[[null,"final_non_model_wording_held","held_before_send"]]);
+ // A standalone price enquiry with no verified treatment can still receive
+ // the already validated, amount-free question after provider failure.
+ for(const mode of ["observe","enabled"]){
+   const clarification="Which treatment would you like the price for?";
+   const recovered=await run({mode,referenceOverride:clarification});
+   assert.equal(recovered.result.reply,clarification);
+   assert.equal(recovered.reviews,0);
+   const unsafe=await run({mode,referenceOverride:clarification,unsafe:true});
+   assert.equal(unsafe.result.reply,undefined);
+   const takenOver=await run({mode,referenceOverride:clarification,takeover:true});
+   assert.equal(takenOver.result.reply,undefined);
+ }
+
  for(const mode of ["observe","enabled"]){
    const closed=await run({closedTurn:true,mode});
    assert.equal(closed.ctx.optionalClosedTurn,true);
