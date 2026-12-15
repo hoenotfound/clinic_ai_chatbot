@@ -973,6 +973,29 @@ test("exhausted pre-reservation deferrals keep a specific review, not a broad pe
  }
 });
 
+test("Neutro terminal information review obeys ad-only attention without losing clinical escalation",async()=>{
+ const config=require("../src/config/clinicConfig"),old=process.env.WHATSAPP_SECONDARY_SENDER_KEY;
+ process.env.WHATSAPP_SECONDARY_SENDER_KEY="neutro_secondary";
+ try{
+  for(const [text,category,adOnly] of [["How much?","information",true],["我怀孕了可以做吗","clinical",false]]){
+   const calls=[],job={id:915,contact_id:42,message_id:111,attempts:5,incoming_payload:{text}};
+   assert.equal(await flagTerminalFailure(job,{setAiReviewAttention:async(...args)=>{calls.push(args);return {mode:"ai"};}},
+    {markTerminal:async id=>calls.push(id)}),true);
+   assert.equal(calls[0][3],category);assert.equal(calls[0][4].unansweredOnly,true);
+   assert.equal(Boolean(calls[0][4].adAttentionOnly),adOnly);assert.equal(calls[1],915);
+  }
+ }finally{if(old===undefined)delete process.env.WHATSAPP_SECONDARY_SENDER_KEY;else process.env.WHATSAPP_SECONDARY_SENDER_KEY=old;}
+});
+
+test("pre-send wording failure persists failed state and a successful recovery completes exactly once",async()=>{
+ const completed=[],failed=[],items=[{processingJobId:43}];
+ const repo={markCompleted:async id=>completed.push(id),markFailed:async(id,err)=>{failed.push([id,err.code]);return {id,attempts:1};}};
+ await assert.rejects(processClaimedBatch(items,async()=>{const err=new Error("Final reply wording could not be safely verified before send");err.code="AI_REPLY_FINAL_WORDING_RETRY";throw err;},repo),{code:"AI_REPLY_FINAL_WORDING_RETRY"});
+ assert.deepEqual(completed,[]);assert.deepEqual(failed,[[43,"AI_REPLY_FINAL_WORDING_RETRY"]]);
+ await processClaimedBatch(items,async(batch,progress)=>progress.onItemProcessed(batch[0]),repo);
+ assert.deepEqual(completed,[43]);
+});
+
 test("partial processing only retries unresolved items",async()=>{
  const completed=[],failed=[];
  const repo={markCompleted:async id=>completed.push(id),markFailed:async(id)=>{failed.push(id);return {id,attempts:1};}};
