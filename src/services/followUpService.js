@@ -244,7 +244,7 @@ function getActiveSettings() {
       activatedAt: settings.consentRequest?.activatedAt || null,
     },
     pricingReminder: {
-      enabled: settings.pricingReminder?.enabled === true,
+      enabled: !/^Neutro\s+Sense\b/iu.test(String(clinicConfig.businessName||clinicConfig.clinicName||"")) && settings.pricingReminder?.enabled === true,
       activatedAt: settings.pricingReminder?.activatedAt || null,
       socialActivatedAt: settings.pricingReminder?.socialActivatedAt || null,
       requirePricingInterest: settings.pricingReminder?.requirePricingInterest !== false,
