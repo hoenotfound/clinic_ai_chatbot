@@ -31,8 +31,7 @@ function settings(env=process.env,config=clinicConfig){
   if(env[FLAG]!=="true" ||
       !/^neutro\s+sense\b/i.test(String(config.businessName||config.clinicName||"")) ||
       !Number.isFinite(Date.parse(env[ACTIVATION])) ||
-      config.automatedFollowUp?.enabled!==true ||
-      config.automatedFollowUp?.pricingReminder?.enabled===true)return null;
+      config.automatedFollowUp?.enabled!==true)return null;
   const senderKeys=[];
   if(env.NEUTRO_STANDALONE_PRICING_PRIMARY_ENABLED==="true")senderKeys.push(PRIMARY);
   if(env.NEUTRO_STANDALONE_PRICING_SECONDARY_ENABLED==="true")senderKeys.push(SECONDARY);
