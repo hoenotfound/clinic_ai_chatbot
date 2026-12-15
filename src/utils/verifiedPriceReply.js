@@ -538,7 +538,7 @@ function hasAdditionalPriceFallbackQuestion(customerText){
 // the existing factual validator. Do not normalize monetary amounts.
 function durationTokens(value){
   const text=String(value||"").normalize("NFKC");
-  const pattern=/(?:[两兩二一三四五六七八九十]个?半小时|半小时|\d{1,2}(?:[.,]5)?\s*(?:小时|小時|hours?|hrs?|h|jam)(?:\s*(?:半|and a half|setengah|\d{1,2}\s*(?:分钟|分鐘|minutes?|mins?|minit|m)))?|\d{1,3}\s*(?:分钟|分鐘|minutes?|mins?|minit|m)(?![\p{L}]))/giu;
+  const pattern=/(?:[两兩二一三四五六七八九十]个?半小时|半小时|\d{1,2}(?:[.,]5)?\s*(?:小时|小時|hours?|hrs?|h|jam)(?:\s*(?:半|and a half|setengah|\d{1,2}\s*(?:分钟|分鐘|minutes?|mins?|minit|m)))?|\d{1,3}\s*(?:分钟|分鐘|(?:minutes?|mins?|minit|m)(?![\p{L}])))/giu;
   return [...text.matchAll(pattern)].map(m=>{
     const raw=m[0];let minutes;
     const zh=raw.match(/^([两兩二一三四五六七八九十])?个?半小时$/u);
