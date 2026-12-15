@@ -7,6 +7,7 @@ const {deliveryOnlySql,deliveryOnlyEnabled}=require("../utils/whatsappSecondaryD
 // A claimed slot is one-shot even after timeout, worker crash or uncertain
 // provider acceptance. Nothing sends while either flag or rules are disabled.
 const {pool}=require("../db/db");
+const {sequenceAllowedSql}=require("../utils/whatsappSecondaryFollowUpEligibility");
 const {temporaryStaffConversationSql}=require('../utils/temporaryStaffConversation');
 const {serviceReplyAnchorSql,gentleStaffQuestionNudge,staffQuestionSql,
  staffPendingSql,staffBookingCoordinationSql,verifiedStaffReplySql}=require("../utils/whatsappSecondaryStaffReplyPolicy");
@@ -762,6 +763,7 @@ const CANDIDATES_SQL=`
    AND (${secondaryAutomationEligibleSql('c','$6','inbound','$7','$8')} OR ${MANUAL_SERVICE_CONTINUATION_SQL})
    AND ${reviewedContactFollowupGuardSql("c","inbound")}
    AND ${pendingAcceptedAppointmentAllowedSql("c")}
+   AND ${sequenceAllowedSql()}
    ${CUSTOMER_FOLLOWUP_GUARD_SQL}
    ${SECONDARY_DECISION_HOLD_SQL}
    AND NOT ${temporaryStaffConversationSql('c','inbound')}
@@ -889,6 +891,7 @@ const RECHECK_SQL=`
    AND (${secondaryAutomationEligibleSql('c','$8','inbound','$9','$10')} OR ${MANUAL_SERVICE_CONTINUATION_SQL})
    AND ${reviewedContactFollowupGuardSql("c","inbound")}
    AND ${pendingAcceptedAppointmentAllowedSql("c")}
+   AND ${sequenceAllowedSql("NOW()")}
    ${CUSTOMER_FOLLOWUP_GUARD_SQL}
    ${SECONDARY_DECISION_HOLD_SQL}
    AND NOT ${temporaryStaffConversationSql('c','inbound')}
