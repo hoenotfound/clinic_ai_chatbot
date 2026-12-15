@@ -1,7 +1,7 @@
 const inboundProcessingRepo = require("../db/inboundProcessingRepo");
 const contactsRepo = require("../db/contactsRepo");
 const clinicConfig = require("../config/clinicConfig");
-const {silentNeutro131060}=require("../utils/neutroAttentionPolicy");
+const {silentNeutro131060,isNeutroAttentionScope}=require("../utils/neutroAttentionPolicy");
 const realtimeEvents = require("../utils/realtimeEvents");
 const { createAdaptiveWorkerTimer } = require("../utils/adaptiveWorkerTimer");
 const metaMessaging = require("./metaMessagingService");
@@ -184,15 +184,16 @@ async function recordUnansweredRecoveryReview(job,contacts,repository,summary){
   if(silentNeutro131060(savedPayload,{},clinicConfig,process.env))return;
   const text=[context?.savedInbound?.content,job.incoming_payload?.text].filter(Boolean).join("\n");
   const {hasClinicalMediaRisk}=require("../utils/aiReviewPolicy");
-  const {isActiveSafetyConcern,isUrgentSafetyMessage}=require("../utils/attentionTriggers");
+  const {isActiveSafetyConcern,isUrgentSafetyMessage,isExplicitStaffRequest}=require("../utils/attentionTriggers");
   const inheritedUrgency = job.incoming_payload?.__replyBatchRecovery?.urgentSafety === true ||
     context?.job?.incoming_payload?.__replyBatchRecovery?.urgentSafety === true;
   const category=inheritedUrgency||hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isUrgentSafetyMessage(text)?"clinical":"information";
   // A genuine staff-owned conversation needs a guarded staff attention
   // record, not an AI review. The existing staff answer guard is retained.
-  const review=await contacts.setAiReviewAttention(job.contact_id,mid,summary,category,{unansweredOnly:true});
+  const adOnly=category==="information"&&!isExplicitStaffRequest(text)&&isNeutroAttentionScope({},clinicConfig,process.env);
+  const review=await contacts.setAiReviewAttention(job.contact_id,mid,summary,category,{unansweredOnly:true,...(adOnly?{adAttentionOnly:true}:{})});
   if(review?.mode==="human" && !review.needs_attention)
-    await contacts.setAttention(job.contact_id,true,summary,{unansweredInboundId:mid});
+    await contacts.setAttention(job.contact_id,true,summary,{unansweredInboundId:mid,...(adOnly?{adAttentionOnly:true}:{})});
 }
 // A recovered older enquiry may be blocked by the sender's existing
 // delivery-attention gate. Never bypass that gate or silently complete it.

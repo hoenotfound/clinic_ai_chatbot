@@ -4681,11 +4681,12 @@ async function processIncomingMessage(
       const priceDecision=approvedPricingDecision?.prices?.length?approvedPricingDecision:null;
       const expectedQuote=priceDecision?finalApprovedQuoteStatus(reference,priceDecision,quoteContext):null;
       const livePrice=priceDecision&&approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now());
-      const mixedPriceLocation=priceDecision?.source==="meta_ad"
-        ?require("./utils/verifiedPricingBusinessFacts").splitPriceLocationQuestion(text):null;
+      const businessFacts=require("./utils/verifiedPricingBusinessFacts");
+      const mixedPriceLocation=priceDecision?businessFacts.splitPriceLocationQuestion(text):null;
+      const mixedPriceHours=priceDecision?businessFacts.splitPriceHoursQuestion(text):null;
       const locationFacts=confirmedSingleBranchLocationAnswer({customerText:mixedPriceLocation?.locationText||text,branches:clinicConfig.branches,
         language:mediaLanguage,resolvedLanguage:mediaLanguage,omitInvitation:true});
-      const hoursFacts=confirmedBusinessHoursAnswer({customerText:text,hours:clinicConfig.hours,language:mediaLanguage});
+      const hoursFacts=confirmedBusinessHoursAnswer({customerText:mixedPriceHours?.hoursText||text,hours:clinicConfig.hours,language:mediaLanguage});
       // A changed offer is not permission to quote the old price, but the
       // model may independently acknowledge that the current fee is unknown.
       // Keep mixed, clinical and special-offer turns on their stricter path.
@@ -4730,9 +4731,13 @@ async function processIncomingMessage(
         if(priceDecision)replyOverrideAudit.note("final_price_"+reason);
         return false;
       };
+      const durationContext=approvedOrdinaryRequest&&livePrice?require("./utils/verifiedPriceReply").verifiedPriceDurationContext({
+        customerText:text,decision:priceDecision,services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,language:mediaLanguage}):null;
+      const guidanceContext=approvedOrdinaryRequest&&livePrice?require("./utils/verifiedPriceReply").verifiedPriceGuidanceContext(text,mediaLanguage):null;
       const configuredOrdinaryPrice=()=>{
-        const mixed=Boolean(mixedPriceLocation&&locationFacts&&priceDecision?.source==="meta_ad"&&
-          approvedOrdinaryRequest);
+        const mixed=Boolean(mixedPriceLocation&&locationFacts&&approvedOrdinaryRequest);
+        const mixedHours=Boolean(mixedPriceHours&&hoursFacts&&approvedOrdinaryRequest);
+        const guidance=guidanceContext?.answer?guidanceContext:null;
         if(!priceDecision)return null;
         const unavailable=reason=>{priceReject(reason);return null;};
         if(!livePrice||!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now()))
@@ -4767,19 +4772,19 @@ async function processIncomingMessage(
         if(["customer_concern_both","confirmed_prior_quote"].includes(priceDecision.source)||
           (!approvedOrdinaryRequest&&!require("./utils/customerEnquiryEvidence").isStandalonePriceQuestion(text)))
           return unavailable("request_not_verified");
-        if(verifiedPricingNonPriceGuidance||(!mixed&&locationFacts)||hoursFacts||
-          (!mixed&&require("./utils/verifiedPriceReply").hasAdditionalPriceFallbackQuestion(text))||
+        if(verifiedPricingNonPriceGuidance&&verifiedPricingNonPriceGuidance!==guidance?.answer||(!mixed&&locationFacts)||(!mixedHours&&hoursFacts)||
+          (!mixed&&!mixedHours&&!guidance&&!durationContext&&require("./utils/verifiedPriceReply").hasAdditionalPriceFallbackQuestion(text))||
           (!mixed&&isBusinessLocationQuestion(text))||require("./utils/verifiedPricingBusinessFacts").standaloneBusinessHoursQuestion(text))
           return unavailable("additional_answer_required");
-        const configured=ensureVerifiedPriceReply({...quoteContext,customerText:mixed?mixedPriceLocation.priceText:text,
+        const configured=ensureVerifiedPriceReply({...quoteContext,customerText:mixed?mixedPriceLocation.priceText:mixedHours?mixedPriceHours.priceText:guidance?.priceText||durationContext?.priceText||text,
           reply:priceDecision.treatment,treatment:priceDecision.treatment,pricingDecision:priceDecision,
           priceRequested:true,priceOnlyResponse:true,resultMedia:clinicConfig.resultMedia,
           conversationHistory:commercialHistory,language:mediaLanguage,aiFirstReplyAuthority:true,
           complimentaryAssessmentExperienceEnabled:assessmentEnabled}).reply;
-        const complete=requiredAssessment?[configured,assessmentUtil.complimentaryAssessmentPriceNote(mediaLanguage)].join("\n\n"):configured;
+        const complete=[configured,requiredAssessment?assessmentUtil.complimentaryAssessmentPriceNote(mediaLanguage):null,durationContext?.durationAnswer].filter(Boolean).join("\n\n");
         if(finalApprovedQuoteStatus(complete,priceDecision,quoteContext)!=="quoted")
           return unavailable("configured_quote_invalid");
-        return {configured:complete,mixed,fullPackageTerms};
+        return {configured:complete,mixed,mixedHours,guidance,fullPackageTerms,durationContext};
       };
       // The price formatter independently supplies bounded, non-commercial
       // session/duration/recovery guidance when removing an unsolicited quote.
@@ -4807,14 +4812,24 @@ async function processIncomingMessage(
       const verifiedPriceFallback=()=>{
         const verified=configuredOrdinaryPrice();
         if(!verified)return null;
-        return verified.mixed?[verified.configured,locationFacts.reply].join("\n\n"):verified.configured;
+        return [verified.configured,verified.mixed?locationFacts.reply:null,verified.mixedHours?hoursFacts.reply:null,verified.guidance?.answer].filter(Boolean).join("\n\n");
       };
       // Reuse the same independent price contract for an authored draft,
       // a successful correction and the configured last resort.
-      const matchesOrdinaryPrice=(value,configured,fullPackageTerms=false)=>{
+      const matchesOrdinaryPrice=(value,configured,fullPackageTerms=false,duration=null)=>{
         if(finalApprovedQuoteStatus(value,priceDecision,quoteContext)!=="quoted")return false;
         const {verifiedRoutineEquivalent,comboDraftMatches}=require("./utils/verifiedSpecialReply");
         if(verifiedRoutineEquivalent(value,configured,mediaLanguage))return true;
+        if(duration){
+          const normalized=require("./utils/verifiedPriceReply").normalizeVerifiedDurationDraft(value,duration);
+          if(!normalized)return false;
+          value=normalized;
+          if(duration.durationAnswer){
+            if(!value.includes(duration.durationAnswer))return false;
+            value=value.replace(duration.durationAnswer,"").trim();
+            configured=configured.replace(duration.durationAnswer,"").trim();
+          }
+        }
         // Separate verified assessment sentences from the paid quote. This
         // does not make the paid treatment free or authorize a new action.
         const priceUtil=require("./utils/verifiedPriceReply");
@@ -4827,7 +4842,7 @@ async function processIncomingMessage(
         // named package titles, voucher conditions or additional terms.
         // Retain the complete independently formatted quote instead.
         if(fullPackageTerms)return Boolean(priceUtil.preserveVerifiedPackageQuote({
-          reply:value,decision:priceDecision,promotions:clinicConfig.promotions,language:mediaLanguage,
+          reply:value,decision:priceDecision,promotions:clinicConfig.promotions,language:mediaLanguage,durationContext:duration,
           firstTrialQuote:/(?:first\s*trial|首次体验|首次體驗|初次体验|初次體驗|体验优惠价|體驗優惠價|percubaan pertama)/iu.test(configured)
         }));
         const shared=require("./utils/verifiedPriceReply").verifiedSharedFacialOffer(clinicConfig.promotions);
@@ -4901,7 +4916,7 @@ async function processIncomingMessage(
           promotionOption:typeof modelPricingIntent==="undefined"?null:modelPricingIntent?.promotionOption||null,
           pricingStage:typeof modelPricingStage==="undefined"?null:modelPricingStage,details},
         correctionContext:{reasons:replyOverrideAudit.correctionReasons(),
-          pricing:priceDecision?{treatment:priceDecision.treatment,status:livePrice?expectedQuote:"stale",
+          pricing:priceDecision?{treatment:priceDecision.treatment,status:livePrice?(durationContext||guidanceContext||mixedPriceLocation&&locationFacts||mixedPriceHours&&hoursFacts?"quoted":expectedQuote):"stale",
             packages:livePrice?priceDecision.prices:[]}:null,
           location:locationFacts,routine:staleOrdinaryQuote?{priceStatus:"unknown",treatment:priceDecision.treatment}:
             hoursFacts?{weeklyHours:clinicConfig.hours?.weekly}:null,
@@ -4931,20 +4946,22 @@ async function processIncomingMessage(
             // Keep a genuinely authored, unchanged quote that already passed
             // the upstream fact/action guards. Independent recovery must not
             // impose a new wording whitelist on normal accepted replies.
-            if(!ordinary.mixed&&!ordinary.fullPackageTerms&&draft===reference&&expectedQuote==="quoted"&&
+            if(!ordinary.mixed&&!ordinary.mixedHours&&!ordinary.guidance&&!ordinary.fullPackageTerms&&!ordinary.durationContext&&draft===reference&&expectedQuote==="quoted"&&
               replyOverrideAudit.modelAuthored(draft)&&
               (!requiredAssessment||require("./utils/verifiedPriceReply").splitVerifiedAssessmentPriceClauses(draft,mediaLanguage,assessmentEnabled)?.hasAssessment))return true;
+            const validatePrice=value=>matchesOrdinaryPrice(value,ordinary.configured,ordinary.fullPackageTerms,ordinary.durationContext);
             const valid=ordinary.mixed
-              ?require("./utils/verifiedPricingBusinessFacts").verifyMixedPriceLocationDraft(
-                draft,locationFacts,value=>matchesOrdinaryPrice(value,ordinary.configured,ordinary.fullPackageTerms))
-              :matchesOrdinaryPrice(draft,ordinary.configured,ordinary.fullPackageTerms);
+              ?businessFacts.verifyMixedPriceLocationDraft(draft,locationFacts,validatePrice)
+              :ordinary.mixedHours?businessFacts.verifyMixedPriceAdditionalDraft(draft,value=>verifyBusinessHoursDraft(value,hoursFacts,{allowNeutralCourtesy:true}),validatePrice)
+              :ordinary.guidance?businessFacts.verifyMixedPriceAdditionalDraft(draft,value=>require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(value,ordinary.guidance.answer,mediaLanguage),validatePrice)
+              :validatePrice(draft);
             return valid||priceReject(ordinary.mixed?"draft_price_location_mismatch":"draft_price_claim_mismatch");
           }
           // Non-ordinary quotes and mixed requests without a complete
           // independent contract retain their existing stricter behavior.
           if(priceDecision && (finalApprovedQuoteStatus(draft,priceDecision,quoteContext)!==expectedQuote||
               expectedQuote==="unverified"))return priceReject("draft_quote_status_mismatch");
-          if(mixedPriceLocation&&priceDecision&&locationFacts)return priceReject("mixed_contract_unavailable");
+          if(priceDecision&&(mixedPriceLocation&&locationFacts||mixedPriceHours&&hoursFacts))return priceReject("mixed_contract_unavailable");
           if(draft===reference)return true;
           if(replyOverrideAudit.correctionReasons().includes("supersededOptionalAppointmentInvite"))return false;
           const simpleQuote=priceDecision?.prices?.length &&
@@ -5007,8 +5024,31 @@ async function processIncomingMessage(
             return {wasFirstMessage,keywordReason};
           }
         }
+        // A pre-send wording rejection is not a completed answer. Reuse the
+        // durable inbound recovery worker for eligible ordinary enquiries.
+        // No provider reservation has been made and all normal ownership,
+        // expiry, safety and billing checks will run again on recovery.
+        if(typeof processingJobId!=="undefined"&&processingJobId&&!responseAttempted&&
+          !(typeof isRecovery!=="undefined"&&isRecovery)&&
+          !reviewRequired&&!reviewContinuationTextOnly&&!bookingReady&&!staffPriceConflict&&
+          !hasClinicalMediaRisk(text)&&!isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&
+          !priceDecision?.clinicalHistory&&!priceDecision?.pendingClinicalContinuation&&
+          !details?.appointmentScheduling&&!details?.appointmentProposal&&!details?.appointmentPreference&&
+          (approvedOrdinaryRequest&&livePrice||!priceDecision&&!priceQuery&&!packageQuery&&
+            (locationFacts||hoursFacts||require("./utils/customerEnquiryEvidence").hasCustomerServiceEnquiry(text)))){
+          recordPricingStage(null,"final_reply_recovery_pending","retry_pending");
+          replyOverrideAudit.note("final_reply_recovery_pending");
+          replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"retry_pending"});
+          const retryError=new Error("Final reply wording could not be safely verified before send");
+          retryError.code="AI_REPLY_FINAL_WORDING_RETRY";
+          throw retryError;
+        }
         recordPricingStage(null,"final_non_model_wording_held","held_before_send");
-        await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),"information",{unansweredOnly:true,adAttentionOnly:true});
+        // A second final wording failure is an explicit, durable review,
+        // not another cycle of model calls. Preserve the original inbound
+        // anchor and the existing Neutro non-ad notification policy.
+        const holdCategory=reviewRequired||hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)?"clinical":"information";
+        await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),holdCategory,{unansweredOnly:true,adAttentionOnly:holdCategory==="information"&&!isExplicitStaffRequest(text)});
         replyOverrideAudit.note("final_non_model_wording_held");
         replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"review_required"});
         return {wasFirstMessage,keywordReason};
@@ -5873,7 +5913,7 @@ async function processIncomingMessage(
     // or ordinary manual-only contacts through this path.
     // The eligibility helper can throw this specific error only when called
     // before an outbound reservation. The pre-send echo deferral is earlier.
-    if(processingJobId && ["AI_REPLY_ELIGIBILITY_UNAVAILABLE","AI_REPLY_PENDING_STAFF_ECHO","AI_REPLY_RECOVERY_REVIEW_UNAVAILABLE"].includes(err?.code))throw err;
+    if(processingJobId && ["AI_REPLY_ELIGIBILITY_UNAVAILABLE","AI_REPLY_PENDING_STAFF_ECHO","AI_REPLY_RECOVERY_REVIEW_UNAVAILABLE","AI_REPLY_FINAL_WORDING_RETRY"].includes(err?.code))throw err;
 
     // A manual secondary message may fail at any Inbox-media/storage stage,
     // including voice, image, video or an unexpected persistence error.

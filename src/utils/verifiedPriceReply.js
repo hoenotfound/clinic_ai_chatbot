@@ -533,6 +533,117 @@ function hasAdditionalPriceFallbackQuestion(customerText){
     RECOVERY_OR_DOWNTIME_QUESTION.test(text);
 }
 
+// Normalize only explicit elapsed-time tokens. A number alone is never
+// duration evidence; leave ranges, recovery promises and extra claims for
+// the existing factual validator. Do not normalize monetary amounts.
+function durationTokens(value){
+  const text=String(value||"").normalize("NFKC");
+  const pattern=/(?:[两兩二一三四五六七八九十]个?半小时|半小时|\d{1,2}(?:[.,]5)?\s*(?:小时|小時|hours?|hrs?|h|jam)(?:\s*(?:半|and a half|setengah|\d{1,2}\s*(?:分钟|分鐘|minutes?|mins?|minit|m)))?|\d{1,3}\s*(?:分钟|分鐘|(?:minutes?|mins?|minit|m)(?![\p{L}])))/giu;
+  return [...text.matchAll(pattern)].map(m=>{
+    const raw=m[0];let minutes;
+    const zh=raw.match(/^([两兩二一三四五六七八九十])?个?半小时$/u);
+    if(zh){const nums={两:2,兩:2,二:2,一:1,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10};minutes=(nums[zh[1]]||0)*60+30;}
+    else{
+      const h=raw.match(/^(\d{1,2}(?:[.,]5)?)\s*(?:小时|小時|hours?|hrs?|h|jam)(.*)$/iu);
+      if(h){const tail=h[2].trim();minutes=Number(h[1].replace(",","."))*60+(tail?/^(?:半|and a half|setengah)$/iu.test(tail)?30:Number(tail.match(/^\d+/u)?.[0]):0);}
+      else minutes=Number(raw.match(/^\d+/u)?.[0]);
+    }
+    return {raw,index:m.index,minutes};
+  });
+}
+// Check the duration against its own approved option, then normalize only
+// that fact for the existing strict money/claim validator. No title or
+// unrelated content is supplied by this transformation.
+function normalizeVerifiedDurationDraft(value,context){
+  if(!context)return null;
+  let text=String(value||"").normalize("NFKC");
+  if(context.requiredTitles?.length){
+    const seen=new Set();
+    const pieces=text.split(/(\r?\n|[;；。])/u);
+    for(let i=0;i<pieces.length;i+=2){
+      const line=pieces[i],tokens=durationTokens(line);
+      if(!tokens.length)continue;
+      const named=context.requiredTitles.filter(p=>line.toLowerCase().includes(p.name.toLowerCase()));
+      if(named.length!==1||tokens.length!==1||seen.has(named[0].name))return null;
+      const expected=durationTokens(named[0].title);
+      if(expected.length!==1||tokens[0].minutes!==expected[0].minutes)return null;
+      seen.add(named[0].name);
+      pieces[i]=line.replace(tokens[0].raw,expected[0].raw);
+    }
+    return seen.size===context.requiredTitles.length?pieces.join(""):null;
+  }
+  if(context.durationAnswer){
+    const expected=durationTokens(context.durationAnswer),actual=durationTokens(text);
+    if(expected.length!==1||actual.length!==1||actual[0].minutes!==expected[0].minutes)return null;
+    return text.replace(actual[0].raw,expected[0].raw);
+  }
+  return null;
+}
+
+// A verified quote can also answer a duration question when the selected
+// offer has exact duration facts. Classify only a price + duration turn;
+// any third question or unclear time-to-results / recovery question stays
+// on the ordinary model correction and durable recovery path.
+function verifiedPriceDurationContext({customerText,decision,services=[],serviceAliases=[],language="zh"}={}){
+  const prices=decision?.prices;
+  if(!decision?.treatment||!Array.isArray(prices)||!prices.length||
+    !hasExplicitPriceRequest(customerText,{treatment:decision.treatment})||
+    hasClinicalMediaRisk(customerText)||RECOVERY_OR_DOWNTIME_QUESTION.test(String(customerText||"")))return null;
+  const courtesy=/^(?:hi|hello|hey|hai|helo|嗨|哈咯|您好|你好|请问|請問|please|pls|thanks?|thank you|谢谢(?:你|您)?|謝謝(?:你|您)?|terima kasih|tolong)[\s.!?。！？，😊🙏~～]*$/iu;
+  const clauses=String(customerText||"").normalize("NFKC")
+    .split(/[，,;；。?？!！\n]+|(?:和|以及)|\b(?:and|dan)\b/iu).map(x=>x.trim()).filter(x=>x&&!courtesy.test(x));
+  if(clauses.length!==2)return null;
+  const enquiry=require("./customerEnquiryEvidence");
+  const priceOnly=x=>enquiry.isStandalonePriceQuestion(x)||enquiry.isGenericChineseFeeQuestion(x)||
+    enquiry.isGenericEnglishAmountQuestion(x)||/^(?:berapa|brapa|brp)\s+(?:caj|harga|kos)(?:\s+ya)?$/iu.test(x);
+  const labels=[decision.treatment,localizedPriceServiceName(decision.treatment,language),
+    ...serviceAliases.filter(a=>a?.officialService===decision.treatment).map(a=>a.alias)]
+    .filter(Boolean).map(x=>String(x).normalize("NFKC").toLowerCase().replace(/\s+/gu,""));
+  const knownLabel=x=>labels.includes(x.trim().toLowerCase().replace(/\s+/gu,""));
+  const durationOnly=x=>{
+    if(/^(?:how\s+long(?:\s+(?:does\s+it\s+take|is\s+(?:the\s+)?(?:treatment|session)))?|(?:what\s+is\s+the\s+)?(?:treatment|session)\s+duration|berapa\s+lama(?:\s+(?:rawatan|sesi))?|tempoh\s+rawatan)$/iu.test(x))return true;
+    const match=x.match(/^(.*?)(?:多久|多长时间|多長時間)$/u);
+    if(!match)return false;
+    const prefix=match[1].trim().replace(/^(?:请问|請問|想问|想問|想了解|了解一下)\s*/u,"")
+      .replace(/(?:大概|大约|大約|会|會|需要|要|需)+$/u,"").trim();
+    if(!prefix||/^(?:做|护理|護理|疗程|療程|调理|調理|一次|单次|單次)$/u.test(prefix))return true;
+    return knownLabel(prefix)||knownLabel(prefix.replace(/^(?:进行|進行|做|调|調)/u,""));
+  };
+  const priceText=clauses.find(priceOnly),durationText=clauses.find(durationOnly);
+  if(!priceText||!durationText||priceText===durationText)return null;
+  const named=prices.every(p=>p.name!=="Main offer");
+  if(named){
+    // Exact current configured titles already carry the package-specific
+    // duration; do not substitute a service's shorter standalone duration.
+    if(!prices.every(p=>{const tokens=durationTokens(p.title);return tokens.length===1&&Number.isSafeInteger(tokens[0].minutes)&&tokens[0].minutes>0&&tokens[0].minutes<=720;}))return null;
+    return {priceText,durationAnswer:null,requiredTitles:prices.map(p=>({name:p.name,title:localizedPricePackageTitle(p.title,String(language).toLowerCase())}))};
+  }
+  const durationAnswer=configuredDurationAnswer("疗程多久",services.find(s=>s.name===decision.treatment),language,prices);
+  return durationAnswer?{priceText,durationAnswer,requiredTitles:[]}:null;
+}
+
+// Reuse the approved price scope; only split a complete, independently
+// recognizable second question. Do not infer any clinical or sales authority.
+function verifiedPriceGuidanceContext(customerText,language="zh"){
+  const text=String(customerText||"").normalize("NFKC");
+  if(hasClinicalMediaRisk(text))return null;
+  const clauses=text.split(/[，,;；。?？!！\n]+|(?:和|以及)|\b(?:and|dan)\b/iu).map(x=>x.trim()).filter(Boolean);
+  if(clauses.length!==2)return null;
+  const evidence=require("./customerEnquiryEvidence");
+  const priceOnly=x=>evidence.isStandalonePriceQuestion(x)||evidence.isGenericChineseFeeQuestion(x)||
+    evidence.isGenericEnglishAmountQuestion(x)||/^(?:berapa|brapa|brp)\s+(?:caj|harga|kos)$/iu.test(x);
+  const priceText=clauses.find(priceOnly),other=clauses.find(x=>x!==priceText);
+  if(!priceText||!other)return null;
+  const session=/^(?:(?:要|需要|通常|大概|一般)*\s*(?:做)?\s*(?:几|幾|多少)\s*次(?:呢|呀|吗|嗎)?|how many (?:sessions|treatments)(?: (?:do i need|are needed))?|berapa (?:kali|sesi)(?: perlu)?)$/iu;
+  const effectiveness=/^(?:效果(?:好不好|好吗|好嗎|如何|怎么样|怎麼樣)|(?:真的)?有效(?:吗|嗎)?|is it effective|does it work|how effective is it|berkesan tak|adakah ia berkesan)$/iu;
+  if(session.test(other))return {priceText,answer:safeNonPriceExplanation(other,"",language)};
+  if(effectiveness.test(other)){
+    const locale=String(language).toLowerCase();
+    return {priceText,answer:locale.startsWith("en")?"Results vary by individual; the practitioner can assess suitability and explain realistic expectations.":locale.startsWith("ms")?"Hasil berbeza mengikut individu; pengamal boleh menilai kesesuaian dan menerangkan jangkaan yang realistik.":"效果因人而异，中医师可以先评估是否适合，再说明合理的护理预期。"};
+  }
+  return null;
+}
+
 // Match complete MYR amounts, not a substring of another amount. This only
 // identifies a quoted fact AFTER independent commercial authorization.
 // Recheck the exact approved amounts and package conditions using the
@@ -670,7 +781,7 @@ const neutralPackageChoiceLine=/^(?:你可以看看哪个配套比较适合你|�
 // A named-package quote may paraphrase verified facts, not introduce new
 // promises. Reuse the money parser and configured package identities; do not
 // compare the entire reply to the formatter or authorize a new package.
-function preserveVerifiedPackageQuote({reply,decision,promotions=[],language="zh",firstTrialQuote=false,now=Date.now()}={}){
+function preserveVerifiedPackageQuote({reply,decision,promotions=[],language="zh",firstTrialQuote=false,now=Date.now(),durationContext=null}={}){
   const original=String(reply||"").trim(),prices=decision?.prices||[];
   if(!original||original.length>600||!prices.length||prices.length>4||
     prices.some(p=>p.name==="Main offer"||p.sessionsIncluded!=null)||
@@ -704,8 +815,16 @@ function preserveVerifiedPackageQuote({reply,decision,promotions=[],language="zh
       const title=normalizeMoneyText(localizedPricePackageTitle(p.title||"",String(language).toLowerCase()));
       const originalTitle=normalizeMoneyText(p.title||"");
       const titleMatch=[title,originalTitle].find(v=>v&&line.includes(v));
+      // A price+duration answer may state the independently verified duration
+      // without repeating a marketing title. Explicit package menus still
+      // require their configured descriptions.
       if(p.title&&(decision.type==="package_options"||decision.source==="numbered_price_menu")&&!titleMatch)return null;
       if(titleMatch)residual=residual.replace(titleMatch," ");
+      else if(durationContext?.requiredTitles?.length){
+        const expected=durationContext.requiredTitles.find(q=>q.name===p.name),tokens=durationTokens(line);
+        if(!expected||tokens.length!==1||tokens[0].minutes!==durationTokens(expected.title)[0]?.minutes)return null;
+        residual=residual.replace(tokens[0].raw," ");
+      }
       residual=residual.replace(normalizeMoneyText(p.name)," ");
       for(const claim of claims)residual=residual.replace(claim.raw," ");
       // Remove role labels only on a verified priced line. Unknown claims,
@@ -1353,4 +1472,4 @@ function guardUnfulfilledPriceQuote(reply,language="zh",{validateMediaPromise=fa
   return {...quote,mediaChanged:media.changed,afterMediaReply};
 }
 
-module.exports = { verifiedPendingPriceAcknowledgment, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, splitVerifiedAssessmentPriceClauses, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, hasAdditionalPriceFallbackQuestion, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, preserveVerifiedPackageQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
+module.exports = { verifiedPendingPriceAcknowledgment, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, splitVerifiedAssessmentPriceClauses, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, hasAdditionalPriceFallbackQuestion, verifiedPriceDurationContext, normalizeVerifiedDurationDraft, verifiedPriceGuidanceContext, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, preserveVerifiedPackageQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
