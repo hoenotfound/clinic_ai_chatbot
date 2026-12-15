@@ -14,9 +14,9 @@ test("important manual-only secondary inquiries flag staff without enabling AI",
  ]) assert.ok(manualOnlySecondaryAttention(text),text);
  assert.equal(manualOnlySecondaryAttention("Any slot this afternoon? I think i hurt my lower back😅").kind,"health");
 });
-test("ordinary greetings and campaign texts do not trigger manual-only staff alerts",()=>{
+test("ordinary greetings and consent-only texts do not trigger manual-only staff alerts",()=>{
  for(const text of ["Hi","ok","thanks dear","👍","I am considering",
-  "Hi～我对 Neutro Sense TCM 骨盆调理有兴趣，可以跟进我，有优惠也发我看看 😊",
+  "可以跟进我，有优惠也发我看看 😊",
  ])assert.equal(manualOnlySecondaryAttention(text),null,text);
 });
 test("server keeps manual-only contacts out of AI and checks staff before alerting",()=>{
@@ -65,7 +65,9 @@ test("production regressions and broader administrative requests surface staff a
   ["Thanks dear","none"],
   ["Stop sending promotions","none"],
   ["👍","none"],
-  ["Hi～我对 Neutro Sense TCM 骨盆调理有兴趣，可以跟进我，有优惠也发我看看 😊","none"],
+  ["Hi～我对 Neutro Sense TCM 骨盆调理有兴趣，可以跟进我，有优惠也发我看看 😊","enquiry"],
+  ["Hi～我对 Neutro Sense TCM 黄金脉冲技术有兴趣，可以跟进我，有优惠也发我看看 😊","enquiry"],
+  ["可以跟进我，有优惠也发我看看 😊","none"],
  ];
  for(const [text,kind] of cases)assert.equal(manualOnlySecondaryAttention(text,{receivedAt:at})?.kind||"none",kind,text);
 });

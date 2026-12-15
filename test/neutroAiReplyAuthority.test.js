@@ -1008,7 +1008,7 @@ test("AI-owned appointment facts detect real conflicts without generating replac
 
 test("appointment correction is bounded and happens before accepting model intent",()=>{
  const source=require("node:fs").readFileSync(require.resolve("../src/server.js"),"utf8");
- const before=source.indexOf("const rawAiReply = await modelGetReply");
+ const before=source.indexOf("rawAiReply = await modelGetReply");
  const correction=source.indexOf("appointmentReplyCorrection:true",before);
  const accepted=source.indexOf("const salesState = salesFollowUpIntent",before);
  assert.ok(before>0&&before<correction&&correction<accepted);
@@ -1270,6 +1270,19 @@ test("actual server final wording boundary holds backend output and never bypass
  const failed=await run();
  assert.equal(failed.reviews,1);assert.equal(failed.result.reply,undefined);
  assert.deepEqual(failed.pricingStages,[[null,"final_non_model_wording_held","held_before_send"]]);
+ // A standalone price enquiry with no verified treatment can still receive
+ // the already validated, amount-free question after provider failure.
+ for(const mode of ["observe","enabled"]){
+   const clarification="Which treatment would you like the price for?";
+   const recovered=await run({mode,referenceOverride:clarification});
+   assert.equal(recovered.result.reply,clarification);
+   assert.equal(recovered.reviews,0);
+   const unsafe=await run({mode,referenceOverride:clarification,unsafe:true});
+   assert.equal(unsafe.result.reply,undefined);
+   const takenOver=await run({mode,referenceOverride:clarification,takeover:true});
+   assert.equal(takenOver.result.reply,undefined);
+ }
+
  for(const mode of ["observe","enabled"]){
    const closed=await run({closedTurn:true,mode});
    assert.equal(closed.ctx.optionalClosedTurn,true);
@@ -1939,4 +1952,49 @@ test("routine assessment remains distinct from standalone offers across clinic l
    assert.equal(isVerifiedRoutineAssessmentStep({role:"assistant",content,pricingDeliveredBotMessage:true},candidates),false,content);
  }
  assert.equal(isSeparateAssessmentOffer("中医师会先帮你做一个1对1的体态评估+入门体验，了解你的体态和困扰，再看适合怎样调理 ❤️"),false);
+});
+
+test("initial model failure uses one shared-budget retry before accepting any reply",async()=>{
+ const fs=require("node:fs"),vm=require("node:vm");
+ const {createReplyOverrideAudit}=require("../src/utils/neutroAiReplyAuthority");
+ const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=source.indexOf("        let rawAiReply;");
+ const end=source.indexOf("        let parsedReply = parseAiReplyResult(rawAiReply);",start);
+ assert.ok(start>0&&end>start);
+ const block=source.slice(start,end);
+ const transient=Object.assign(new Error("timed out"),{code:"AI_TIMEOUT"});
+ const permanent=Object.assign(new Error("permission denied"),{code:"INVALID_API_KEY"});
+ const history=[{role:"user",content:"How much?"}],options={pricingIntentMode:"enabled"};
+ async function run({firstError=transient,secondError=null,staff=false,cancelled=false,unsafe=false,legacy=false,urgent=false,success=false}={}){
+   let calls=0,ownerChecks=0;
+   const audit=createReplyOverrideAudit(()=>{});
+   const reply={structured:true,outcome:"normal",text:"Which treatment?"};
+   const modelGetReply=audit.wrapModel(async(h,o)=>{
+     assert.equal(h,history);assert.equal(o,options);
+     calls++;
+     if(calls===1&&!success)throw firstError;
+     if(calls===2&&secondError)throw secondError;
+     return reply;
+   },x=>x,{maxCalls:2});
+   const context={modelGetReply,modelReplyHistory:history,replyOptions:options,
+     naturalReplyAuthority:!legacy,ai:{isRecoverableAiReplyFailure:e=>e.code==="AI_TIMEOUT"},
+     keywordReason:null,urgentSafety:urgent,marketingStopQuestion:false,hasClinicalMediaRisk:()=>unsafe,
+     isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,text:"How much?",
+     canSendAutomatedReply:()=>!cancelled,contact:{id:1},channel:"whatsapp",from:"test",
+     savedInbound:{id:2},wasFirstMessage:false,replyOverrideAudit:audit,
+     getAiOwnedContact:async(c,o)=>{ownerChecks++;assert.equal(o.inboundMessageId,2);return staff?null:c;}};
+   let result,error;
+   try{result=await vm.runInNewContext("(async()=>{"+block+"\nreturn rawAiReply;})()",context);}catch(e){error=e;}
+   return {calls,ownerChecks,result,error,audit,reply};
+ }
+ const recovered=await run();
+ assert.ifError(recovered.error);
+ assert.equal(recovered.result,recovered.reply);assert.equal(recovered.calls,2);assert.equal(recovered.ownerChecks,1);
+ assert.equal(recovered.audit.modelCallCount(),2);assert.equal(recovered.audit.modelAuthored("Which treatment?"),false);
+ for(const patch of [{firstError:permanent},{unsafe:true},{legacy:true},{urgent:true},{cancelled:true}]){
+   const held=await run(patch);assert.ok(held.error);assert.equal(held.calls,1);assert.equal(held.ownerChecks,0);
+ }
+ const takeover=await run({staff:true});assert.equal(takeover.calls,1);assert.equal(takeover.ownerChecks,1);assert.equal(takeover.result.wasFirstMessage,false);
+ const failed=await run({secondError:transient});assert.equal(failed.error,transient);assert.equal(failed.calls,2);
+ const ordinary=await run({success:true});assert.ifError(ordinary.error);assert.equal(ordinary.result,ordinary.reply);assert.equal(ordinary.calls,1);assert.equal(ordinary.ownerChecks,0);
 });

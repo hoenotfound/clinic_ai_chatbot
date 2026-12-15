@@ -621,8 +621,8 @@ test("substantive wording correction reserves usable fallback time without chang
  const normal=getAiReplyPolicy({});
  assert.deepEqual(getBoundedReplyPolicy(normal,{}),normal);
  const corrected=getBoundedReplyPolicy(normal,{replyCorrectionContext:{reasons:["ensureVerifiedPriceReply"]}});
- assert.deepEqual(corrected,{globalBudgetMs:12000,fallbackProviderReserveMs:5500});
- assert.equal(computeProviderBudgetMs(corrected.globalBudgetMs,true,corrected.fallbackProviderReserveMs),6500);
+ assert.deepEqual(corrected,{globalBudgetMs:18000,fallbackProviderReserveMs:9000});
+ assert.equal(computeProviderBudgetMs(corrected.globalBudgetMs,true,corrected.fallbackProviderReserveMs),9000);
  for(const budget of [1000,4000,8000,9000,12000,30000])for(const reserve of [0,500,1500,10000]){
    const normal={globalBudgetMs:budget,fallbackProviderReserveMs:reserve};
    const old=getBoundedReplyPolicy(normal,{neutralReplyKind:"greeting"});
@@ -634,7 +634,7 @@ test("substantive wording correction reserves usable fallback time without chang
  const shorter={globalBudgetMs:4000,fallbackProviderReserveMs:800};
  assert.deepEqual(getBoundedReplyPolicy(shorter,{replyCorrectionContext:{}}),shorter);
  const noReserve={globalBudgetMs:30000,fallbackProviderReserveMs:0};
- assert.deepEqual(getBoundedReplyPolicy(noReserve,{replyCorrectionContext:{}}),{globalBudgetMs:12000,fallbackProviderReserveMs:0});
+ assert.deepEqual(getBoundedReplyPolicy(noReserve,{replyCorrectionContext:{}}),{globalBudgetMs:18000,fallbackProviderReserveMs:0});
 });
 
 
@@ -649,6 +649,6 @@ test("actual correction routing preserves the original Gemini window and extends
    calls.push(["claude",control.timeoutMs]);return VALID_REPLY;
  },async()=>{
    assert.equal(await getReplyWithEnv([],{...testReplyOptions,replyCorrectionContext:{reasons:["ensureVerifiedPriceReply"]}},env,{clock:()=>now}),VALID_REPLY);
-   assert.deepEqual(calls,["gemini-3.8-flash","gemini-3.5-flash-lite",["claude",5500]]);
+   assert.deepEqual(calls,["gemini-3.8-flash","gemini-3.5-flash-lite",["claude",11500]]);
  });
 });
