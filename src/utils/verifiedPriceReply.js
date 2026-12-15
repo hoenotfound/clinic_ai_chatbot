@@ -622,6 +622,28 @@ function verifiedPriceDurationContext({customerText,decision,services=[],service
   return durationAnswer?{priceText,durationAnswer,requiredTitles:[]}:null;
 }
 
+// Reuse the approved price scope; only split a complete, independently
+// recognizable second question. Do not infer any clinical or sales authority.
+function verifiedPriceGuidanceContext(customerText,language="zh"){
+  const text=String(customerText||"").normalize("NFKC");
+  if(hasClinicalMediaRisk(text))return null;
+  const clauses=text.split(/[，,;；。?？!！\n]+|(?:和|以及)|\b(?:and|dan)\b/iu).map(x=>x.trim()).filter(Boolean);
+  if(clauses.length!==2)return null;
+  const evidence=require("./customerEnquiryEvidence");
+  const priceOnly=x=>evidence.isStandalonePriceQuestion(x)||evidence.isGenericChineseFeeQuestion(x)||
+    evidence.isGenericEnglishAmountQuestion(x)||/^(?:berapa|brapa|brp)\s+(?:caj|harga|kos)$/iu.test(x);
+  const priceText=clauses.find(priceOnly),other=clauses.find(x=>x!==priceText);
+  if(!priceText||!other)return null;
+  const session=/^(?:(?:要|需要|通常|大概|一般)*\s*(?:做)?\s*(?:几|幾|多少)\s*次(?:呢|呀|吗|嗎)?|how many (?:sessions|treatments)(?: (?:do i need|are needed))?|berapa (?:kali|sesi)(?: perlu)?)$/iu;
+  const effectiveness=/^(?:效果(?:好不好|好吗|好嗎|如何|怎么样|怎麼樣)|(?:真的)?有效(?:吗|嗎)?|is it effective|does it work|how effective is it|berkesan tak|adakah ia berkesan)$/iu;
+  if(session.test(other))return {priceText,answer:safeNonPriceExplanation(other,"",language)};
+  if(effectiveness.test(other)){
+    const locale=String(language).toLowerCase();
+    return {priceText,answer:locale.startsWith("en")?"Results vary by individual; the practitioner can assess suitability and explain realistic expectations.":locale.startsWith("ms")?"Hasil berbeza mengikut individu; pengamal boleh menilai kesesuaian dan menerangkan jangkaan yang realistik.":"效果因人而异，中医师可以先评估是否适合，再说明合理的护理预期。"};
+  }
+  return null;
+}
+
 // Match complete MYR amounts, not a substring of another amount. This only
 // identifies a quoted fact AFTER independent commercial authorization.
 // Recheck the exact approved amounts and package conditions using the
@@ -1450,4 +1472,4 @@ function guardUnfulfilledPriceQuote(reply,language="zh",{validateMediaPromise=fa
   return {...quote,mediaChanged:media.changed,afterMediaReply};
 }
 
-module.exports = { verifiedPendingPriceAcknowledgment, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, splitVerifiedAssessmentPriceClauses, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, hasAdditionalPriceFallbackQuestion, verifiedPriceDurationContext, normalizeVerifiedDurationDraft, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, preserveVerifiedPackageQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
+module.exports = { verifiedPendingPriceAcknowledgment, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, splitVerifiedAssessmentPriceClauses, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, hasAdditionalPriceFallbackQuestion, verifiedPriceDurationContext, normalizeVerifiedDurationDraft, verifiedPriceGuidanceContext, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, preserveVerifiedPackageQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
