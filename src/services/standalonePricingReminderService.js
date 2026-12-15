@@ -31,8 +31,7 @@ function settings(env=process.env,config=clinicConfig){
   if(env[FLAG]!=="true" ||
       !/^neutro\s+sense\b/i.test(String(config.businessName||config.clinicName||"")) ||
       !Number.isFinite(Date.parse(env[ACTIVATION])) ||
-      config.automatedFollowUp?.enabled!==true ||
-      config.automatedFollowUp?.pricingReminder?.enabled===true)return null;
+      config.automatedFollowUp?.enabled!==true)return null;
   const senderKeys=[];
   if(env.NEUTRO_STANDALONE_PRICING_PRIMARY_ENABLED==="true")senderKeys.push(PRIMARY);
   if(env.NEUTRO_STANDALONE_PRICING_SECONDARY_ENABLED==="true")senderKeys.push(SECONDARY);
@@ -75,6 +74,11 @@ function resolveRecentPricingTreatment(candidate,customerTexts,config=clinicConf
 
   let chosen=named.size===1?[...named][0]:null;
   if(!chosen){
+    if(candidate.verified_treatment_status==='ambiguous')return {service:null,reason:'ambiguous_customer_selection'};
+    if(candidate.verified_treatment_status==='selected' && candidate.verified_treatment_name){
+      const verified=normalizeServiceText(candidate.verified_treatment_name);
+      if(services.some(service=>normalizeServiceText(service.name)===verified))return {service:verified,reason:null};
+    }
     if(candidate.ad_treatment_source==="conflict")return {service:null,reason:"conflicting_ad_treatment"};
     // Verified exact ad metadata outranks the original (possibly misleading)
     // headline. Customer wording above still takes precedence over both.
@@ -223,6 +227,7 @@ async function dispatch(candidate,offer,options,row,allOffers){
   const result=await secondaryDispatch.sendSecondaryStaffText({
     contact,messageId:row.id,text:sendCaption,
     origin:"ai_media",anchorMessageId:candidate.inbound_id,preSendCheck,
+    standalonePricingReminder:true,
     dispatchTransport:async transport=>{
       // A failed /media upload or local validation is not a /messages
       // request. Use the dispatcher's existing proven-unsent contract.
@@ -364,7 +369,7 @@ async function reviewUnknownSecondaryBillingHoldsOnce(nowMs=Date.now()){
     unknownHoldReviewInFlight=false;
   }
 }
-async function runOnce(now=new Date(),{contactIds}={}){
+async function runOnce(now=new Date(),{contactIds,pricingPriorityContacts}={}){
   const options=settings();
   if(!options)return null;
   // Surface existing unknown billing states even while quiet hours prevent
@@ -382,6 +387,18 @@ async function runOnce(now=new Date(),{contactIds}={}){
     const date=new Date(timestamp);
     if(!nextDue || date<nextDue)nextDue=date;
   };
+  // Reserve due/near-due price slots against optional consent in this sweep.
+  // Keep ordinary earlier follow-ups unchanged and do not reserve unverified
+  // or already quoted offers. No additional candidate scan is necessary.
+  if(pricingPriorityContacts){
+    for(const candidate of candidates){
+      const due=dueAt(candidate,options.quietHours);
+      if(due && beforeEnd(candidate,now) &&
+         due.getTime()<=new Date(now).getTime()+45*60000 &&
+         select(candidate,options).offers?.length)
+        pricingPriorityContacts.add(Number(candidate.contact_id));
+    }
+  }
   for(const candidate of candidates){
     const due=dueAt(candidate,options.quietHours);
     if(!due){
@@ -391,13 +408,17 @@ async function runOnce(now=new Date(),{contactIds}={}){
     }
     if(!beforeEnd(candidate,now)){
       for(const row of await repo.cancelExpiredTiming([candidate.contact_id],candidate.inbound_id))publish(row);
+      await repo.recordDecision(candidate,"expired_before_dispatch").catch(()=>{});
       continue;
     }
     const retryAt=Date.parse(candidate.next_preflight_retry_at||"");
     if(Number.isFinite(retryAt) && retryAt>new Date(now).getTime()){
       const next=new Date(Math.max(due.getTime(),retryAt));
       if(beforeEnd(candidate,next))track(next.toISOString());
-      else for(const row of await repo.cancelExpiredTiming([candidate.contact_id],candidate.inbound_id))publish(row);
+      else {
+        for(const row of await repo.cancelExpiredTiming([candidate.contact_id],candidate.inbound_id))publish(row);
+        await repo.recordDecision(candidate,"retry_window_expired").catch(()=>{});
+      }
       continue;
     }
     if(due.getTime()>new Date(now).getTime()){
@@ -424,7 +445,10 @@ async function runOnce(now=new Date(),{contactIds}={}){
     // still verify current promotions, recipient and follow-up state.
     let sentForCandidate=0;
     for(const offer of selected.offers){
-      if(!beforeEnd(candidate))break;
+      if(!beforeEnd(candidate)){
+        await repo.recordDecision(candidate,"expired_before_package:"+offer.packageName).catch(()=>{});
+        break;
+      }
       const result=await sendOne(candidate,offer,options,selected.offers);
       if(result.sent){sends++;sentForCandidate++;continue;}
       if(result.nextAt)track(result.nextAt);

@@ -57,7 +57,12 @@ SELECT
    COALESCE((SELECT MAX(price.whatsapp_accepted_at) FROM messages price
      WHERE price.contact_id=c.id AND price.pricing_reminder_anchor_id=anchor.id
        AND price.whatsapp_message_id IS NOT NULL),
-     final.whatsapp_accepted_at) + interval '5 minutes') AS due_at
+     final.whatsapp_accepted_at) + interval '5 minutes',
+   COALESCE((SELECT MAX(COALESCE(standalone.whatsapp_accepted_at,standalone.created_at)) + interval '45 minutes'
+     FROM messages standalone WHERE standalone.pricing_reminder_anchor_id=inbound.id
+       AND standalone.contact_id=c.id AND standalone.whatsapp_message_id IS NOT NULL
+       AND standalone.delivery_status IN ('pending','sent','delivered','read')),
+     final.whatsapp_accepted_at)) AS due_at
 ${contactOnly ? "FROM contacts c" : "FROM consent_seed seed\nJOIN contacts c ON c.id=seed.contact_id"}
 JOIN LATERAL (
  SELECT m.id,m.created_at,COALESCE(m.source_created_at,m.created_at) AS source_at
@@ -123,6 +128,9 @@ WHERE ${contactOnly ? "c.id=$6 AND " : ""}c.channel='whatsapp' AND c.whatsapp_nu
  AND NOT EXISTS(SELECT 1 FROM messages price
   WHERE price.contact_id=c.id AND price.pricing_reminder_anchor_id=anchor.id
     AND (price.whatsapp_message_id IS NULL OR price.delivery_status IN ('unknown','failed','cancelled')))
+ AND NOT EXISTS(SELECT 1 FROM messages standalone
+   WHERE standalone.pricing_reminder_anchor_id=inbound.id AND standalone.contact_id=c.id
+     AND standalone.delivery_status='unknown')
  AND (NOT $4::boolean OR anchor.created_at<$5::timestamptz OR EXISTS(
    SELECT 1 FROM pricing_reminder_decisions decision WHERE decision.anchor_id=anchor.id
  ) OR EXISTS(SELECT 1 FROM pricing_reminder_batch_completions completed
@@ -131,7 +139,12 @@ WHERE ${contactOnly ? "c.id=$6 AND " : ""}c.channel='whatsapp' AND c.whatsapp_nu
    COALESCE((SELECT MAX(price.whatsapp_accepted_at) FROM messages price
      WHERE price.contact_id=c.id AND price.pricing_reminder_anchor_id=anchor.id
        AND price.whatsapp_message_id IS NOT NULL),
-     final.whatsapp_accepted_at) + interval '5 minutes') < inbound.source_at + interval '23 hours 50 minutes'
+     final.whatsapp_accepted_at) + interval '5 minutes',
+   COALESCE((SELECT MAX(COALESCE(standalone.whatsapp_accepted_at,standalone.created_at)) + interval '45 minutes'
+     FROM messages standalone WHERE standalone.pricing_reminder_anchor_id=inbound.id
+       AND standalone.contact_id=c.id AND standalone.whatsapp_message_id IS NOT NULL
+       AND standalone.delivery_status IN ('pending','sent','delivered','read')),
+     final.whatsapp_accepted_at)) < inbound.source_at + interval '23 hours 50 minutes'
 ORDER BY due_at,contact_id
 LIMIT 200
 `;
@@ -292,6 +305,13 @@ async function stillEligible(claimed, { activatedAt, triggerMode, pricingEnabled
           SELECT 1 FROM pricing_reminder_decisions decision WHERE decision.anchor_id=p.anchor_id
         ) OR EXISTS(SELECT 1 FROM pricing_reminder_batch_completions completed
            WHERE completed.anchor_id=p.anchor_id AND completed.contact_id=p.contact_id))
+        AND NOT EXISTS(SELECT 1 FROM messages standalone
+          WHERE standalone.pricing_reminder_anchor_id=latest.id
+            AND standalone.contact_id=c.id AND (
+              standalone.delivery_status='unknown'
+              OR (standalone.whatsapp_message_id IS NOT NULL
+                AND standalone.delivery_status IN ('pending','sent','delivered','read')
+                AND now()<COALESCE(standalone.whatsapp_accepted_at,standalone.created_at)+interval '45 minutes')))
         AND now() >= GREATEST(
           (SELECT MAX(third.whatsapp_accepted_at)+interval '${DUE_AFTER_THIRD_MINUTES} minutes'
            FROM messages third WHERE third.automated_follow_up_for_message_id=p.anchor_id

@@ -29,7 +29,7 @@ function liveEnabled(settings) {
 }
 function pricingCoordination(settings) {
   const pricing=settings?.pricingReminder;
-  const active=pricing?.enabled===true &&
+  const active=!/^Neutro\s+Sense\b/iu.test(String(clinicConfig.businessName||clinicConfig.clinicName||"")) && pricing?.enabled===true &&
     clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled!==true &&
     Number.isFinite(Date.parse(pricing?.activatedAt));
   return { pricingEnabled:active, pricingActivation:active?pricing.activatedAt:null };
@@ -127,7 +127,7 @@ async function sendOne(candidate,settings,now=new Date()) {
   return status==="accepted";
 }
 
-async function runFinalConsentPrompts(settings,now=new Date(),{contactIds}={}) {
+async function runFinalConsentPrompts(settings,now=new Date(),{contactIds,pricingPriorityContacts}={}) {
   if (settings?.consentRequest?.enabled!==true || settings.steps.length<3 ||
       !activationCutoff(settings)) return null;
   const candidates=await repo.listCandidates({
@@ -142,6 +142,13 @@ async function runFinalConsentPrompts(settings,now=new Date(),{contactIds}={}) {
       if (!next || due<Date.parse(next)) next=new Date(due).toISOString();
       // Database is sorted by due date.
       break;
+    }
+    if(pricingPriorityContacts?.has(Number(candidate.contact_id))){
+      // Retry after the pricing lane has completed or lost eligibility.
+      // The existing expiry and quiet-hours gates still apply.
+      const later=new Date(new Date(now).getTime()+15*60000).toISOString();
+      if(!next||Date.parse(later)<Date.parse(next))next=later;
+      continue;
     }
     try {
       const outcome=await sendOne(candidate,settings,now);

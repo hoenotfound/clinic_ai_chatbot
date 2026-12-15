@@ -713,7 +713,7 @@ function followUpTargetedServiceNames(value) {
   );
 }
 
-function prepareAutomatedFollowUpConfig(requested, current) {
+function prepareAutomatedFollowUpConfig(requested, current, { retireLegacyPricing = false } = {}) {
   if (!isPlainObject(requested)) return null;
 
   const enabled = requested.enabled;
@@ -846,7 +846,7 @@ function prepareAutomatedFollowUpConfig(requested, current) {
     (current?.pricingReminder?.enableSocialChannels === true);
   // Assessment-first never queues unsolicited reminder graphics, including
   // when older browsers re-submit a stale enabled checkbox.
-  const pricingEnabled = assessmentFirstPricingEnabled
+  const pricingEnabled = (assessmentFirstPricingEnabled || retireLegacyPricing)
     ? false
     : requestedPricing === undefined
       ? current?.pricingReminder?.enabled === true
@@ -1026,7 +1026,8 @@ function prepareConfigUpdatePayload(input, currentConfig = configRepo.getConfig(
   if (Object.prototype.hasOwnProperty.call(updates, "automatedFollowUp")) {
     const prepared = prepareAutomatedFollowUpConfig(
       updates.automatedFollowUp,
-      currentConfig.automatedFollowUp
+      currentConfig.automatedFollowUp,
+      { retireLegacyPricing: /^Neutro\s+Sense\b/iu.test(String(currentConfig.businessName || currentConfig.clinicName || "")) }
     );
     if (!prepared) {
       return {
@@ -1415,6 +1416,20 @@ router.post("/automated-follow-up/free-only-reconcile", async (req, res) => {
 // Template configuration is scoped to the authenticated clinic deployment.
 // Reuse the same Meta catalog and media validation as Inbox. No contact data
 // or template-send permissions are needed for this read-only configuration API.
+router.get("/automated-follow-up/standalone-pricing-status", async (req,res)=>{
+  const config=configRepo.getConfig();
+  if(!/^Neutro\s+Sense\b/iu.test(String(config.businessName||config.clinicName||"")))
+    return res.status(404).json({error:"Standalone pricing is not configured for this clinic."});
+  try{
+    const active=require("../services/standalonePricingReminderService").settings(process.env,config);
+    const summary=await require("../db/standalonePricingReminderRepo").getStatusSummary();
+    res.json({enabled:Boolean(active),senderKeys:active?.senderKeys||[],
+      activatedAt:active?.activatedAt||null,...summary});
+  }catch(error){
+    res.status(503).json({error:"Standalone pricing status could not be verified."});
+  }
+});
+
 router.get("/automated-follow-up/template-catalog", async (req, res) => {
   const catalog = await whatsappTemplate.listApprovedTemplates({
     force: String(req.query.refresh || "").toLowerCase() === "true",

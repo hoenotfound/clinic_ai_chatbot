@@ -20,7 +20,9 @@ function latestAutomationSql(contact,inbound){return `
   SELECT busy.created_at AS last_automation_at,
          CASE WHEN busy.is_automated_follow_up=TRUE
                 AND busy.sent_by_username IS DISTINCT FROM 'Consent request automation'
-              THEN busy.whatsapp_template->>'slotHours' END AS last_automation_slot_hours
+              THEN COALESCE(busy.whatsapp_template->>'slotHours',
+                    CASE WHEN busy.automated_follow_up_step=3 THEN '20' END)
+          END AS last_automation_slot_hours
   FROM messages busy WHERE busy.contact_id=${contact}.id AND busy.role='assistant'
     AND busy.created_at>=${inbound}.created_at
     AND busy.whatsapp_message_id IS NOT NULL
@@ -53,6 +55,26 @@ function verifiedAdLateralSql(){return `LEFT JOIN LATERAL (
       WHERE historic.message_id=ad_inbound.id)
   ORDER BY ad_inbound.created_at DESC,ad_inbound.id DESC LIMIT 1
 ) verified_ad ON TRUE`;}
+
+// Reuse the current sender's verified customer selection, never an old CRM label.
+// Recheck exactly the same evidence at final send, including source edits.
+function verifiedTreatmentSql(){return `SELECT state.status,state.treatment_name,state.source_message_id
+ FROM whatsapp_sender_followup_treatment_state state
+ JOIN messages choice ON choice.id=state.source_message_id AND choice.contact_id=c.id
+   AND choice.role='user' AND choice.whatsapp_message_id LIKE 'wamid.%'
+   AND choice.source_created_at IS NOT NULL AND choice.whatsapp_customer_mutation IS NULL
+   AND choice.is_forwarded IS DISTINCT FROM TRUE
+ JOIN whatsapp_sender_message_context choice_ctx ON choice_ctx.message_id=choice.id
+ JOIN whatsapp_sender_conversations choice_sc ON choice_sc.id=choice_ctx.conversation_id
+   AND choice_sc.sender_id=sa.id AND choice_sc.contact_id=c.id
+   AND choice_sc.customer_wa_id=c.whatsapp_number AND choice_sc.state='bound'
+ WHERE state.sender_id=sa.id AND state.contact_id=c.id
+   AND choice.created_at>=inbound.created_at-INTERVAL '24 hours'
+   AND (choice.created_at,choice.id)<=(inbound.created_at,inbound.id)
+   AND NOT EXISTS(SELECT 1 FROM whatsapp_sender_coexistence_history_messages history
+                  WHERE history.message_id=choice.id)
+ LIMIT 1`;}
+
 function buildEligibleSql(contactIds){return `
 WITH latest_inbound AS (
   SELECT DISTINCT ON (m.contact_id)
@@ -73,6 +95,9 @@ SELECT c.id AS contact_id,c.channel,c.whatsapp_number,c.reply_language_preferenc
        verified_ad.treatment_interest AS ad_treatment_interest,
        verified_ad.origin_message_id AS ad_origin_message_id,
        verified_ad.treatment_source AS ad_treatment_source,
+       verified_choice.status AS verified_treatment_status,
+       verified_choice.treatment_name AS verified_treatment_name,
+       verified_choice.source_message_id AS verified_treatment_message_id,
        EXISTS (
          SELECT 1 FROM whatsapp_marketing_consent_events permission
          JOIN messages proof ON proof.id=permission.message_id
@@ -152,6 +177,7 @@ LEFT JOIN LATERAL (
 -- WhatsApp sender. Never infer a price from old ads, CRM first-touch data,
 -- historical coexistence imports, or an unrelated sender's ad.
 ${verifiedAdLateralSql()}
+LEFT JOIN LATERAL (${verifiedTreatmentSql()}) verified_choice ON TRUE
 WHERE c.channel='whatsapp' AND c.whatsapp_number IS NOT NULL
   ${contactIds ? 'AND c.id = ANY($3::int[])' : ''}
   AND c.mode='ai' AND c.takeover_by IS NULL
@@ -178,7 +204,7 @@ WHERE c.channel='whatsapp' AND c.whatsapp_number IS NOT NULL
     AND NOT EXISTS (
       SELECT 1 FROM whatsapp_sender_coexistence_history_messages history
       WHERE history.sender_id=sa.id AND history.message_id=inbound.id)))
-  AND NOT ${temporaryStaffConversationSql("c","inbound")}
+  AND NOT ${temporaryStaffConversationSql("c","inbound",{appointmentOnly:true})}
   -- A polite thank-you does not revoke the verified service enquiry.
   AND COALESCE(inbound.content,'') !~*
      '(不要了|不需要|没兴趣|沒興趣|not interested|stop promotions|unsubscribe|tak berminat|不要优惠|停止优惠|停止推送|停止跟进|停止跟進)'
@@ -271,6 +297,7 @@ async function stillEligible(candidate,messageId,{senderKeys,activatedAt,quietHo
       JOIN messages inbound ON inbound.id=$2 AND inbound.contact_id=c.id
       LEFT JOIN LATERAL (${latestAutomationSql("c","inbound")}) automation ON TRUE
       ${verifiedAdLateralSql()}
+      LEFT JOIN LATERAL (${verifiedTreatmentSql()}) verified_choice ON TRUE
       WHERE outbound.id=$1 AND outbound.contact_id=$3
         AND outbound.pricing_reminder_anchor_id=inbound.id
         AND outbound.whatsapp_message_id IS NULL
@@ -320,6 +347,9 @@ async function stillEligible(candidate,messageId,{senderKeys,activatedAt,quietHo
         AND verified_ad.ad_name IS NOT DISTINCT FROM $13::text
         AND verified_ad.treatment_interest IS NOT DISTINCT FROM $14::text
         AND verified_ad.treatment_source IS NOT DISTINCT FROM $15::text
+        AND verified_choice.status IS NOT DISTINCT FROM $16::text
+        AND verified_choice.treatment_name IS NOT DISTINCT FROM $17::text
+        AND verified_choice.source_message_id IS NOT DISTINCT FROM $18::integer
         AND (${followUpAttentionAllowedSql("c")} OR ${deliveryOnlyAttentionSql("c")})
    AND ${pendingAcceptedAppointmentAllowedSql("c")}
    AND ${pendingCancellationFollowupAllowedSql("c")}
@@ -329,7 +359,7 @@ async function stillEligible(candidate,messageId,{senderKeys,activatedAt,quietHo
           WHERE withdrawal.sender_id=sa.id AND withdrawal.contact_id=c.id
             AND withdrawal.status IN ('declined','deferred')
             AND withdrawal.source_message_id<=inbound.id)
-        AND NOT ${temporaryStaffConversationSql("c","inbound")}
+        AND NOT ${temporaryStaffConversationSql("c","inbound",{appointmentOnly:true})}
         AND NOT EXISTS(
           SELECT 1 FROM messages quote WHERE quote.contact_id=c.id AND quote.role='assistant'
             AND quote.pricing_reminder_anchor_id IS NULL
@@ -365,7 +395,8 @@ async function stillEligible(candidate,messageId,{senderKeys,activatedAt,quietHo
       candidate.whatsapp_sender_id,senderKeys,offer?.identities||[],offer?.serviceName||"",
       candidate.lead_id??null,candidate.treatment_interest??null,
       JSON.stringify(candidate.recent_customer_messages||[]),candidate.ad_origin_message_id??null,
-      candidate.ad_name??null,candidate.ad_treatment_interest??null,candidate.ad_treatment_source??null]);
+      candidate.ad_name??null,candidate.ad_treatment_interest??null,candidate.ad_treatment_source??null,
+       candidate.verified_treatment_status??null,candidate.verified_treatment_name??null,candidate.verified_treatment_message_id??null]);
   const fresh=result.rows?.[0];
   const decision=fresh?.allowed===true
     ? timingDecision(fresh,quietHours,new Date(fresh.checked_at))
@@ -680,4 +711,52 @@ async function recordDecision(candidate,reason,database=pool){
   );
   return result.rows?.length===1;
 }
-module.exports={ELIGIBLE_SQL,buildEligibleSql,listCandidates,stillEligible,claim,claimAdditional,deferUnsent,cancelExpiredTiming,resumeDeferred,recordDecision,listRecentStaffImages,listUnresolvedSecondaryBillingHolds};
+
+ // On-demand, bounded clinic-level diagnostics. This performs no customer
+ // sends or periodic writes and distinguishes missing evidence from failure.
+ async function getStatusSummary(database=pool){
+   const result=await database.query(`
+     WITH recent AS (
+       SELECT DISTINCT ON (m.contact_id) m.id,m.contact_id,m.created_at,
+              COALESCE(m.source_created_at,m.created_at) AS source_at,m.content
+       FROM messages m WHERE m.role='user' AND m.created_at>NOW()-INTERVAL '48 hours'
+       ORDER BY m.contact_id,m.created_at DESC,m.id DESC
+     ), expired AS (
+       SELECT CASE
+         WHEN EXISTS(SELECT 1 FROM messages price WHERE price.pricing_reminder_anchor_id=r.id
+                     AND price.delivery_status IN ('sent','delivered','read')) THEN 'reminder_sent'
+         WHEN EXISTS(SELECT 1 FROM standalone_pricing_reminder_decisions d WHERE d.inbound_message_id=r.id)
+           THEN 'decision_recorded'
+         WHEN c.whatsapp_opt_out_at IS NOT NULL OR c.whatsapp_marketing_opt_out_at IS NOT NULL
+           OR l.marketing_consent='opted_out' THEN 'currently_opted_out'
+         WHEN c.mode<>'ai' OR c.takeover_by IS NOT NULL THEN 'currently_staff_managed'
+         WHEN l.is_closed OR COALESCE(l.appointment_status,'none') IN ('set','visited','confirmed','booked','completed')
+           THEN 'currently_booked_or_closed'
+         WHEN NULLIF(BTRIM(r.content),'') IS NULL OR r.content LIKE '📎 [%sent a WhatsApp message that could not be displayed]%'
+           THEN 'unsupported_inbound'
+         WHEN EXISTS(SELECT 1 FROM messages q WHERE q.contact_id=c.id AND q.role='assistant'
+            AND q.created_at>=r.created_at-INTERVAL '24 hours' AND q.whatsapp_message_id IS NOT NULL
+            AND (q.delivery_status IS NULL OR q.delivery_status IN ('pending','sent','delivered','read'))
+            AND q.content ~* '(RM[[:space:]]*[0-9]|(price|pricing|cost|promo|package|harga|价格|價錢|价钱|优惠|套餐|配套).{0,80}[0-9]{2,4})')
+           THEN 'existing_text_quote_detected'
+         ELSE 'no_recorded_decision_requires_review' END AS outcome
+       FROM recent r JOIN contacts c ON c.id=r.contact_id
+       JOIN whatsapp_sender_accounts sa ON sa.id=c.whatsapp_sender_id
+       LEFT JOIN LATERAL (SELECT marketing_consent,is_closed,appointment_status FROM leads
+         WHERE contact_id=c.id ORDER BY created_at DESC,id DESC LIMIT 1) l ON TRUE
+       WHERE c.channel='whatsapp' AND sa.sender_key IN ('neutro','neutro_secondary')
+         AND r.source_at<=NOW()-INTERVAL '24 hours'
+     ), decisions AS (
+       SELECT reason,COUNT(*)::int AS count FROM standalone_pricing_reminder_decisions
+       WHERE created_at>=NOW()-INTERVAL '7 days' GROUP BY reason
+     )
+     SELECT COALESCE((SELECT jsonb_object_agg(reason,count) FROM decisions),'{}'::jsonb) AS decisions,
+       COALESCE((SELECT jsonb_object_agg(outcome,n) FROM
+         (SELECT outcome,COUNT(*)::int n FROM expired GROUP BY outcome) counts),'{}'::jsonb) AS expired,
+       (SELECT COUNT(*)::int FROM messages WHERE pricing_reminder_anchor_id IS NOT NULL
+          AND created_at>=NOW()-INTERVAL '7 days' AND delivery_status IN ('delivered','read')) AS delivered
+   `);
+   return result.rows?.[0]||{decisions:{},expired:{},delivered:0};
+ }
+
+module.exports={getStatusSummary,ELIGIBLE_SQL,buildEligibleSql,listCandidates,stillEligible,claim,claimAdditional,deferUnsent,cancelExpiredTiming,resumeDeferred,recordDecision,listRecentStaffImages,listUnresolvedSecondaryBillingHolds};

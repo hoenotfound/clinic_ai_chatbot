@@ -233,3 +233,19 @@ test("WhatsApp pricing pre-send survives changes to social-only reminder setting
     clinic.promotions=prior.promotions;clinic.serviceAliases=prior.aliases;
   }
 });
+
+
+test("Neutro legacy pricing never scans candidates or claims a send",async()=>{
+ const original={businessName:clinic.businessName, listEligible:pricingRepo.listEligible,claim:pricingRepo.claim};
+ try{
+   clinic.businessName="Neutro Sense TCM Centre";
+   pricingRepo.listEligible=async()=>{throw Error("Retired legacy worker scanned");};
+   pricingRepo.claim=async()=>{throw Error("Retired legacy worker claimed");};
+   assert.equal(await pricing.runPricingReminders(settings),null);
+   assert.equal(await pricing.sendPricingReminder({}, {}, settings),false);
+ }finally{
+   clinic.businessName=original.businessName;
+   pricingRepo.listEligible=original.listEligible;
+   pricingRepo.claim=original.claim;
+ }
+});

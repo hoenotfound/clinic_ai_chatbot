@@ -85,6 +85,7 @@ test("standalone morning collision and post-scan timing deferrals reach the corr
     return outcome("neutro");
   });
   t.mock.method(secondary,"sendSecondaryStaffText",async(opts)=>{
+    assert.equal(opts.standalonePricingReminder,true);
     if(!await opts.preSendCheck())return {success:false,cancelled:true};
     return opts.dispatchTransport({
       uploadMedia:async()=>({success:true,mediaId:"12345"}),
@@ -101,7 +102,9 @@ test("standalone morning collision and post-scan timing deferrals reach the corr
         last_automation_at:"2026-12-10T23:00:08Z",last_automation_slot_hours:"20"};
       latest=late?"2026-12-10T23:04:08Z":candidate.last_automation_at;
       assert.equal(feature.select(candidate,feature.settings()).offers.length,1);
-      const next=await feature.runOnce(new Date(),{contactIds:[42]});
+      const pricingPriorityContacts=new Set();
+      const next=await feature.runOnce(new Date(),{contactIds:[42],pricingPriorityContacts});
+      assert.equal(pricingPriorityContacts.has(42),true);
       if(late){
         assert.deepEqual(sends,[]);
         assert.equal(next,"2026-12-10T23:09:08.000Z");
