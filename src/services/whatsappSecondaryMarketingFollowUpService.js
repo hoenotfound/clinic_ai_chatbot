@@ -5,6 +5,7 @@ const { runFollowUpRead } = require("../utils/namedFollowUpRead");
 // Never share primary Neutro marketing templates, opt-in or billing entries.
 // Exact one-shot sender, contact, inbound and template authorization required.
 const {pool}=require("../db/db");
+const {recordSecondaryDueDecision}=require("../utils/refreshWakeDiagnostics");
 const {sequenceAllowedSql,treatmentConsentSql}=require("../utils/whatsappSecondaryFollowUpEligibility");
 const {temporaryStaffConversationSql}=require("../utils/temporaryStaffConversation");
 const {marketingReplyAnchorSql,latestUnresolvedStaffSql,recentStaffReplySql}=require("../utils/whatsappSecondaryStaffReplyPolicy");
@@ -767,7 +768,9 @@ async function runOnce({
        Number(candidate.consent_id)<=0)) ||
      (!isGeneral &&
        (customerTemplateLocale(candidate.customer_messages,candidate.reply_language_preference)!==candidate.language_code ||
-        !intentMatches(candidate))))continue;
+        !intentMatches(candidate)))){
+   recordSecondaryDueDecision("secondary_marketing","candidate_language_or_intent");continue;
+  }
   const expectedSignature=isGeneral?approvedGeneral.signature:candidate.template_signature;
   const claimed=await database.query(
    `INSERT INTO whatsapp_sender_marketing_followup_attempts
@@ -775,7 +778,7 @@ async function runOnce({
     VALUES($1,$2,$3,$4) ${reclaimClause("whatsapp_sender_marketing_followup_attempts")}`,
    [candidate.sender_id,candidate.contact_id,candidate.inbound_id,slot]);
   const id=claimed.rows?.[0]?.id;
-  if(!id)continue;
+  if(!id){recordSecondaryDueDecision("secondary_marketing","candidate_claim_conflict");continue;}
   attempted++;
   let savedMessageId=null;
   const fail=async code=>{
@@ -856,10 +859,13 @@ async function runOnce({
      automatedMarketing:true,
      env,database,fetchImpl,now:new Date(),
     });
-    if(result.policyAllowed!==true || result.template?.category!=="MARKETING")
-      return null;
-    return approvedStaticMarketingTemplate(
-      result.template.definition,expectedSignature);
+    if(result.policyAllowed!==true || result.template?.category!=="MARKETING"){
+     recordSecondaryDueDecision("secondary_marketing",/consent|opt_in|opted_out/.test(String(result.code||""))?"template_consent_denied":"template_catalog_denied");
+     return null;
+    }
+    const approved=approvedStaticMarketingTemplate(result.template.definition,expectedSignature);
+    if(!approved)recordSecondaryDueDecision("secondary_marketing","template_signature_denied");
+    return approved;
    };
    const template=await validateTemplate();
    if(!template){await fail("secondary_marketing_template_or_consent_unverified");continue;}
