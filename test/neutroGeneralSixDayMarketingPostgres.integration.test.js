@@ -407,6 +407,26 @@ test("general 48h/66h/Day4/Day6 candidate, recheck and scheduler SQL compile aga
    await db.query("DELETE FROM whatsapp_sender_followup_attempts WHERE id=$1",[stop]);
    await db.query("DELETE FROM whatsapp_sender_marketing_followup_attempts WHERE id=$1",[claim]);
   }
+  // Old validation failures had no saved message or provider identifier.
+  // Reclaim only once within the original eligible slot, atomically.
+  const oldBlocked=(await db.query(`INSERT INTO whatsapp_sender_marketing_followup_attempts
+    (sender_id,contact_id,anchor_message_id,slot_hours,status,error_code,claimed_at,completed_at)
+    VALUES($1,$2,$3,48,'blocked','secondary_marketing_template_or_consent_unverified',
+      $4::timestamptz-interval '5 minutes',$4::timestamptz-interval '5 minutes') RETURNING id`,
+    [sender,contact,consent.id,fixtureNow])).rows[0].id;
+  assert.equal((await db.query(marketing.CANDIDATES_SQL,ordinaryArgs)).rows.length,1);
+  const {marketingRecoveryReclaimClause}=require("../src/services/whatsappSecondaryPreSendDeferral");
+  const claimSql=`INSERT INTO whatsapp_sender_marketing_followup_attempts
+    (sender_id,contact_id,anchor_message_id,slot_hours) VALUES($1,$2,$3,48)
+    ${marketingRecoveryReclaimClause()}`;
+  assert.equal(Number((await db.query(claimSql,[sender,contact,consent.id])).rows[0].id),Number(oldBlocked));
+  assert.equal((await db.query(claimSql,[sender,contact,consent.id])).rows.length,0);
+  await db.query("UPDATE whatsapp_sender_marketing_followup_attempts SET status='blocked',error_code='secondary_marketing_template_or_consent_unverified',completed_at=NOW() WHERE id=$1",[oldBlocked]);
+  assert.equal((await db.query(claimSql,[sender,contact,consent.id])).rows.length,0,"no repeated recovery of same blocked slot");
+  assert.equal((await db.query(marketing.CANDIDATES_SQL,ordinaryArgs)).rows.length,0);
+  await db.query("UPDATE whatsapp_sender_marketing_followup_attempts SET status='unknown',defer_count=0 WHERE id=$1",[oldBlocked]);
+  assert.equal((await db.query(claimSql,[sender,contact,consent.id])).rows.length,0,"unknown provider outcome is never reclaimed");
+  await db.query("DELETE FROM whatsapp_sender_marketing_followup_attempts WHERE id=$1",[oldBlocked]);
   await compareTreatment({candidateSql:marketing.CANDIDATES_SQL,recheckSql:marketing.RECHECK_SQL,
     scopedSql:marketing.SCOPED_RECHECK_SQL,dueSql:marketing.POTENTIAL_DUE_SQL,args:ordinaryArgs,anchor:consent.id,slot:48,label:"48h"});
   for(const slot of [96,144]){
