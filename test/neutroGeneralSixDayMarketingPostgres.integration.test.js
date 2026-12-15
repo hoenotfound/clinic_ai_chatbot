@@ -443,10 +443,10 @@ test("general 48h/66h/Day4/Day6 candidate, recheck and scheduler SQL compile aga
     "legacy mode still requires verified free-entry pricing");
    await compareTreatment({candidateSql:direct.EXTENDED_CANDIDATES_SQL,recheckSql:direct.EXTENDED_RECHECK_SQL,
     scopedSql:direct.SCOPED_EXTENDED_RECHECK_SQL,dueSql:direct.EXTENDED_POTENTIAL_DUE_SQL,args,anchor:ad,slot,label:"delivery-only "+slot+"h"});
-   for(const [set,reason] of [["matched=FALSE","unmatched"],["delivery_status='failed'","failed"],["pricing_type='regular',pricing_billable=TRUE","explicit historical pricing conflict"]]){
+   for(const [set,reason] of [["matched=FALSE,reservation_id=NULL,wamid=NULL","unmatched"],["delivery_status='failed'","failed"],["pricing_type='regular',pricing_billable=TRUE","explicit historical pricing conflict"]]){
     await db.query("UPDATE whatsapp_sender_status_receipts SET "+set+" WHERE fingerprint=$1",["b".repeat(64)]);
     assert.equal((await db.query(direct.EXTENDED_CANDIDATES_SQL,args)).rows.length,0,reason+" cannot authorize a reminder");
-    await db.query("UPDATE whatsapp_sender_status_receipts SET matched=TRUE,delivery_status='delivered',pricing_type=NULL,pricing_billable=NULL WHERE fingerprint=$1",["b".repeat(64)]);
+    await db.query("UPDATE whatsapp_sender_status_receipts SET matched=TRUE,reservation_id=$2,wamid='wamid.fixture.marketing-reply',delivery_status='delivered',pricing_type=NULL,pricing_billable=NULL WHERE fingerprint=$1",["b".repeat(64),reservation]);
    }
   }
   await db.query("DEALLOCATE ALL");
