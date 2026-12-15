@@ -711,4 +711,52 @@ async function recordDecision(candidate,reason,database=pool){
   );
   return result.rows?.length===1;
 }
-module.exports={ELIGIBLE_SQL,buildEligibleSql,listCandidates,stillEligible,claim,claimAdditional,deferUnsent,cancelExpiredTiming,resumeDeferred,recordDecision,listRecentStaffImages,listUnresolvedSecondaryBillingHolds};
+
+ // On-demand, bounded clinic-level diagnostics. This performs no customer
+ // sends or periodic writes and distinguishes missing evidence from failure.
+ async function getStatusSummary(database=pool){
+   const result=await database.query(`
+     WITH recent AS (
+       SELECT DISTINCT ON (m.contact_id) m.id,m.contact_id,m.created_at,
+              COALESCE(m.source_created_at,m.created_at) AS source_at,m.content
+       FROM messages m WHERE m.role='user' AND m.created_at>NOW()-INTERVAL '48 hours'
+       ORDER BY m.contact_id,m.created_at DESC,m.id DESC
+     ), expired AS (
+       SELECT CASE
+         WHEN EXISTS(SELECT 1 FROM messages price WHERE price.pricing_reminder_anchor_id=r.id
+                     AND price.delivery_status IN ('sent','delivered','read')) THEN 'reminder_sent'
+         WHEN EXISTS(SELECT 1 FROM standalone_pricing_reminder_decisions d WHERE d.inbound_message_id=r.id)
+           THEN 'decision_recorded'
+         WHEN c.whatsapp_opt_out_at IS NOT NULL OR c.whatsapp_marketing_opt_out_at IS NOT NULL
+           OR l.marketing_consent='opted_out' THEN 'currently_opted_out'
+         WHEN c.mode<>'ai' OR c.takeover_by IS NOT NULL THEN 'currently_staff_managed'
+         WHEN l.is_closed OR COALESCE(l.appointment_status,'none') IN ('set','visited','confirmed','booked','completed')
+           THEN 'currently_booked_or_closed'
+         WHEN NULLIF(BTRIM(r.content),'') IS NULL OR r.content LIKE '📎 [%sent a WhatsApp message that could not be displayed]%'
+           THEN 'unsupported_inbound'
+         WHEN EXISTS(SELECT 1 FROM messages q WHERE q.contact_id=c.id AND q.role='assistant'
+            AND q.created_at>=r.created_at-INTERVAL '24 hours' AND q.whatsapp_message_id IS NOT NULL
+            AND (q.delivery_status IS NULL OR q.delivery_status IN ('pending','sent','delivered','read'))
+            AND q.content ~* '(RM[[:space:]]*[0-9]|(price|pricing|cost|promo|package|harga|价格|價錢|价钱|优惠|套餐|配套).{0,80}[0-9]{2,4})')
+           THEN 'existing_text_quote_detected'
+         ELSE 'no_recorded_decision_requires_review' END AS outcome
+       FROM recent r JOIN contacts c ON c.id=r.contact_id
+       JOIN whatsapp_sender_accounts sa ON sa.id=c.whatsapp_sender_id
+       LEFT JOIN LATERAL (SELECT marketing_consent,is_closed,appointment_status FROM leads
+         WHERE contact_id=c.id ORDER BY created_at DESC,id DESC LIMIT 1) l ON TRUE
+       WHERE c.channel='whatsapp' AND sa.sender_key IN ('neutro','neutro_secondary')
+         AND r.source_at<=NOW()-INTERVAL '24 hours'
+     ), decisions AS (
+       SELECT reason,COUNT(*)::int AS count FROM standalone_pricing_reminder_decisions
+       WHERE created_at>=NOW()-INTERVAL '7 days' GROUP BY reason
+     )
+     SELECT COALESCE((SELECT jsonb_object_agg(reason,count) FROM decisions),'{}'::jsonb) AS decisions,
+       COALESCE((SELECT jsonb_object_agg(outcome,n) FROM
+         (SELECT outcome,COUNT(*)::int n FROM expired GROUP BY outcome) counts),'{}'::jsonb) AS expired,
+       (SELECT COUNT(*)::int FROM messages WHERE pricing_reminder_anchor_id IS NOT NULL
+          AND created_at>=NOW()-INTERVAL '7 days' AND delivery_status IN ('delivered','read')) AS delivered
+   `);
+   return result.rows?.[0]||{decisions:{},expired:{},delivered:0};
+ }
+
+module.exports={getStatusSummary,ELIGIBLE_SQL,buildEligibleSql,listCandidates,stillEligible,claim,claimAdditional,deferUnsent,cancelExpiredTiming,resumeDeferred,recordDecision,listRecentStaffImages,listUnresolvedSecondaryBillingHolds};
