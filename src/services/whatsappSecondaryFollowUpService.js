@@ -7,6 +7,7 @@ const {deliveryOnlySql,deliveryOnlyEnabled}=require("../utils/whatsappSecondaryD
 // A claimed slot is one-shot even after timeout, worker crash or uncertain
 // provider acceptance. Nothing sends while either flag or rules are disabled.
 const {pool}=require("../db/db");
+const {recordSecondaryDueDecision}=require("../utils/refreshWakeDiagnostics");
 const {sequenceAllowedSql}=require("../utils/whatsappSecondaryFollowUpEligibility");
 const {temporaryStaffConversationSql}=require('../utils/temporaryStaffConversation');
 const {serviceReplyAnchorSql,gentleStaffQuestionNudge,staffQuestionSql,
@@ -996,7 +997,9 @@ async function runOnce({
     // Reject the entire reminder after an explicit withdrawal or deferral.
     const resetDecision=recoveryTopicDecision(candidate.customer_texts,clinicConfig);
     if(isStoppedDecision(latestDecision?.status) || isStoppedDecision(resetDecision?.status) ||
-       isStoppedDecision(candidate.verified_treatment_status))continue;
+       isStoppedDecision(candidate.verified_treatment_status)){
+       recordSecondaryDueDecision("secondary_service","candidate_stopped_treatment");continue;
+     }
     const choice=chooseSecondaryFollowUpTreatment({
       candidate,clinicConfig,adFollowUpPolicy,latestDecision,
     });
@@ -1077,14 +1080,14 @@ async function runOnce({
       : candidate.staff_reply && candidate.staff_question
         ? gentleStaffQuestionNudge(replyLanguage) : localized);
     // Do not burn a one-shot attempt for a language we cannot establish.
-    if(!safeText&&!campaignReminder?.stop)continue;
+    if(!safeText&&!campaignReminder?.stop){recordSecondaryDueDecision("secondary_service","candidate_no_safe_copy");continue;}
     const staffVideoSent=candidate.staff_video_sent===true ||
       candidate.staff_video_placeholder_sent===true;
     // Do not consume a one-shot follow-up attempt or send media from a
     // configured 2h/6h rule until secondary media has independent approval.
     if(!requestedNextDayContact && !campaignReminder && candidate.media_key && !staffVideoSent && !generalOnly && !candidate.staff_reply &&
        !candidate.recovery_no_selection &&
-       env.WHATSAPP_SECONDARY_AI_MEDIA_ENABLED!=="true")continue;
+       env.WHATSAPP_SECONDARY_AI_MEDIA_ENABLED!=="true"){recordSecondaryDueDecision("secondary_service","candidate_media_disabled");continue;}
     // Atomic unique one-shot claim across Render worker instances.
     const claimed=await database.query(
       `INSERT INTO whatsapp_sender_followup_attempts
@@ -1093,7 +1096,7 @@ async function runOnce({
       [candidate.sender_id,candidate.contact_id,candidate.inbound_id,slot]
     );
     const id=claimed.rows?.[0]?.id;
-    if(!id)continue;
+    if(!id){recordSecondaryDueDecision("secondary_service","candidate_claim_conflict");continue;}
     attempted++;
     let messageId=null;
     let phase="initial_recheck";
