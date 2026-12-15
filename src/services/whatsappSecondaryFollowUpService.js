@@ -153,6 +153,13 @@ const FOLLOWUP_DUE_SQL=`(CASE WHEN ${RECOVERY_NO_SELECTION_SQL}
 // still prevents resending the same 2h/6h video. Do not bridge staff
 // intervention, unconfirmed sends, imported history, or a new treatment
 // choice/withdrawal. All sends remain bound to the new inbound and AI reply.
+// A model's step-only skip is not a failed send or a terminal stop. Require
+// exact pre-provider evidence; never bypass an ambiguous/attempted message.
+function stepOnlySkipSql(alias){
+ return `(${alias}.status='blocked' AND ${alias}.error_code='secondary_contextual_ai_skip'
+   AND ${alias}.message_id IS NULL AND ${alias}.wamid IS NULL
+   AND ${alias}.completed_at IS NOT NULL)`;
+}
 const PREVIOUS_STEP_SQL=`
  LEFT JOIN LATERAL (
    SELECT preceding.slot_hours,
@@ -163,7 +170,8 @@ const PREVIOUS_STEP_SQL=`
           AND preceding_sent.contact_id=c.id
           AND preceding_sent.anchor_message_id=inbound.id
           AND preceding_sent.slot_hours=preceding.slot_hours
-          AND (preceding_sent.status='accepted' OR (${deliveryOnlySql()} AND preceding_sent.status='unknown' AND preceding_sent.completed_at IS NOT NULL))
+          AND (preceding_sent.status='accepted' OR (${deliveryOnlySql()} AND preceding_sent.status='unknown' AND preceding_sent.completed_at IS NOT NULL)
+            OR ${stepOnlySkipSql('preceding_sent')})
         ORDER BY preceding_sent.completed_at DESC LIMIT 1),
        (SELECT earlier.completed_at
         FROM whatsapp_sender_followup_attempts earlier
@@ -217,6 +225,7 @@ const PREVIOUS_STEP_SQL=`
             WHERE uncertain_between.sender_id=sa.id
               AND uncertain_between.contact_id=c.id
               AND uncertain_between.status IN('unknown','blocked')
+              AND NOT ${stepOnlySkipSql('uncertain_between')}
               AND uncertain_between.claimed_at>=earlier.completed_at
               AND uncertain_between.claimed_at<=inbound.created_at
           )
@@ -269,7 +278,8 @@ const EXPIRED_UNSENT_PREDECESSORS_SQL=`(
         WHERE earlier_sent.sender_id=sa.id AND earlier_sent.contact_id=c.id
           AND earlier_sent.anchor_message_id=inbound.id
           AND earlier_sent.slot_hours=earlier_rule.slot_hours
-          AND earlier_sent.status='accepted' AND earlier_sent.completed_at IS NOT NULL
+          AND (earlier_sent.status='accepted' OR ${stepOnlySkipSql('earlier_sent')})
+          AND earlier_sent.completed_at IS NOT NULL
       )
       AND (
         GREATEST(
@@ -803,6 +813,7 @@ const CANDIDATES_SQL=`
      WHERE previous.sender_id=sa.id AND previous.contact_id=c.id
        AND previous.anchor_message_id=inbound.id
        AND previous.status IN('unknown','blocked')
+       AND NOT ${stepOnlySkipSql('previous')}
        AND NOT (${deliveryOnlySql()} AND previous.status='unknown' AND previous.completed_at IS NOT NULL)
    )
    AND NOT EXISTS (
@@ -934,6 +945,7 @@ const RECHECK_SQL=`
        AND prior_problem.anchor_message_id=inbound.id
        AND prior_problem.id<>attempt.id
        AND prior_problem.status IN('unknown','blocked')
+       AND NOT ${stepOnlySkipSql('prior_problem')}
        AND NOT (${deliveryOnlySql()} AND prior_problem.status='unknown' AND prior_problem.completed_at IS NOT NULL)
    )
    AND EXTRACT(HOUR FROM (NOW() AT TIME ZONE 'Asia/Kuala_Lumpur')) BETWEEN 7 AND 23
@@ -1212,7 +1224,11 @@ async function runOnce({
       const modelOwnedFollowup=resolveAiReplyAuthorityMode(clinicConfig)!=="legacy";
       let appointmentConversation=[];
       phase="ai_generation";
-      const contextualAiEnabled = !campaignReminder && !candidate.recovery_no_selection && (!generalOnly || (aiTopicDrift && !safety.unsafe)) &&
+      // An unresolved comparison is not a clinical contraindication. Let the
+      // enabled model ask a neutral clarifying question without old media.
+      // Explicit withdrawal and staff treatment cautions remain blocked.
+      const neutralComparison = ["staff_multiple_treatment_options","customer_unresolved_treatment_comparison"].includes(safety.reason);
+      const contextualAiEnabled = !campaignReminder && !candidate.recovery_no_selection && (!generalOnly || (aiTopicDrift && !safety.unsafe) || neutralComparison) &&
         (slot===20
           ? env.WHATSAPP_SECONDARY_20H_AI_PERSONALIZATION_ENABLED==="true"
           : env.WHATSAPP_SECONDARY_EARLY_AI_FOLLOWUPS_ENABLED==="true");
