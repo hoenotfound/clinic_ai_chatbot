@@ -908,6 +908,17 @@ async function processIncomingMessage(
       }
     }
 
+    // Staff-managed secondary chats must also preserve an authenticated
+    // staff appointment acceptance. Record only a pending preference: no
+    // AI reply, billing permission, attention alert or booking confirmation.
+    if(secondaryInboxOnly&&!mediaType&&!unsupportedType&&
+      ["aesthetic_clinic","tcm_clinic"].includes(clinicConfig.businessType)&&
+      require("./services/staffAppointmentAcceptanceService").isBriefAcceptance(incoming.text)){
+      persistingManualAttention=true;
+      await recordStaffAppointmentAcceptance(contact.id,savedInbound.id,incoming.text,{recordOnly:true});
+      persistingManualAttention=false;
+    }
+
     // Skip ordinary excluded text before lead scoring, model generation,
     // pricing/media selection and assistant draft creation. The inbound
     // remains saved and unread for staff in the secondary Inbox.
