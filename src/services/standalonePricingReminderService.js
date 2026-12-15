@@ -74,6 +74,11 @@ function resolveRecentPricingTreatment(candidate,customerTexts,config=clinicConf
 
   let chosen=named.size===1?[...named][0]:null;
   if(!chosen){
+    if(candidate.verified_treatment_status==='ambiguous')return {service:null,reason:'ambiguous_customer_selection'};
+    if(candidate.verified_treatment_status==='selected' && candidate.verified_treatment_name){
+      const verified=normalizeServiceText(candidate.verified_treatment_name);
+      if(services.some(service=>normalizeServiceText(service.name)===verified))return {service:verified,reason:null};
+    }
     if(candidate.ad_treatment_source==="conflict")return {service:null,reason:"conflicting_ad_treatment"};
     // Verified exact ad metadata outranks the original (possibly misleading)
     // headline. Customer wording above still takes precedence over both.
