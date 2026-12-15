@@ -46,9 +46,17 @@ function dueAt(candidate,quietHours=normalizeQuietHours()){
       last>=due && last<=due+QUIET_OPEN_FOLLOWUP_GRACE_MINUTES*60000 &&
       ordinaryDue>=safeEnd &&
       last+QUIET_OPEN_COLLISION_GAP_MINUTES*60000<safeEnd;
-    due=openingCollision
-      ?Math.max(due,last+QUIET_OPEN_COLLISION_GAP_MINUTES*60000)
-      :ordinaryDue;
+    // A late 20h nudge can also collide with the previous-evening
+    // fallback. Shorten only the known final service nudge gap, only if
+    // the usual gap would lose the window and the shorter gap is legal.
+    const shortDue=Math.max(due,last+QUIET_OPEN_COLLISION_GAP_MINUTES*60000);
+    const ordinaryQuiet=quietHoursStatus(new Date(ordinaryDue),quietHours);
+    const ordinaryNext=ordinaryQuiet.active?Date.parse(ordinaryQuiet.endsAt||""):ordinaryDue;
+    const eveningCollision=!shiftedToOpening &&
+      String(candidate.last_automation_slot_hours||"")==="20" &&
+      Number.isFinite(ordinaryNext) && ordinaryNext>=safeEnd &&
+      shortDue<safeEnd && !quietHoursStatus(new Date(shortDue),quietHours).active;
+    due=openingCollision||eveningCollision ?shortDue:ordinaryDue;
   }
   // A prior accepted message may push the earliest safe send into quiet
   // hours. Use only their actual next end, never a guessed earlier time.
