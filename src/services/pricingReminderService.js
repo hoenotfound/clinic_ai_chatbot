@@ -89,7 +89,7 @@ function publish(message, reason) {
 }
 
 async function sendPricingReminder(candidate, offer, settings, imageCount = 1, onRetryAt = null) {
-  if (clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled === true) return false;
+  if (isNeutroPricingClinic(clinicConfig) || clinicConfig.automatedFollowUp?.assessmentFirstPricingEnabled === true) return false;
   const channel = candidate.channel || "whatsapp";
   if (!["whatsapp","facebook","instagram"].includes(channel) ||
       (channel !== "whatsapp" && settings.pricingReminder?.enableSocialChannels !== true)) return false;
