@@ -4,6 +4,7 @@
 // for primary Neutro, AI, follow-ups, media or templates. Every flag defaults
 // OFF; a saved draft is never itself authorization to send.
 const { pool } = require("../db/db");
+const clinicConfig = require("../config/clinicConfig");
 const templateTools = require("./whatsappTemplateService");
 const senderRepo = require("../db/whatsappSenderConversationRepo");
 const policy = require("./whatsappSecondaryPolicyService");
@@ -54,6 +55,7 @@ async function sendSecondaryStaffText({
   origin = "staff", preSendCheck = null, dispatchTransport = null,
   templateRequest = null, anchorMessageId = null,
   interactiveButtons = null, firstRecoveryMessageId = null,
+  standalonePricingReminder = false,
 }, {
   env = process.env, database = pool,
   fetchImpl = global.fetch,
@@ -229,7 +231,52 @@ async function sendSecondaryStaffText({
     env.WHATSAPP_SECONDARY_AI_REPLY_AUDIENCE === "all_contacts";
   const allContactAutomation = !allContactText &&
     automatedOrigin && env.WHATSAPP_SECONDARY_AUTOMATION_AUDIENCE === "all_contacts";
+  // This exception is limited to an actual persisted, current standalone pricing
+  // claim. Other AI media and follow-up jobs retain their configured audiences.
+  const standaloneEligible=async()=>{
+    if(standalonePricingReminder!==true || origin!=="ai_media" ||
+       typeof dispatchTransport!=="function" || typeof preSendCheck!=="function" ||
+       templateRequest || hasInteractive ||
+       !/^Neutro\s+Sense\b/iu.test(String(clinicConfig.businessName||clinicConfig.clinicName||"")) ||
+       clinicConfig.automatedFollowUp?.enabled!==true ||
+       clinicConfig.automatedFollowUp?.triggerMode!=="all" ||
+       env.NEUTRO_STANDALONE_PRICING_REMINDER_ENABLED!=="true" ||
+       env.NEUTRO_STANDALONE_PRICING_SECONDARY_ENABLED!=="true")return false;
+    const activation=Date.parse(env.NEUTRO_STANDALONE_PRICING_REMINDER_ACTIVATED_AT);
+    const replyCutoff=Date.parse(env.WHATSAPP_SECONDARY_AI_REPLY_ALL_ACTIVATED_AT);
+    if(!Number.isFinite(activation)||!Number.isFinite(replyCutoff))return false;
+    const proof=await database.query(`
+      SELECT 1 FROM messages outbound
+      JOIN messages inbound ON inbound.id=outbound.pricing_reminder_anchor_id
+        AND inbound.contact_id=outbound.contact_id AND inbound.role='user'
+      JOIN contacts c ON c.id=outbound.contact_id
+      WHERE outbound.id=$1 AND outbound.contact_id=$2 AND inbound.id=$3
+        AND outbound.role='assistant' AND outbound.is_automated_follow_up=TRUE
+        AND outbound.sent_by_username='Follow-up automation'
+        AND outbound.automated_follow_up_step=4
+        AND outbound.pricing_reminder_package_key IS NOT NULL
+        AND outbound.delivery_status='unknown' AND outbound.whatsapp_message_id IS NULL
+        AND c.mode='ai' AND c.takeover_by IS NULL
+        AND c.whatsapp_opt_out_at IS NULL AND c.whatsapp_marketing_opt_out_at IS NULL
+        AND inbound.source_created_at>NOW()-INTERVAL '23 hours 30 minutes'
+        AND inbound.source_created_at<=NOW()
+        AND inbound.created_at>=$4::timestamptz
+        AND inbound.id=(SELECT latest.id FROM messages latest
+          WHERE latest.contact_id=c.id AND latest.role='user'
+          ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+    `,[mid,cid,anchorMessageId,new Date(activation).toISOString()]);
+    if(proof.rows?.length!==1)return false;
+    // Reuse the existing all-contact automation gate, including its reply
+    // rollout, legacy-staff ownership, sender binding and attention checks.
+    const configured=Date.parse(env.WHATSAPP_SECONDARY_ALL_AUTOMATION_ACTIVATED_AT);
+    const cutoff=Math.max(activation,replyCutoff,Number.isFinite(configured)?configured:0);
+    const pricingEnv={...env,WHATSAPP_SECONDARY_AUTOMATION_AUDIENCE:"all_contacts",
+      WHATSAPP_SECONDARY_ALL_AUTOMATION_ACTIVATED_AT:new Date(cutoff).toISOString()};
+    return automationAudienceEligible(cid,{database,env:pricingEnv,
+      inboundMessageId:anchorMessageId,outboundMessageId:mid});
+  };
   const stillEligible=async()=>!automatedOrigin ||
+    (standalonePricingReminder===true && await standaloneEligible()) ||
     // One signed, sender-bound 131060 selection menu may be sent to an old
     // contact; no ordinary AI, media or follow-up receives this exception.
     (recoveryMenu && origin==="system_fallback" &&
