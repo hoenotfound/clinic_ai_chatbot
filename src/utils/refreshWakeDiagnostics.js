@@ -133,6 +133,9 @@ const SECONDARY_DUE_DECISIONS = new Set([
   "quiet_hours_skipped", "hint_query", "hint_failed", "scan_skipped",
   "scan_performed", "due_found", "hint_uncertain", "post_hint_query",
   "backlog", "receipt_coalesced", "scoped_hint_query", "global_hint_query",
+  "candidate_language_or_intent", "candidate_no_safe_copy", "candidate_media_disabled",
+  "candidate_stopped_treatment", "candidate_claim_conflict", "template_consent_denied",
+  "template_catalog_denied", "template_signature_denied",
 ]);
 const SECONDARY_DUE_LANES = new Set(["secondary_service", "secondary_marketing"]);
 function recordSecondaryDueDecision(lane, decision) {
