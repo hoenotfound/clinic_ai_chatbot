@@ -41,7 +41,9 @@ test("per-inbound pricing mode survives option normalization without mutating gl
 test("server snapshots the exact contact mode before the provider request and reuses it for approval",()=>{
  const source=require("node:fs").readFileSync(require("node:path").join(__dirname,"../src/server.js"),"utf8");
  assert.match(source,/const aiPricingMode=resolveContactPricingMode\(\{\s*baseMode:clinicConfig\.aiPricingIntentMode,contactId:contact\.id,channel,/u);
- assert.ok(source.indexOf("const aiPricingMode=resolveContactPricingMode")<source.indexOf("const rawAiReply = await modelGetReply"));
+ const modeAt=source.indexOf("const aiPricingMode=resolveContactPricingMode");
+ const requestAt=source.indexOf("rawAiReply = await modelGetReply");
+ assert.ok(modeAt>=0&&requestAt>modeAt);
  assert.match(source,/pricingIntentMode: aiPricingMode,/u);
  assert.match(source,/const aiPricingEnabled = aiPricingMode === "enabled"/u);
 });

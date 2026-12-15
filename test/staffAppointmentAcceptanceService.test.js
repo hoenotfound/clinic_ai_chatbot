@@ -21,7 +21,7 @@ function harness({
   appointmentAt = "2026-10-17T08:00:00.000Z",
   attentionUpdated = true,
   telegramStatus = "queued",
-  config, now, staffAt,
+  config, now, staffAt, priorOffer = {},
 } = {}) {
   const queries = [], events = [], alerts = [], pushes = [], wakes = [];
   const database = {
@@ -41,7 +41,7 @@ function harness({
           }
           if (/SELECT staff\.id AS staff_message_id/.test(sql)) {
             return { rows: staffAuthored ? [{
-              staff_message_id: 1475, staff_text: offerText, staff_at:staffAt,
+              staff_message_id: 1475, staff_text: offerText, staff_at:staffAt, ...priorOffer,
               lead_id: 116, appointment_status: bookingStatus, old_stage_id: 3,
               appointment_at: appointmentAt,
             }] : [] };
@@ -346,4 +346,23 @@ test("compact staff reminder is attendance confirmation, not a new booking-ready
   assert.equal(staffReminderSlot(offerText,staffAt,at),null);
   const h=harness({offerText,config,staffAt,now:()=>at});
   assert.equal((await h.service(372,1476,"Yes confirm"))?.leadId,116);
+});
+
+test("customer date and single authenticated staff time create a silent pending hold",async()=>{
+ const {recoverCustomerDateStaffTime}=require("../src/services/staffAppointmentAcceptanceService");
+ const now=new Date("2026-12-14T08:31:10Z");
+ const config={businessType:"tcm_clinic",businessName:"Neutro Sense",hours:{weekly:{tuesday:{open:"10:00",close:"20:00"}}}};
+ const priorOffer={prior_staff_message_id:1474,prior_staff_role:"user",prior_staff_text:"29/12",prior_staff_at:"2026-12-14T07:15:47Z"};
+ const row={...priorOffer,staff_message_id:1475,staff_text:"1. 3pm can?",staff_at:"2026-12-14T08:24:42Z"};
+ assert.ok(isBriefAcceptance("Ok can"));
+ assert.equal(recoverCustomerDateStaffTime(row,config,now)?.staff_text,"29/12 3pm can?");
+ for(const patch of [{prior_staff_role:"assistant"},{prior_staff_text:"29/12 or 30/12"},{staff_text:"3pm or 4pm can?"},{staff_text:"9pm can?"},{prior_staff_text:"01/12"}]){
+  assert.equal(recoverCustomerDateStaffTime({...row,...patch},config,now),null);
+ }
+ const h=harness({offerText:row.staff_text,staffAt:row.staff_at,config,now:()=>now,priorOffer});
+ assert.equal((await h.service(372,1476,"Ok can",{recordOnly:true}))?.leadId,116);
+ const activity=h.queries.find(q=>/INSERT INTO lead_activities/.test(q.sql));
+ assert.equal(JSON.parse(activity.params[1]).customerDateMessageId,1474);
+ assert.equal(h.alerts.length,0);assert.equal(h.pushes.length,0);
+ assert.equal(h.queries.some(q=>/UPDATE leads SET|UPDATE contacts SET needs_attention/.test(q.sql)),false);
 });

@@ -540,7 +540,7 @@ test("rapid guard leaves verified legacy pricing exceptions and Shadow observati
  const fs=require("node:fs"),path=require("node:path");
  const source=fs.readFileSync(path.join(__dirname,"../src/server.js"),"utf8");
  assert.match(source,/staleModelPricing = aiPricingEnabled && staleIntent && !legacyPricingApproval\.decision/u);
- assert.match(source,/const selectedPricingApproval = unresolvedAssessmentPrice\s*\? \{decision:null,reason:"assessment_or_treatment_fee_ambiguous"\}\s*:\s*staleModelPricing\s*\? \{decision:null,reason:"stale_current_intent"\}/u);
+ assert.match(source,/const selectedPricingApproval = futureOfferPermissionOnly\s*\? \{decision:null,reason:"future_offer_permission_only"\}\s*:\s*unresolvedAssessmentPrice\s*\? \{decision:null,reason:"assessment_or_treatment_fee_ambiguous"\}\s*:\s*staleModelPricing\s*\? \{decision:null,reason:"stale_current_intent"\}/u);
  assert.match(source,/if \(staleModelPricing\) \{[\s\S]*?priceQuery = false;\s*packageQuery = false;\s*modelPricingStage = null;/u);
 });
 
@@ -1293,11 +1293,11 @@ test("actual server clears rejected outcome metadata before staff conflict and p
  const fs=require("node:fs"),vm=require("node:vm");
  const {isTreatmentOutcomeOnly}=require("../src/utils/aiPricingIntentDecision");
  const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
- const start=source.indexOf("    const ordinaryOutcomeWithoutPrice =");
+ const start=source.indexOf("    const futureOfferPermissionOnly =");
  const end=source.indexOf("    const selectedPricingApproval =",start);
  assert.ok(start>0&&end>start);
- for(const [text,legacy,expected] of [["我骨盆很大，想收小",null,false],["我骨盆很大，想收小",{source:"customer_price_clarification"},true],["我想收小骨盆，多少钱？",null,true]]){
-  const ctx={text,aiPricingEnabled:true,isTreatmentOutcomeOnly,legacyPricingApproval:{decision:legacy},
+ for(const [text,legacy,expected] of [["我骨盆很大，想收小",null,false],["我骨盆很大，想收小",{source:"customer_price_clarification"},true],["我想收小骨盆，多少钱？",null,true],["Hi～想了解 Neutro Sense TCM 9D 护理，有后续配套和优惠可以 WhatsApp 发我 😊",null,false],["9D 护理多少钱？以后有优惠发我看看",null,true]]){
+  const ctx={text,require:path=>require(path.replace("./utils/","../src/utils/")),aiPricingEnabled:true,isTreatmentOutcomeOnly,legacyPricingApproval:{decision:legacy},
     semanticPricingApproval:null,twoTreatmentQuote:null,priceQuery:true,packageQuery:true,modelPricingStage:"first_trial",
     modelPricingIntent:{structured:true,priceQuery:true,packageQuery:true,promotionOption:"Package A",treatment:"骨盆调理",serviceQuery:true},rejectedModelPricing:true};
   vm.runInNewContext(source.slice(start,end),ctx);
@@ -1306,4 +1306,30 @@ test("actual server clears rejected outcome metadata before staff conflict and p
   assert.equal(ctx.modelPricingIntent.treatment,"骨盆调理");
   if(!expected){assert.equal(ctx.rejectedModelPricing,false);assert.equal(ctx.modelPricingIntent.promotionOption,null);}
  }
+});
+
+
+test("production 29721: future promotion permission cannot restore a quote or erase a complete ordinary answer",()=>{
+ const current="Hi～想了解 Neutro Sense TCM 9D 护理，有后续配套和优惠可以 WhatsApp 发我 😊";
+ const a=args(current,"9D 逆龄抗衰",{allowOfferEnquiries:true,conversationHistory:[turn("user",current,0)]});
+ const {hasFuturePromotionPermissionWithoutPrice}=require("../src/utils/customerEnquiryEvidence");
+ const {isSafeUnquotedReply}=require("../src/utils/verifiedPriceReply");
+ assert.equal(hasFuturePromotionPermissionWithoutPrice(current),true);
+ assert.equal(hasCustomerRequestedPriceReply({customerText:current,allowOfferEnquiries:true}),false);
+ const forged={treatment:"9D 逆龄抗衰",type:"price",prices:[{name:"Main offer",price:"RM488"}]};
+ assert.equal(resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:forged}).reason,"future_offer_permission_only");
+ const answer="9D 护理会根据个人情况进行评估。";
+ const opts={...a,treatment:forged.treatment,pricingDecision:forged,priceRequested:true,
+   aiFirstReplyAuthority:true,preserveNaturalReply:true,language:"zh"};
+ assert.equal(isSafeUnquotedReply(answer),true);
+ assert.deepEqual(ensureVerifiedPriceReply({...opts,reply:answer}),{reply:answer,restored:false});
+ for(const sep of ["\n",""]){
+   const result=ensureVerifiedPriceReply({...opts,reply:answer+sep+"目前优惠价 RM488。"});
+   assert.equal(result.reply,answer);
+   assert.equal(result.retainedModelText,answer);
+   assert.equal(result.verifiedQuote,undefined);
+ }
+ const mixed="9D 护理多少钱？以后有优惠发我看看";
+ assert.equal(hasFuturePromotionPermissionWithoutPrice(mixed),false);
+ assert.equal(hasCustomerRequestedPriceReply({customerText:mixed,allowOfferEnquiries:true}),true);
 });

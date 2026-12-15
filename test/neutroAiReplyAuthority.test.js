@@ -509,6 +509,7 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
     sendTrackedText:async(contact,value,origin,options)=>{assert.equal(typeof options.deferPendingCheck,"function");sends.push(value);return {sendResult:{success:true}};},
     console:{warn(){},info(){},log(){},error(){}},
   };
+  ctx.require=path=>require(path.replace("./utils/","../src/utils/"));
   ctx.replyOverrideAudit.modelText(reply);
   if(falseCommercialMetadata){
     const modelIntent={structured:true,outcome:"normal",priceQuery:true,packageQuery:true,treatment:"骨盆调理",serviceQuery:true,promotionOption:"Package A"};
@@ -516,7 +517,7 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
     assert.equal(candidate,null,text);
     Object.assign(ctx,{priceQuery:true,packageQuery:true,modelPricingIntent:modelIntent,modelPricingStage:"first_trial",
       legacyPricingApproval:{decision:null},semanticPricingApproval:null,rejectedModelPricing:true});
-    const resetStart=source.indexOf("    const ordinaryOutcomeWithoutPrice =");
+    const resetStart=source.indexOf("    const futureOfferPermissionOnly =");
     const resetEnd=source.indexOf("    const selectedPricingApproval =",resetStart);
     vm.runInNewContext(source.slice(resetStart,resetEnd),ctx);
     assert.equal(ctx.priceQuery,false);assert.equal(ctx.packageQuery,false);
@@ -529,7 +530,6 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
     return {structured:true,outcome:"normal",text:correctedReply||reply,details:{}};
   },x=>x,{maxCalls:2});
   ctx.parseAiReplyResult=x=>x;
-  ctx.require=path=>require(path.replace("./utils/","../src/utils/"));
   ctx.contactsRepo={setAiReviewAttention:async()=>({ai_review_id:1})};
   ctx.recordPricingStage=()=>{};
   await vm.runInNewContext("(async()=>{\n"+source.slice(start,end)+"\n})()",ctx);
@@ -557,6 +557,18 @@ test("actual downstream outbound reply flow retains cleaned acknowledgements and
      }
    }
  }
+ // Production inbound #29721: preserve the independently safe model wording
+ // even if the optional correction provider is unavailable.
+ const futureConsent="Hi～想了解 Neutro Sense TCM 9D 护理，有后续配套和优惠可以 WhatsApp 发我 😊";
+ const answer="9D 护理会根据个人情况进行评估。";
+ for(const mode of ["observe","enabled"]){
+   for(const [channel,senderId] of [["whatsapp",1],["whatsapp",2],["messenger",1]]){
+     for(const tail of ["","\n目前优惠价 RM488。","目前优惠价 RM488。"]){
+       assert.deepEqual(await run({text:futureConsent,reply:answer+tail,mode,channel,senderId,falseCommercialMetadata:true}),[answer],futureConsent);
+     }
+   }
+ }
+ assert.deepEqual(await run({text:futureConsent,reply:answer+"\n目前优惠价 RM488。",owned:false,falseCommercialMetadata:true}),[]);
  const items=fixture.promotions[0].packages[0].mediaTranslations.zh.caption.split("\n").filter(s=>s.startsWith("✅"));
  const valid=["Package A 包含：",...items].join("\n");
  assert.deepEqual(await run({text:"Package A 包含什么？",reply:valid+"\nRM999",correctedReply:valid}),[valid]);
@@ -996,7 +1008,7 @@ test("AI-owned appointment facts detect real conflicts without generating replac
 
 test("appointment correction is bounded and happens before accepting model intent",()=>{
  const source=require("node:fs").readFileSync(require.resolve("../src/server.js"),"utf8");
- const before=source.indexOf("const rawAiReply = await modelGetReply");
+ const before=source.indexOf("rawAiReply = await modelGetReply");
  const correction=source.indexOf("appointmentReplyCorrection:true",before);
  const accepted=source.indexOf("const salesState = salesFollowUpIntent",before);
  assert.ok(before>0&&before<correction&&correction<accepted);
@@ -1073,7 +1085,7 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.ok(end<src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end));
  assert.ok(src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end)<src.indexOf("const sendOutcome = await sendTrackedText(",end));
  const reply="Please ask our centre about the current price.";
- async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,closedTurn=false,closedTurnAttention=false,closedTurnAction=false,pelvicCase=null,selectedPackage=null,packageOnly=false,revokedPrice=false,noncommercialExcerpt=false,routineGuidanceCase=false,staleAppointmentMetadata=false,actualAppointment=false,recentCustomerPrice=false}={}){
+ async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,closedTurn=false,closedTurnAttention=false,closedTurnAction=false,pelvicCase=null,selectedPackage=null,packageOnly=false,revokedPrice=false,noncommercialExcerpt=false,routineGuidanceCase=false,staleAppointmentMetadata=false,actualAppointment=false,recentCustomerPrice=false,flaggedCase=false}={}){
   let calls=0,reviews=0;
   const pricingStages=[];
   const audit=authority.createReplyOverrideAudit(()=>{});
@@ -1108,7 +1120,7 @@ test("actual server final wording boundary holds backend output and never bypass
     resultMedia:facialCase||pelvicCase?[{enabled:true,service:treatment,items:[{imageUrl:"/api/config/result-media/image/101"},{imageUrl:"/api/config/result-media/image/102"}]}]:[]};
   // Capture approved terms before the simulated expiry, as production does.
   const approvalPromotions=promotions.map(p=>({...p,validUntil:null}));
-  const currentText=closedTurn?"Ok":customerText||(mixed?"一次多少？在哪里？":"一次多少");
+  const currentText=closedTurn?"Ok":(customerText||(mixed?"一次多少？在哪里？":"一次多少"))+(actualAppointment?"，我想预约明天":"");
   const now=Date.now();
   const turn=(role,content,seconds,extra={})=>({role,content,pricingCreatedAtMs:now-seconds*1000,
     ...(role==="assistant"?{pricingDeliveredBotMessage:true}:{}),...extra});
@@ -1231,7 +1243,10 @@ test("actual server final wording boundary holds backend output and never bypass
   const config={...facts,branches,businessType:"tcm_clinic",businessName:"Neutro Sense",aiPricingIntentMode:"enabled",aiReplyAuthorityMode:mode,
     automatedFollowUp:{complimentaryAssessmentExperienceEnabled:assessmentEnabled}};
   const optionalClosedTurn=closedTurn&&authority.canHonorNoReply({config,parsed:{structured:true,outcome:"normal",details:{}},customerText:currentText,history:commercialHistory,contact:{needs_attention:false},afterWordingFailure:true});
-  const ctx={naturalReplyAuthority:true,flagged:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,optionalClosedTurn,
+  const appointmentGuard=require("../src/utils/appointmentHoursGuard");
+  const appointmentContext=appointmentGuard.buildAppointmentTurnContext({customerText:currentText,receivedAt:new Date(now),now:new Date(now),hours:{weekly:{}}});
+  if(actualAppointment)assert.ok(appointmentGuard.appointmentTurnFacts(appointmentContext),currentText);
+  const ctx={naturalReplyAuthority:true,flagged:flaggedCase,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,optionalClosedTurn,
    reply:referenceOverride??(changedReference?reference+" 不限次数":wrongPrice?reference.replace(expectedAmount,"RM999"):wrongTrial?treatment+"目前价格是 "+expectedAmount:equivalent?original:reference),languageCheckedModelReply:closedTurn?closedDraft:naturalMixedDraft|| (modelCandidate?original:null),clinicConfig:config,approvedPricingDecision:verified&&!noApproval?decision:stale?{treatment:"脉冲波调理",prices:[{name:"Main offer",price:"RM388"}]}:null,fixedAdFirstReply:exception?{reply}:null,
    finalApprovedQuoteStatus:verified?require("../src/utils/finalPricingMediaAuthority").finalApprovedQuoteStatus:()=> "safe_unquoted",approvedPackagePricesCurrent:verified?mediaAuthority.approvedPackagePricesCurrent:()=>false,bookingReady:false,twoTreatmentQuote:null,
    ensureVerifiedPriceReply:verifiedPrice.ensureVerifiedPriceReply,localizedPriceServiceName:verifiedPrice.localizedPriceServiceName,preserveVerifiedModelQuote:verifiedPrice.preserveVerifiedModelQuote,reviewRequired:clinical,rm68CampaignContinuationTextOnly:false,staffPriceConflict:false,rejectedModelPricing:false,unresolvedAssessmentPrice:false,
@@ -1246,11 +1261,11 @@ test("actual server final wording boundary holds backend output and never bypass
    verifiedAdOpeningUnavailable:false,canSendAutomatedReply:()=>!takeover,modelGetReply:audit.wrapModel(async()=>{calls++;if((verified||routineGuidanceCase)&&!regenerate)throw Error("timeout");return regenerate;},x=>x),
    parseAiReplyResult:x=>x,finalizeModelOwnedWording:authority.finalizeModelOwnedWording,
    require:path=>require(path.replace("./utils/","../src/utils/")),replyOverrideAudit:audit,mediaLanguage:verified||routineGuidanceCase?language:"en",channel,
-   text:noncommercialExcerpt?"I want my hips to look smaller":verified||closedTurn||routineGuidanceCase?currentText:"How much?",contact:{id:5,whatsapp_sender_id:senderId,needs_attention:closedTurnAttention},savedInbound:{id:42},details:staleAppointmentMetadata?{appointmentScheduling:true,appointmentPreference:"weekend"}:null,appointmentTurnContext:actualAppointment?{issue:{status:"valid_day",date:"2027-01-16"}}:null,history:commercialHistory,commercialHistory,reviewCorrectionInput:null,
+   text:noncommercialExcerpt?"I want my hips to look smaller":verified||closedTurn||routineGuidanceCase?currentText:"How much?",contact:{id:5,whatsapp_sender_id:senderId,needs_attention:closedTurnAttention},savedInbound:{id:42},details:staleAppointmentMetadata?{appointmentScheduling:true,appointmentPreference:"weekend"}:null,appointmentTurnContext:actualAppointment||staleAppointmentMetadata?appointmentContext:null,history:commercialHistory,commercialHistory,reviewCorrectionInput:null,
    confirmedSingleBranchLocationAnswer:facialCase==="ad"?business.confirmedSingleBranchLocationAnswer:()=>null,confirmedBusinessHoursAnswer:()=>null,
    verifyLocationDraft:business.verifyLocationDraft,
    reviewContinuationTextOnly:false,verifiedPricingNonPriceGuidance:routineGuidance,verifiedPricingModelExcerpt:noncommercialExcerpt?reference:null,unresolvedKnownPrice:null,isSafeUnquotedReply:verifiedPrice.isSafeUnquotedReply,pelvicPackageComparison:null,comboOfferDecision:null,repeatVisitPriceReply:null,isBusinessLocationQuestion:facialCase==="ad"?business.isBusinessLocationQuestion:()=>false,
-   naturalAppointmentReplyConflict:()=>null,unsupportedSlotLimitClaim:()=>false,validatedOrdinaryQuote:null,
+   naturalAppointmentReplyConflict:appointmentGuard.naturalAppointmentReplyConflict,unsupportedSlotLimitClaim:appointmentGuard.unsupportedSlotLimitClaim,validatedOrdinaryQuote:null,
    verifiedUnquotedPricingReply:null,originalModelReply:null,wasFirstMessage:false,
    contactsRepo:{setAiReviewAttention:async()=>{reviews++;return recorded?{ai_review_id:1}:null;}}};
   if(correctionExhausted){for(let i=0;i<2;i++){try{await ctx.modelGetReply([],{});}catch{}}calls=0;}
@@ -1291,6 +1306,13 @@ test("actual server final wording boundary holds backend output and never bypass
      assert.equal(recovered.result.reply,recovered.ctx.verifiedPricingNonPriceGuidance);
      assert.doesNotMatch(recovered.result.reply,/RM388/u);
      assert.equal(recovered.reviews,0);
+     // A genuine handoff bypasses the wording boundary entirely; it cannot use the new fallback.
+     const flagged=await run({...routine,flaggedCase:true});
+     assert.equal(flagged.calls,0);
+     for(const extra of language==="zh"?["，怎么做","还有什么副作用"]:language==="en"?[", how does it work"," and is it painful"]:["，bagaimana cara rawatan"," dan adakah sakit"]){
+       const held=await run({...routine,customerText:customerText.replace(/[?？]$/u,"")+extra+"?"});
+       assert.equal(held.result.reply,undefined,extra);
+     }
      for(const bad of [{unsafe:true},{clinical:true},{takeover:true},{actualAppointment:true}]){
        const held=await run({...routine,...bad});
        assert.equal(held.result.reply,undefined,JSON.stringify(bad));
@@ -1303,6 +1325,19 @@ test("actual server final wording boundary holds backend output and never bypass
  const failed=await run();
  assert.equal(failed.reviews,1);assert.equal(failed.result.reply,undefined);
  assert.deepEqual(failed.pricingStages,[[null,"final_non_model_wording_held","held_before_send"]]);
+ // A standalone price enquiry with no verified treatment can still receive
+ // the already validated, amount-free question after provider failure.
+ for(const mode of ["observe","enabled"]){
+   const clarification="Which treatment would you like the price for?";
+   const recovered=await run({mode,referenceOverride:clarification});
+   assert.equal(recovered.result.reply,clarification);
+   assert.equal(recovered.reviews,0);
+   const unsafe=await run({mode,referenceOverride:clarification,unsafe:true});
+   assert.equal(unsafe.result.reply,undefined);
+   const takenOver=await run({mode,referenceOverride:clarification,takeover:true});
+   assert.equal(takenOver.result.reply,undefined);
+ }
+
  for(const mode of ["observe","enabled"]){
    const closed=await run({closedTurn:true,mode});
    assert.equal(closed.ctx.optionalClosedTurn,true);
@@ -1972,4 +2007,49 @@ test("routine assessment remains distinct from standalone offers across clinic l
    assert.equal(isVerifiedRoutineAssessmentStep({role:"assistant",content,pricingDeliveredBotMessage:true},candidates),false,content);
  }
  assert.equal(isSeparateAssessmentOffer("中医师会先帮你做一个1对1的体态评估+入门体验，了解你的体态和困扰，再看适合怎样调理 ❤️"),false);
+});
+
+test("initial model failure uses one shared-budget retry before accepting any reply",async()=>{
+ const fs=require("node:fs"),vm=require("node:vm");
+ const {createReplyOverrideAudit}=require("../src/utils/neutroAiReplyAuthority");
+ const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=source.indexOf("        let rawAiReply;");
+ const end=source.indexOf("        let parsedReply = parseAiReplyResult(rawAiReply);",start);
+ assert.ok(start>0&&end>start);
+ const block=source.slice(start,end);
+ const transient=Object.assign(new Error("timed out"),{code:"AI_TIMEOUT"});
+ const permanent=Object.assign(new Error("permission denied"),{code:"INVALID_API_KEY"});
+ const history=[{role:"user",content:"How much?"}],options={pricingIntentMode:"enabled"};
+ async function run({firstError=transient,secondError=null,staff=false,cancelled=false,unsafe=false,legacy=false,urgent=false,success=false}={}){
+   let calls=0,ownerChecks=0;
+   const audit=createReplyOverrideAudit(()=>{});
+   const reply={structured:true,outcome:"normal",text:"Which treatment?"};
+   const modelGetReply=audit.wrapModel(async(h,o)=>{
+     assert.equal(h,history);assert.equal(o,options);
+     calls++;
+     if(calls===1&&!success)throw firstError;
+     if(calls===2&&secondError)throw secondError;
+     return reply;
+   },x=>x,{maxCalls:2});
+   const context={modelGetReply,modelReplyHistory:history,replyOptions:options,
+     naturalReplyAuthority:!legacy,ai:{isRecoverableAiReplyFailure:e=>e.code==="AI_TIMEOUT"},
+     keywordReason:null,urgentSafety:urgent,marketingStopQuestion:false,hasClinicalMediaRisk:()=>unsafe,
+     isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,text:"How much?",
+     canSendAutomatedReply:()=>!cancelled,contact:{id:1},channel:"whatsapp",from:"test",
+     savedInbound:{id:2},wasFirstMessage:false,replyOverrideAudit:audit,
+     getAiOwnedContact:async(c,o)=>{ownerChecks++;assert.equal(o.inboundMessageId,2);return staff?null:c;}};
+   let result,error;
+   try{result=await vm.runInNewContext("(async()=>{"+block+"\nreturn rawAiReply;})()",context);}catch(e){error=e;}
+   return {calls,ownerChecks,result,error,audit,reply};
+ }
+ const recovered=await run();
+ assert.ifError(recovered.error);
+ assert.equal(recovered.result,recovered.reply);assert.equal(recovered.calls,2);assert.equal(recovered.ownerChecks,1);
+ assert.equal(recovered.audit.modelCallCount(),2);assert.equal(recovered.audit.modelAuthored("Which treatment?"),false);
+ for(const patch of [{firstError:permanent},{unsafe:true},{legacy:true},{urgent:true},{cancelled:true}]){
+   const held=await run(patch);assert.ok(held.error);assert.equal(held.calls,1);assert.equal(held.ownerChecks,0);
+ }
+ const takeover=await run({staff:true});assert.equal(takeover.calls,1);assert.equal(takeover.ownerChecks,1);assert.equal(takeover.result.wasFirstMessage,false);
+ const failed=await run({secondError:transient});assert.equal(failed.error,transient);assert.equal(failed.calls,2);
+ const ordinary=await run({success:true});assert.ifError(ordinary.error);assert.equal(ordinary.result,ordinary.reply);assert.equal(ordinary.calls,1);assert.equal(ordinary.ownerChecks,0);
 });

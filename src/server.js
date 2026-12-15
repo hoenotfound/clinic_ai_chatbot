@@ -908,6 +908,17 @@ async function processIncomingMessage(
       }
     }
 
+    // Staff-managed secondary chats must also preserve an authenticated
+    // staff appointment acceptance. Record only a pending preference: no
+    // AI reply, billing permission, attention alert or booking confirmation.
+    if(secondaryInboxOnly&&!mediaType&&!unsupportedType&&
+      ["aesthetic_clinic","tcm_clinic"].includes(clinicConfig.businessType)&&
+      require("./services/staffAppointmentAcceptanceService").isBriefAcceptance(incoming.text)){
+      persistingManualAttention=true;
+      await recordStaffAppointmentAcceptance(contact.id,savedInbound.id,incoming.text,{recordOnly:true});
+      persistingManualAttention=false;
+    }
+
     // Skip ordinary excluded text before lead scoring, model generation,
     // pricing/media selection and assistant draft creation. The inbound
     // remains saved and unread for staff in the secondary Inbox.
@@ -1852,7 +1863,22 @@ async function processIncomingMessage(
             hasCampaignConversation(commercialHistory) && stillDiscussingCampaign(commercialHistory,text) &&
             !campaignHasVerifiedNewService({history:commercialHistory,customerText:text,services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,resolveService:safeServiceFromCustomer}) ? campaignDay() : null,
         };
-        const rawAiReply = await modelGetReply(modelReplyHistory, replyOptions);
+        let rawAiReply;
+        try {
+          rawAiReply = await modelGetReply(modelReplyHistory, replyOptions);
+        } catch (generationError) {
+          // Recover once before any send reservation, using the original
+          // history and the existing per-turn model call limit. Never replay
+          // a send or retry a clinical/staff escalation as an ordinary turn.
+          if(!naturalReplyAuthority||!ai.isRecoverableAiReplyFailure(generationError)||
+            keywordReason||urgentSafety||marketingStopQuestion||hasClinicalMediaRisk(text)||
+            isActiveSafetyConcern(text)||isExplicitStaffRequest(text)||
+            (canSendAutomatedReply&&!canSendAutomatedReply()))throw generationError;
+          const owner=await getAiOwnedContact(contact,{channel,from,reason:"initial generation recovery",inboundMessageId:savedInbound.id});
+          if(!owner||(canSendAutomatedReply&&!canSendAutomatedReply()))return {wasFirstMessage,keywordReason};
+          replyOverrideAudit.note("initial_model_generation_recovery");
+          rawAiReply=await modelGetReply(modelReplyHistory,replyOptions);
+        }
         let parsedReply = parseAiReplyResult(rawAiReply);
         // One bounded regeneration of an unusable normal draft. Keep the
         // same trusted history and full downstream validation; never retry
@@ -2922,16 +2948,25 @@ async function processIncomingMessage(
         services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
         enabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true,
       });
+    const futureOfferPermissionOnly = aiPricingEnabled &&
+      require("./utils/customerEnquiryEvidence").hasFuturePromotionPermissionWithoutPrice(text);
     const ordinaryOutcomeWithoutPrice = aiPricingEnabled && isTreatmentOutcomeOnly(text) &&
       !legacyPricingApproval.decision && !semanticPricingApproval?.decision && !twoTreatmentQuote;
-    if(ordinaryOutcomeWithoutPrice){
+    if(ordinaryOutcomeWithoutPrice || futureOfferPermissionOnly){
       // A rejected commercial hint must not change conversational or media
       // intent, nor manufacture a conflicting-staff-price fallback.
       priceQuery=false;packageQuery=false;modelPricingStage=null;
       if(modelPricingIntent)modelPricingIntent={...modelPricingIntent,priceQuery:false,packageQuery:false,pricingStage:null,promotionOption:null};
       rejectedModelPricing=false;
     }
-    const selectedPricingApproval = unresolvedAssessmentPrice
+    if(futureOfferPermissionOnly){
+      // A future marketing opt-in is not a current quote or package request.
+      // Keep independent treatment/result intent, not rejected commercial actions.
+      twoTreatmentQuote=null;
+    }
+    const selectedPricingApproval = futureOfferPermissionOnly
+      ? {decision:null,reason:"future_offer_permission_only"}
+      : unresolvedAssessmentPrice
       ? {decision:null,reason:"assessment_or_treatment_fee_ambiguous"}
       : staleModelPricing
       ? {decision:null,reason:"stale_current_intent"}
@@ -4665,8 +4700,7 @@ async function processIncomingMessage(
       // permission after approval (review, booking or other later veto).
       // Do not re-read the model's raw package, treatment or intent fields.
       const approvedPriceIntent=Boolean(priceDecision&&
-        (priceDecision.type==="price"&&priceQuery ||
-          priceDecision.type==="package_options"&&(priceQuery||packageQuery)));
+        (["price","package_options"].includes(priceDecision.type)&&(priceQuery||packageQuery)));
       const approvedOrdinaryRequest=Boolean(aiPricingMode==="enabled"&&approvedPriceIntent&&
         !["customer_concern_both","confirmed_prior_quote"].includes(priceDecision.source));
       // An independently approved price enquiry does not become a booking
@@ -4675,7 +4709,11 @@ async function processIncomingMessage(
       const currentAppointmentFacts=require("./utils/appointmentHoursGuard").appointmentTurnFacts(appointmentTurnContext);
       const currentPriceEvidence=require("./utils/customerEnquiryEvidence");
       const additionalPriceQuestion=require("./utils/verifiedPriceReply").hasAdditionalPriceFallbackQuestion(text);
-      const independentPriceOnly=Boolean(approvedOrdinaryRequest&&!currentAppointmentFacts&&
+      // Only a single bounded enquiry qualifies. A compound turn must keep all its answer obligations.
+      const singleFallbackQuestion=String(text||"").normalize("NFKC").trim().replace(/[?？!！。\.]+$/u,"");
+      const standaloneFallbackQuestion=Boolean(singleFallbackQuestion&&!/[?？。.!！;；,，、\n\r]/u.test(singleFallbackQuestion)&&
+        !/(?:\b(?:and|or|also|plus|but|then|dan|atau|juga|serta|tetapi|kemudian)\b|还有|還有|以及|并且|並且|而且|另外|或者|还是|還是|同时|同時)/iu.test(singleFallbackQuestion));
+      const independentPriceOnly=Boolean(approvedOrdinaryRequest&&!flagged&&!currentAppointmentFacts&&standaloneFallbackQuestion&&
         (currentPriceEvidence.hasExplicitPriceRequest(text,{treatment:priceDecision?.treatment})||
           currentPriceEvidence.isStandalonePriceQuestion(text))&&
         !additionalPriceQuestion&&!locationFacts&&!hoursFacts&&!isBusinessLocationQuestion(text)&&
@@ -4708,19 +4746,19 @@ async function processIncomingMessage(
           new Set(prices.map(p=>p.name)).size!==prices.length||
           (named&&prices.some(p=>p.name==="Main offer"))||
           (priceDecision.type==="package_options"&&!named)||
-          prices.some(p=>p.sessionsIncluded!=null))
+          prices.some(p=>p.sessionsIncluded!=null&&(!Number.isSafeInteger(p.sessionsIncluded)||p.sessionsIncluded<1||p.sessionsIncluded>20)))
           return unavailable("scope_not_ordinary");
         // Named or voucher quotes need the configured terms, not just an
         // independently matched set of numbers. Keep the stricter comparator.
         const packageScope=named||prices.some(p=>p.afterVoucher);
-        const fullPackageTerms=prices.some(p=>p.afterVoucher||p.name!=="Main offer"&&p.title);
+        const fullPackageTerms=prices.some(p=>p.afterVoucher||p.sessionsIncluded!=null||p.name!=="Main offer"&&p.title);
         if(packageScope&&aiPricingMode!=="enabled")return unavailable("scope_not_ordinary");
         if(priceDecision.clinicalHistory||priceDecision.pendingClinicalContinuation||reviewRequired||reviewContinuationTextOnly||
           hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isExplicitStaffRequest(text))
           return unavailable("review_or_safety");
         if(bookingReady||twoTreatmentQuote||comboOfferDecision||pelvicPackageComparison||repeatVisitPriceReply||
           fixedAdFirstReply||rm68CampaignContinuationTextOnly||staffPriceConflict||rejectedModelPricing||
-          unresolvedAssessmentPrice||(!independentPriceOnly&&
+          unresolvedAssessmentPrice||currentAppointmentFacts||(!independentPriceOnly&&
             (details?.appointmentScheduling||details?.appointmentProposal||details?.appointmentPreference))||
           replyOverrideAudit.correctionReasons().includes("supersededOptionalAppointmentInvite"))
           return unavailable("protected_action_or_quote");
@@ -4749,7 +4787,7 @@ async function processIncomingMessage(
       // is not permission to send arbitrary backend replacements, omit another
       // question, or turn a genuine clinical/booking review into a normal reply.
       const verifiedRoutineGuidance=(
-        !priceDecision&&!priceQuery&&!packageQuery&&!reviewRequired&&!reviewContinuationTextOnly&&
+        !priceDecision&&!priceQuery&&!packageQuery&&!flagged&&!reviewRequired&&!reviewContinuationTextOnly&&
         !bookingReady&&!staffPriceConflict&&!rejectedModelPricing&&!unresolvedAssessmentPrice&&
         !unresolvedKnownPrice&&!fixedAdFirstReply&&!rm68CampaignContinuationTextOnly&&
         !twoTreatmentQuote&&!comboOfferDecision&&!pelvicPackageComparison&&!repeatVisitPriceReply&&
@@ -4760,14 +4798,13 @@ async function processIncomingMessage(
         !currentPriceEvidence.hasExplicitPriceRequest(text)&&
         !currentPriceEvidence.hasExplicitPackageOptionsRequest(text)&&
         !require("./utils/currentOfferEnquiry").isCurrentOfferEnquiry(text)&&
-        additionalPriceQuestion&&String(text||"").split(/[?？。;；\n]+/u).filter(part=>part.trim()).length===1&&
+        additionalPriceQuestion&&standaloneFallbackQuestion&&
         !isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)&&
         replyOverrideAudit.textChangeReasons().includes("ensureVerifiedPriceReply")&&
         replyOverrideAudit.textChangeReasons().every(reason=>reason==="ensureVerifiedPriceReply")&&
         verifiedPricingNonPriceGuidance&&isSafeUnquotedReply(verifiedPricingNonPriceGuidance)
       )?verifiedPricingNonPriceGuidance:null;
       const verifiedPriceFallback=()=>{
-        if(verifiedRoutineGuidance)return verifiedRoutineGuidance;
         const verified=configuredOrdinaryPrice();
         if(!verified)return null;
         return verified.mixed?[verified.configured,locationFacts.reply].join("\n\n"):verified.configured;
@@ -4824,9 +4861,36 @@ async function processIncomingMessage(
         !details?.appointmentScheduling&&!details?.appointmentProposal&&!details?.appointmentPreference&&!details?.appointmentIntent&&
         !isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)&&
         isSafeUnquotedReply(reference));
+      // If wording regeneration fails, recover only independently verified
+      // administrative facts or a complete, amount-free clarification.
+      // This does not create pricing, appointment, media or sales authority.
+      const verifiedRoutineFallback=()=>{
+        if(verifiedRoutineGuidance)return verifiedRoutineGuidance;
+        const quoted=verifiedPriceFallback();
+        if(quoted)return quoted;
+        if(hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isExplicitStaffRequest(text)||
+          priceDecision||reviewRequired||reviewContinuationTextOnly||bookingReady||
+          fixedAdFirstReply||rm68CampaignContinuationTextOnly||staffPriceConflict||
+          rejectedModelPricing||unresolvedAssessmentPrice||unresolvedKnownPrice||
+          verifiedPricingNonPriceGuidance||twoTreatmentQuote||comboOfferDecision||
+          pelvicPackageComparison||repeatVisitPriceReply||
+          details?.appointmentScheduling||details?.appointmentProposal||
+          details?.appointmentPreference||details?.appointmentIntent||
+          replyOverrideAudit.correctionReasons().includes("supersededOptionalAppointmentInvite"))
+          return null;
+        const enquiry=require("./utils/customerEnquiryEvidence");
+        if(!enquiry.hasCustomerPriceEnquiry(text)&&!priceQuery&&!packageQuery){
+          if(locationFacts&&!hoursFacts)return locationFacts.reply;
+          if(hoursFacts&&!locationFacts)return hoursFacts.reply;
+        }
+        if(enquiry.isStandalonePriceQuestion(text)&&!locationFacts&&!hoursFacts&&
+          require("./utils/repeatedPriceClarification").isPriceClarification(reference,true)&&
+          isSafeUnquotedReply(reference))return reference;
+        return null;
+      };
       const chosen=await finalizeModelOwnedWording({config:clinicConfig,audit:replyOverrideAudit,
         verifiedModelExcerpt:value=>canRetainModelExcerpt&&value===verifiedPricingModelExcerpt,
-        optionalReply:canCloseOptionalTurn,verifiedFallback:verifiedPriceFallback,
+        optionalReply:canCloseOptionalTurn,verifiedFallback:verifiedRoutineFallback,
         reply:reference,language:mediaLanguage,exception:Boolean(fixedAdFirstReply&&!verifiedAdOpeningUnavailable&&
           reference===fixedAdFirstReply.reply),
         candidate:languageCheckedModelReply,canSend:canSendAutomatedReply,getReply:modelGetReply,parseReply:parseAiReplyResult,
@@ -4852,7 +4916,6 @@ async function processIncomingMessage(
           if(require("./utils/aiSilentReviewPolicy").isIncompleteAnswer(draft,text))return priceReject("draft_incomplete");
           if(naturalAppointmentReplyConflict(draft,appointmentTurnContext,details||{})||
             unsupportedSlotLimitClaim(draft,text,(Array.isArray(history)?history:[]).filter(item=>item?.role==="assistant"&&item.pricingVerifiedStaffText===true),new Date(savedInbound.created_at||Date.now())))return priceReject("draft_appointment_conflict");
-          if(verifiedRoutineGuidance&&draft===verifiedRoutineGuidance)return true;
           if(staleOrdinaryQuote)
             return verifiedPendingPriceAcknowledgment(draft,priceDecision.treatment,mediaLanguage);
           // All ordinary candidates pass the existing appointment, price and
@@ -4860,6 +4923,7 @@ async function processIncomingMessage(
           // have already reviewed the actual answer; no wording comparison.
           const quoteGuard=guardUnfulfilledPriceQuote(draft,mediaLanguage,{validateMediaPromise:true});
           if(quoteGuard.changed||quoteGuard.mediaChanged)return priceReject("draft_unfulfilled_quote_or_media");
+          if(verifiedRoutineGuidance&&draft===verifiedRoutineGuidance)return true;
           if(priceDecision&&!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now()))
             return priceReject("offer_changed");
           const ordinary=priceDecision?configuredOrdinaryPrice():null;
@@ -4962,7 +5026,7 @@ async function processIncomingMessage(
       if(chosen.source==="model_excerpt")replyOverrideAudit.note("verified_model_excerpt_preserved");
       if(chosen.source==="verified_configured_facts"){
         replyOverrideAudit.note(verifiedRoutineGuidance&&chosen.reply===verifiedRoutineGuidance
-          ?"verified_routine_guidance_preserved_after_wording_hold":"verified_price_preserved_after_wording_hold");
+          ?"verified_routine_guidance_preserved_after_wording_hold":priceDecision?"verified_price_preserved_after_wording_hold":"verified_routine_reply_preserved_after_wording_hold");
       }
       if(chosen.reply!==reply){
         reply=chosen.reply;

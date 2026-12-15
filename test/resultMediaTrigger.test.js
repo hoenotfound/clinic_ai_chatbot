@@ -974,3 +974,14 @@ test("context fallback does not use the DB when old trigger already passed its d
   assert.equal(reads, 0);
   assert.deepEqual(reasons, ["result_media_recently_sent"]);
 });
+
+
+test("explicit result photo request survives future promotional consent without current pricing flags",async()=>{
+ const selected=await resolveResultMediaForReply(base({
+   customerText:"3D 小颜术可以看效果图吗？以后有优惠发我看看",
+   priceQuery:false,packageQuery:false,serviceQuery:false,treatment:null,
+   resultMedia:[{...resultMedia[0],triggerMode:"service_enquiry",sendAfterPrice:undefined}],
+ }));
+ assert.equal(selected?.service,"3D 小颜术");
+ assert.equal(selected?.items.length,1);
+});
