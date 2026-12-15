@@ -1984,10 +1984,11 @@ test("initial model failure uses one shared-budget retry before accepting any re
      savedInbound:{id:2},wasFirstMessage:false,replyOverrideAudit:audit,
      getAiOwnedContact:async(c,o)=>{ownerChecks++;assert.equal(o.inboundMessageId,2);return staff?null:c;}};
    let result,error;
-   try{result=await vm.runInNewContext("(async()=>{"+block+"\\nreturn rawAiReply;})()",context);}catch(e){error=e;}
+   try{result=await vm.runInNewContext("(async()=>{"+block+"\nreturn rawAiReply;})()",context);}catch(e){error=e;}
    return {calls,ownerChecks,result,error,audit,reply};
  }
  const recovered=await run();
+ assert.ifError(recovered.error);
  assert.equal(recovered.result,recovered.reply);assert.equal(recovered.calls,2);assert.equal(recovered.ownerChecks,1);
  assert.equal(recovered.audit.modelCallCount(),2);assert.equal(recovered.audit.modelAuthored("Which treatment?"),false);
  for(const patch of [{firstError:permanent},{unsafe:true},{legacy:true},{urgent:true},{cancelled:true}]){
@@ -1995,5 +1996,5 @@ test("initial model failure uses one shared-budget retry before accepting any re
  }
  const takeover=await run({staff:true});assert.equal(takeover.calls,1);assert.equal(takeover.ownerChecks,1);assert.equal(takeover.result.wasFirstMessage,false);
  const failed=await run({secondError:transient});assert.equal(failed.error,transient);assert.equal(failed.calls,2);
- const ordinary=await run({success:true});assert.equal(ordinary.result,ordinary.reply);assert.equal(ordinary.calls,1);assert.equal(ordinary.ownerChecks,0);
+ const ordinary=await run({success:true});assert.ifError(ordinary.error);assert.equal(ordinary.result,ordinary.reply);assert.equal(ordinary.calls,1);assert.equal(ordinary.ownerChecks,0);
 });
