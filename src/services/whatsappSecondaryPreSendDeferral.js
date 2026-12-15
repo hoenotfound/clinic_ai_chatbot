@@ -86,6 +86,16 @@ const RECLAIM_SQL=` ON CONFLICT (sender_id,contact_id,anchor_message_id,slot_hou
    AND ${'TABLE'}.retry_after<=NOW()
    AND ${'TABLE'}.defer_count<=8
  RETURNING id`;
+const {recoverableMarketingAttemptSql}=require("../utils/whatsappSecondaryFollowUpEligibility");
+function marketingRecoveryReclaimClause(){
+ const table="whatsapp_sender_marketing_followup_attempts";
+ // Exactly one additional claim of the original pre-save blocked attempt.
+ // Increment the durable counter only on that recovery, not normal deferral.
+ return reclaimClause(table)
+   .replace("claimed_at=NOW()","claimed_at=NOW(),defer_count=CASE WHEN "+table+".status='blocked' THEN 1 ELSE "+table+".defer_count END")
+   .replace(" WHERE "+table+".status='deferred'"," WHERE ("+table+".status='deferred'")
+   .replace("AND "+table+".defer_count<=8","AND "+table+".defer_count<=8) OR "+recoverableMarketingAttemptSql(table));
+}
 function reclaimClause(table){
  if(!TABLES.has(table))throw Error("Invalid secondary follow-up ledger");
  return RECLAIM_SQL.replaceAll("TABLE",table);
@@ -101,4 +111,4 @@ function deferredRetryAtSql(table,anchor){
      AND pending.anchor_message_id=${anchor} AND pending.slot_hours=rule.slot_hours
      AND pending.status='deferred')`;
 }
-module.exports={isProvenPreProviderBlock,isDeferrableFollowUpBlock,deferProvenUnsent,reclaimClause,PRE_PROVIDER_CODE,DEFERRED_READY_PREDICATE,deferredRetryAtSql};
+module.exports={marketingRecoveryReclaimClause,isProvenPreProviderBlock,isDeferrableFollowUpBlock,deferProvenUnsent,reclaimClause,PRE_PROVIDER_CODE,DEFERRED_READY_PREDICATE,deferredRetryAtSql};
