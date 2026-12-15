@@ -456,8 +456,11 @@ const POTENTIAL_DUE_SQL=deriveSecondaryPotentialDueSql(CANDIDATES_SQL,{
  deferredReadyPredicate:DEFERRED_READY_PREDICATE,
  quietWindowEndMarker:"   AND inbound.created_at>$4::timestamptz-INTERVAL '7 days'",
 });
-// Day4/Day6 must be anchored to the first verified reply in the seven-day
-// ad-originated free-entry session, never the latest customer inbound.
+// Day4/Day6 remain anchored to the first verified reply in the seven-day
+// ad-originated session, never the latest customer inbound. Delivery-only
+// intentionally discards pricing metadata (PR #767). Its exact signed,
+// matched receipt proves delivery evidence, not free pricing or consent.
+// Explicit historical pricing conflicts remain disqualifying.
 const EXTENDED_SESSION_SQL=`
  JOIN LATERAL(
   SELECT origin.id AS origin_id, reply.created_at AS first_reply_at
@@ -482,8 +485,9 @@ const EXTENDED_SESSION_SQL=`
   ) reply ON TRUE
   JOIN whatsapp_sender_status_receipts receipt ON receipt.sender_id=sa.id
     AND receipt.wamid=reply.whatsapp_message_id
-    AND receipt.matched=TRUE AND receipt.pricing_type='free_entry_point'
-    AND receipt.pricing_billable=FALSE
+    AND receipt.matched=TRUE AND ((receipt.pricing_type='free_entry_point'
+    AND receipt.pricing_billable=FALSE) OR (${deliveryOnlySql()}
+      AND receipt.pricing_type IS NULL AND receipt.pricing_billable IS NULL))
     AND receipt.delivery_status IN('sent','delivered','read')
     AND receipt.meta_phone_number_id=sa.meta_phone_number_id
     AND receipt.meta_account_id=sa.meta_account_id
@@ -497,9 +501,11 @@ const EXTENDED_SESSION_SQL=`
     AND $4::timestamptz<reply.created_at+INTERVAL '167 hours'
     AND NOT EXISTS(SELECT 1 FROM whatsapp_sender_status_receipts conflict
       WHERE conflict.sender_id=sa.id AND conflict.wamid=reply.whatsapp_message_id
-        AND (conflict.pricing_billable IS DISTINCT FROM FALSE
-          OR conflict.pricing_type IS DISTINCT FROM 'free_entry_point'
-          OR conflict.delivery_status='failed'))
+        AND (conflict.delivery_status='failed' OR (
+          NOT (${deliveryOnlySql()} AND conflict.pricing_type IS NULL
+            AND conflict.pricing_billable IS NULL)
+          AND (conflict.pricing_billable IS DISTINCT FROM FALSE
+            OR conflict.pricing_type IS DISTINCT FROM 'free_entry_point'))))
   ORDER BY reply.created_at,origin.id LIMIT 1
  ) qualified_session ON TRUE
 `;
