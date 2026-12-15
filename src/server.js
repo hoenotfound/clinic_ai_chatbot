@@ -4797,9 +4797,34 @@ async function processIncomingMessage(
         !details?.appointmentScheduling&&!details?.appointmentProposal&&!details?.appointmentPreference&&!details?.appointmentIntent&&
         !isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)&&
         isSafeUnquotedReply(reference));
+      // If wording regeneration fails, recover only independently verified
+      // administrative facts or a complete, amount-free clarification.
+      // This does not create pricing, appointment, media or sales authority.
+      const verifiedRoutineFallback=()=>{
+        const quoted=verifiedPriceFallback();
+        if(quoted)return quoted;
+        if(priceDecision||reviewRequired||reviewContinuationTextOnly||bookingReady||
+          fixedAdFirstReply||rm68CampaignContinuationTextOnly||staffPriceConflict||
+          rejectedModelPricing||unresolvedAssessmentPrice||unresolvedKnownPrice||
+          verifiedPricingNonPriceGuidance||twoTreatmentQuote||comboOfferDecision||
+          pelvicPackageComparison||repeatVisitPriceReply||
+          details?.appointmentScheduling||details?.appointmentProposal||
+          details?.appointmentPreference||details?.appointmentIntent||
+          replyOverrideAudit.correctionReasons().includes("supersededOptionalAppointmentInvite"))
+          return null;
+        const enquiry=require("./utils/customerEnquiryEvidence");
+        if(!enquiry.hasCustomerPriceEnquiry(text)&&!priceQuery&&!packageQuery){
+          if(locationFacts&&!hoursFacts)return locationFacts.reply;
+          if(hoursFacts&&!locationFacts)return hoursFacts.reply;
+        }
+        if(enquiry.isStandalonePriceQuestion(text)&&!locationFacts&&!hoursFacts&&
+          require("./utils/repeatedPriceClarification").isPriceClarification(reference,true)&&
+          isSafeUnquotedReply(reference))return reference;
+        return null;
+      };
       const chosen=await finalizeModelOwnedWording({config:clinicConfig,audit:replyOverrideAudit,
         verifiedModelExcerpt:value=>canRetainModelExcerpt&&value===verifiedPricingModelExcerpt,
-        optionalReply:canCloseOptionalTurn,verifiedFallback:verifiedPriceFallback,
+        optionalReply:canCloseOptionalTurn,verifiedFallback:verifiedRoutineFallback,
         reply:reference,language:mediaLanguage,exception:Boolean(fixedAdFirstReply&&!verifiedAdOpeningUnavailable&&
           reference===fixedAdFirstReply.reply),
         candidate:languageCheckedModelReply,canSend:canSendAutomatedReply,getReply:modelGetReply,parseReply:parseAiReplyResult,
@@ -4933,7 +4958,7 @@ async function processIncomingMessage(
       }
       if(chosen.source==="model_excerpt")replyOverrideAudit.note("verified_model_excerpt_preserved");
       if(chosen.source==="verified_configured_facts"){
-        replyOverrideAudit.note("verified_price_preserved_after_wording_hold");
+        replyOverrideAudit.note(priceDecision?"verified_price_preserved_after_wording_hold":"verified_routine_reply_preserved_after_wording_hold");
       }
       if(chosen.reply!==reply){
         reply=chosen.reply;
