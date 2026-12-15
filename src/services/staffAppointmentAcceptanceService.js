@@ -16,7 +16,7 @@ function isBriefAcceptance(value) {
   // Normalize only known short affirmative words, not arbitrary sentences.
   if(/^(?:o\s*k(?:\s*a\s*y)?|y\s*e\s*s)$/iu.test(text))text=text.replace(/\s+/gu,"");
   if (!text || text.length > 45) return false;
-  return /^(?:ok(?:ay)?|yes(?:\s*,?\s*confirm(?:ed)?)?|sure|can|confirmed?|alright|fine|好的?|可以(?:的)?|没问题|沒問題|行|嗯|好呀|可以呀|是的|boleh|baik|ya|setuju)$/iu.test(text);
+  return /^(?:ok(?:ay)?(?:\s*,?\s+can)?|yes(?:\s*,?\s*confirm(?:ed)?)?|sure|can|confirmed?|alright|fine|好的?|可以(?:的)?|没问题|沒問題|行|嗯|好呀|可以呀|是的|boleh|baik|ya|setuju)$/iu.test(text);
 }
 
 function isDirectBookingIntent(value) {
@@ -164,7 +164,7 @@ function recoverCustomerDateStaffTime(row,config,now){
   if(!/^\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?$/u.test(date))return null;
   const time=String(row.staff_text||"").normalize("NFKC").trim().match(/^(?:[1-9][.)]\s*)?((?:1[0-2]|0?[1-9])(?:[:.][0-5]\d)?\s*(?:am|pm))\s*(?:can|ok(?:ay)?|works?|available|boleh)\s*[?？]$/iu);
   if(!time)return null;
-  const joined=date+" "+time[1]+" "+ "can?";
+  const joined=date+" "+time[1]+" can?";
   if(!verifiedStaffSlot(joined,new Date(row.staff_at),now,config.hours))return null;
   return {...row,staff_text:joined,customer_date_message_id:row.prior_staff_message_id};
 }
