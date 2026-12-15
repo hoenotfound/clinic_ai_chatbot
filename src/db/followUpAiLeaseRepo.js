@@ -12,6 +12,7 @@ function clinicRescheduleHoldSql() {
     : "TRUE";
 }
 function reservePricingQuietSlot() {
+  if (/^Neutro\s+Sense\b/iu.test(String(clinicConfig.businessName||clinicConfig.clinicName||""))) return false;
   return clinicConfig.automatedFollowUp?.enabled === true &&
     clinicConfig.automatedFollowUp?.pricingReminder?.enabled === true;
 }
