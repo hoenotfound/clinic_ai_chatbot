@@ -276,7 +276,6 @@ async function sendSecondaryStaffText({
       inboundMessageId:anchorMessageId,outboundMessageId:mid});
   };
   const stillEligible=async()=>!automatedOrigin ||
-    (standalonePricingReminder===true && await standaloneEligible()) ||
     // One signed, sender-bound 131060 selection menu may be sent to an old
     // contact; no ordinary AI, media or follow-up receives this exception.
     (recoveryMenu && origin==="system_fallback" &&
@@ -299,6 +298,7 @@ async function sendSecondaryStaffText({
             database,env,inboundMessageId:anchorMessageId,outboundMessageId:mid
           })
         : await audienceEligible(cid,{database,env})) ||
+    (standalonePricingReminder===true && await standaloneEligible().catch(()=>false)) ||
     (origin==="ai_reply" && !dispatchTransport && !templateRequest &&
      await isSecondarySupervisedAiTextTestEligible(cid,{database,env,now:now()})));
   if (!await stillEligible())return preBlock("secondary_ads_only_contact_ineligible");
