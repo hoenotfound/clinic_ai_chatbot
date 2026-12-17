@@ -87,36 +87,18 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: portal-frontend/package-lock.json
-      # Temporary read-only lockfile generation for the reviewed Vite security
-      # update; restore the checked-in files before running normal CI.
-      - name: Generate Vite security lockfile delta
-        run: |
-          cp package-lock.json /tmp/portal-lock-before.json
-          npm view vite versions --json --prefer-online | node -e 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>console.log("VITE_VERSIONS "+JSON.stringify(JSON.parse(s).filter(v=>/^8\\./.test(v)&&!v.includes("-")).slice(-30))));'
-          version="$(npm view 'vite@8.2.5' version --prefer-online 2>/dev/null || true)"
-          if [ "$version" != "8.2.5" ]; then
-            version="$(npm view 'vite@8.3.7' version --prefer-online 2>/dev/null || true)"
-          fi
-          if [ "$version" != "8.2.5" ] && [ "$version" != "8.3.7" ]; then
-            echo "No confirmed fixed Vite version available in registry"; exit 1
-          fi
-          npm install --package-lock-only --ignore-scripts --save-dev --save-exact "vite@$version" --prefer-online
-          node -e 'const fs=require("fs"),a=JSON.parse(fs.readFileSync("/tmp/portal-lock-before.json")),b=require("./package-lock.json");for(const k of new Set([...Object.keys(a.packages),...Object.keys(b.packages)])){if(JSON.stringify(a.packages[k])!==JSON.stringify(b.packages[k]))console.log("LOCK_DELTA "+JSON.stringify({path:k,value:b.packages[k]??null}));}'
-          git restore -- package.json package-lock.json
       - run: npm ci
       - run: npm run lint
       - run: npm run build
-      # All production dependencies remain strictly audited. A full dev-tool
-      # audit follows, and accepts ONLY the single time-limited, dev-only
-      # picomatch GHSA-fc5q-39xc-vjpf exception with exact lockfile validation.
-      # No known production vulnerability, new advisory or registry error may
-      # produce a green status. Remove the exception when upstream is patched.
+      # Audit production and development dependencies independently. The old
+      # picomatch exception expired and is no longer needed. No exception or
+      # vulnerability waiver applies to the release gate.
       - name: Audit portal production dependencies (required)
         run: bash "$GITHUB_WORKSPACE/.github/scripts/npm-audit-retry.sh" --omit=dev --audit-level=moderate
       - name: Test fail-closed frontend audit policy
         run: node --test "$GITHUB_WORKSPACE/.github/scripts/audit-portal-exception.test.cjs"
-      - name: Audit all portal dependencies with expiring known dev-only exception
-        run: node "$GITHUB_WORKSPACE/.github/scripts/audit-portal-exception.cjs"
+      - name: Audit all portal dependencies (required, no exception)
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/npm-audit-retry.sh" --audit-level=moderate
 
   portal-playwright:
     name: playwright-${{ matrix.label }}
