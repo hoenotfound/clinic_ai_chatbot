@@ -529,7 +529,15 @@ function hasAdditionalPriceFallbackQuestion(customerText){
   // monetary amounts (e.g. RM1,288). A courtesy prefix/suffix is not an enquiry.
   const clauses=text.normalize("NFKC").replace(/(?<!\d),|,(?!\d)/gu,";")
     .split(";").filter(part=>!/^\s*(?:请问|請問|谢谢(?:你|您)?|謝謝(?:你|您)?|please|pls|thanks?|thank you|terima kasih|tolong)[\s.!?。！？，😊🙏]*$/iu.test(part)).join(";");
-  return hasSeparateNonPriceEnquiry(clauses)||SESSION_OR_DURATION_QUESTION.test(text)||
+  // Recognize independently bounded commercial questions followed by any
+  // other clause, including an unfamiliar question with no price keywords.
+  // This is only an answer-obligation detector, not price authorization.
+  const offer=require("./currentOfferEnquiry");
+  const parts=text.normalize("NFKC").split(/[?？。;；!！\n]+|(?<!\d),|,(?!\d)|(?:以及|还有|還有)|\b(?:and|dan|also)\b/iu)
+    .map(x=>x.trim()).filter(x=>x&&!/^(?:hi|hello|hai|你好|您好|请问|請問|please|pls|谢谢(?:你|您)?|謝謝(?:你|您)?|thanks?|thank you|terima kasih|tolong)[\s.!?。！？，😊🙏~]*$/iu.test(x));
+  const commercial=x=>isStandalonePriceQuestion(x)||offer.isGenericCurrentCommercialQuestion(x);
+  const independentOther=parts.some(commercial)&&parts.some(x=>!commercial(x));
+  return independentOther||hasSeparateNonPriceEnquiry(clauses)||SESSION_OR_DURATION_QUESTION.test(text)||
     RECOVERY_OR_DOWNTIME_QUESTION.test(text);
 }
 
