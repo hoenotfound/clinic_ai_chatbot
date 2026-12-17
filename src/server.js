@@ -3922,12 +3922,32 @@ async function processIncomingMessage(
       }
       if((knownPriceReview || modelPricingIntent?.currentRoutinePriceReview) && !recordedReview?.ai_review_id)
         clinicalAcknowledgement=null;
+      // A durable review of one unknown fact must not suppress verified
+      // independent administrative facts. Keep this text-only, with no
+      // inferred appointment, price, diagnosis, or promise of media.
+      let verifiedReviewFallback=false;
+      if(naturalReplyAuthority&&recordedReview?.ai_review_id&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
+        !isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&!isDefiniteAppointmentCancellation(text)){
+        const facts=require("./utils/verifiedPricingBusinessFacts").independentReviewBusinessFacts({
+          customerText:text,branches:clinicConfig.branches,hours:clinicConfig.hours,language:mediaLanguage});
+        const clinical=category==="clinical";
+        const unclearAbbreviation=clinical&&/(?:^|\s|是|有|患)([A-Z]{3,8})(?:[。.!？?\s]|$)/u.test(String(text||""));
+        const fallback=clinical?(unclearAbbreviation
+          ?(mediaLanguage==="en"?"Could you clarify what that abbreviation means? A practitioner will need to assess suitability first.":mediaLanguage==="ms"?"Boleh jelaskan maksud singkatan itu? Kesesuaian perlu dinilai oleh pengamal terlebih dahulu.":"请问你提到的英文缩写具体指什么呢？是否适合护理需要由中医师先评估。")
+          :(mediaLanguage==="en"?"Your suitability needs to be assessed by a practitioner before treatment.":mediaLanguage==="ms"?"Kesesuaian anda perlu dinilai oleh pengamal sebelum rawatan.":"是否适合护理需要由中医师先了解你的情况并评估哦。"))
+          :(mediaLanguage==="en"?"The remaining details need confirmation from the centre.":mediaLanguage==="ms"?"Butiran yang lain perlu disahkan oleh pihak pusat.":"其他细节需要门店进一步确认哦。");
+        if(facts.reply||!clinicalAcknowledgement){
+          clinicalAcknowledgement=[facts.reply,fallback].filter(Boolean).join("\n\n");
+          verifiedReviewFallback=true;
+          replyOverrideAudit.note("verified_independent_review_facts");
+        }
+      }
       replyOverrideAudit.note("staff_review_"+category);
       // Only model-authored ordinary acknowledgments reach the provider.
       // Required specialty clinical guidance is deliberately retained.
       if(naturalReplyAuthority && clinicalAcknowledgement &&
         modelOwnedOutgoingDecision({config:clinicConfig,audit:replyOverrideAudit,reply:clinicalAcknowledgement,
-          language:mediaLanguage,exception:Boolean(urgentSafety||keywordReason||isActiveSafetyConcern(text)||
+          language:mediaLanguage,exception:Boolean(verifiedReviewFallback||urgentSafety||keywordReason||isActiveSafetyConcern(text)||
             (category==="clinical"&&(isBreastLumpConcern(text)||rm68ClinicalConcern)))})==="hold"){
         clinicalAcknowledgement=null;
         replyOverrideAudit.note("review_non_model_wording_held");
@@ -4687,7 +4707,8 @@ async function processIncomingMessage(
       const mixedPriceLocation=priceDecision?businessFacts.splitPriceLocationQuestion(text):null;
       const mixedPriceHours=priceDecision?businessFacts.splitPriceHoursQuestion(text):null;
       const locationFacts=confirmedSingleBranchLocationAnswer({customerText:mixedPriceLocation?.locationText||text,branches:clinicConfig.branches,
-        language:mediaLanguage,resolvedLanguage:mediaLanguage,omitInvitation:true});
+        language:mediaLanguage,resolvedLanguage:mediaLanguage,omitInvitation:true,
+        modelLocationOnly:!priceDecision&&typeof modelLocationOnly!=="undefined"&&modelLocationOnly});
       const hoursFacts=confirmedBusinessHoursAnswer({customerText:mixedPriceHours?.hoursText||text,hours:clinicConfig.hours,language:mediaLanguage});
       // A changed offer is not permission to quote the old price, but the
       // model may independently acknowledge that the current fee is unknown.
@@ -4750,7 +4771,8 @@ async function processIncomingMessage(
         !priceDecision?.clinicalHistory&&!priceDecision?.pendingClinicalContinuation);
       const ignoreInheritedAppointment=Boolean(independentCommercialTurn&&
         (independentPriceOnly||mediaProcessContext||durationContext||guidanceContext||partialCommercialRecovery||mixedPriceLocation&&locationFacts||mixedPriceHours&&hoursFacts));
-      const finalAppointmentDetails=ignoreInheritedAppointment?{}:details||{};
+      const finalAppointmentDetails=ignoreInheritedAppointment||(!priceDecision&&!currentAppointmentFacts&&
+        (locationFacts||hoursFacts)&&!bookingReady&&!reviewRequired&&!priceQuery&&!packageQuery)?{}:details||{};
       const configuredOrdinaryPrice=()=>{
         const mixed=Boolean(mixedPriceLocation&&locationFacts&&approvedOrdinaryRequest);
         const mixedHours=Boolean(mixedPriceHours&&hoursFacts&&approvedOrdinaryRequest);
@@ -4905,7 +4927,13 @@ async function processIncomingMessage(
       // If wording regeneration fails, recover only independently verified
       // administrative facts or a complete, amount-free clarification.
       // This does not create pricing, appointment, media or sales authority.
+      const verifiedAdministrativeReply=Boolean(!priceDecision&&!priceQuery&&!packageQuery&&!reviewRequired&&!bookingReady&&
+        !currentAppointmentFacts&&!hasClinicalMediaRisk(text)&&!isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&
+        !fixedAdFirstReply&&!rm68CampaignContinuationTextOnly&&!staffPriceConflict&&!rejectedModelPricing&&!unresolvedAssessmentPrice&&
+        !unresolvedKnownPrice&&!verifiedPricingNonPriceGuidance&&!twoTreatmentQuote&&!comboOfferDecision&&!pelvicPackageComparison&&!repeatVisitPriceReply&&
+        (locationFacts&&!hoursFacts||hoursFacts&&!locationFacts));
       const verifiedRoutineFallback=()=>{
+        if(verifiedAdministrativeReply)return locationFacts?.reply||hoursFacts?.reply;
         if(verifiedRoutineGuidance)return verifiedRoutineGuidance;
         const quoted=verifiedPriceFallback();
         if(quoted)return quoted;
