@@ -1100,8 +1100,8 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.ok(end<src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end));
  assert.ok(src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end)<src.indexOf("const sendOutcome = await sendTrackedText(",end));
  const reply="Please ask our centre about the current price.";
- async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,closedTurn=false,closedTurnAttention=false,closedTurnAction=false,pelvicCase=null,selectedPackage=null,packageOnly=false,revokedPrice=false,noncommercialExcerpt=false,routineGuidanceCase=false,staleAppointmentMetadata=false,actualAppointment=false,recentCustomerPrice=false,flaggedCase=false,durableJob=false,recovering=false,businessContext=false,contextualGoal=null}={}){
-  let calls=0,reviews=0;
+ async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,closedTurn=false,closedTurnAttention=false,closedTurnAction=false,pelvicCase=null,selectedPackage=null,packageOnly=false,revokedPrice=false,noncommercialExcerpt=false,routineGuidanceCase=false,staleAppointmentMetadata=false,actualAppointment=false,recentCustomerPrice=false,flaggedCase=false,durableJob=false,recovering=false,businessContext=false,contextualGoal=null,extraCleanup=false,pendingClinical=false}={}){
+  let calls=0,reviews=0,technical=0;
   const pricingStages=[];
   const audit=authority.createReplyOverrideAudit(()=>{});
   const treatment=pelvicCase?"骨盆调理":facialCase?"3D 小颜术":"脉冲波调理";
@@ -1237,6 +1237,7 @@ test("actual server final wording boundary holds backend output and never bypass
     reference=priced.reply;
     audit.modelText(draft);
     audit.change("ensureVerifiedPriceReply",draft,reference);
+    if(extraCleanup)audit.change("guardUnconfirmedMediaPromise",reference+"\nI will send a photo.",reference);
   }else if(routineGuidanceCase){
     const draft=language==="en"?"The number of sessions depends on your condition. First Trial RM388":
       language==="ms"?"Bilangan sesi bergantung pada keadaan anda. First Trial RM388":
@@ -1301,12 +1302,13 @@ test("actual server final wording boundary holds backend output and never bypass
    reviewContinuationTextOnly:false,verifiedPricingNonPriceGuidance:routineGuidance,verifiedPricingModelExcerpt:noncommercialExcerpt?reference:null,unresolvedKnownPrice:null,isSafeUnquotedReply:verifiedPrice.isSafeUnquotedReply,pelvicPackageComparison:null,comboOfferDecision:null,repeatVisitPriceReply:null,isBusinessLocationQuestion:facialCase==="ad"?business.isBusinessLocationQuestion:()=>false,
    naturalAppointmentReplyConflict:appointmentGuard.naturalAppointmentReplyConflict,unsupportedSlotLimitClaim:appointmentGuard.unsupportedSlotLimitClaim,validatedOrdinaryQuote:null,
    verifiedUnquotedPricingReply:null,originalModelReply:null,wasFirstMessage:false,
-   contactsRepo:{setAiReviewAttention:async()=>{reviews++;return recorded?{ai_review_id:1}:null;}}};
+   readRoutineReviewEvidence:async()=>({pendingClinicalReview:pendingClinical}),
+   contactsRepo:{setAiReviewAttention:async()=>{reviews++;return recorded?{ai_review_id:1}:null;},setAiReplyValidationAttention:async()=>{technical++;}}};
   if(correctionExhausted){for(let i=0;i<2;i++){try{await ctx.modelGetReply([],{});}catch{}}calls=0;}
   let result,retryCode;
   try {result=await vm.runInNewContext("(async()=>{"+src.slice(start,end)+"\nreturn {reply};})()",ctx);}
   catch(error){if(!durableJob||error?.code!=="AI_REPLY_FINAL_WORDING_RETRY")throw error;retryCode=error.code;result={};}
-  return {result,calls,reviews,ctx,decision,mediaAuthority,facts,pricingStages,retryCode};
+  return {result,calls,reviews,technical,ctx,decision,mediaAuthority,facts,pricingStages,retryCode};
  }
  for(const mode of ["observe","enabled"]){
    for(const [channel,senderId] of [["whatsapp",1],["whatsapp",2],["messenger",1]]){
@@ -1369,6 +1371,18 @@ test("actual server final wording boundary holds backend output and never bypass
    const fixed=await run({...opts,regenerate:correction});
    assert.equal(fixed.result.reply,goal.answer,JSON.stringify(opts));
    assert.equal(fixed.reviews,0);assert.equal(fixed.calls,1);assert.equal(fixed.retryCode,undefined);
+   const multiple=await run({...opts,extraCleanup:true,regenerate:correction});
+   assert.equal(multiple.result.reply,goal.answer);assert.equal(multiple.reviews,0);
+   const pending=await run({...opts,pendingClinical:true,regenerate:correction});
+   assert.equal(pending.result.reply,undefined);assert.equal(pending.reviews,0);
+   const falseFacts=goal.language==="zh"?["脉冲波调理只需要15分钟。","做一次就能瘦5公斤。","我们星期一也有营业。","您想知道我们可以治好所有问题吗？"]:
+     goal.language==="en"?["The treatment takes fifteen minutes.","You will lose weight after a session.","We are open on Monday.","Which areas can cure disease?"]:
+     ["Rawatan ini mengambil masa lima belas minit.","Anda akan kurus selepas rawatan.","Kami buka pada Isnin.","Bahagian mana pasti sembuh?"];
+   for(const bad of falseFacts){
+     const rejected=await run({...opts,regenerate:{...correction,text:bad}});
+     assert.equal(rejected.result.reply,undefined,bad);
+     assert.equal(rejected.retryCode,"AI_REPLY_FINAL_WORDING_RETRY");
+   }
    for(const bad of [{...correction,text:goal.unsafe},{...correction,text:"RM999"},{...correction,bookingReady:true,outcome:"booking_ready"},{...correction,serviceQuery:true},{...correction,reviewRequired:true,outcome:"review_required"}]){
      const blocked=await run({...opts,regenerate:bad});
      assert.equal(blocked.result.reply,undefined,JSON.stringify(bad));
@@ -1379,7 +1393,7 @@ test("actual server final wording boundary holds backend output and never bypass
    assert.equal(failedCorrection.retryCode,"AI_REPLY_FINAL_WORDING_RETRY");
    assert.equal(failedCorrection.reviews,0);
    const exhausted=await run({...opts,recovering:true});
-   assert.equal(exhausted.result.reply,undefined);assert.equal(exhausted.reviews,1);
+   assert.equal(exhausted.result.reply,undefined);assert.equal(exhausted.reviews,0);assert.equal(exhausted.technical,1);
    for(const veto of [{unsafe:true},{clinical:true},{takeover:true}]){
      const blocked=await run({...opts,regenerate:correction,...veto});
      assert.equal(blocked.result.reply,undefined,JSON.stringify(veto));
@@ -2156,10 +2170,12 @@ test("initial model failure uses one shared-budget retry before accepting any re
 test("contextual recovery evidence never becomes standalone price or media authority",()=>{
  const e=require("../src/utils/customerEnquiryEvidence");
  for(const [q,a] of [["您想改善哪些部位？","身体线条、肌肉放松"],["Which areas would you like to focus on?","Both"],["Bahagian mana yang ingin anda fokuskan?","Bentuk badan"]]){
-   const history=[{role:"user",content:"Interested"},{role:"assistant",content:q},{role:"assistant",content:"Before and after"},{role:"user",content:a}];
+   const history=[{role:"user",content:"Interested"},{role:"assistant",content:q,pricingDeliveredBotMessage:true},{role:"assistant",content:"Before and after",pricingDeliveredBotMessage:true,verifiedOutboundImageUrl:"/api/config/result-media/image/102"},{role:"user",content:a}];
    assert.equal(e.hasContextualReplyRecoveryTurn(a,history),true);
    assert.equal(e.hasCustomerPriceEnquiry(a),false);
    assert.equal(e.hasContextualReplyRecoveryTurn(a,[]),false);
+   assert.equal(e.hasContextualReplyRecoveryTurn(a,[history[0],history[1],{role:"assistant",content:"Thanks.",pricingDeliveredBotMessage:true},history[3]]),false);
+   assert.equal(e.hasContextualReplyRecoveryTurn(a,[history[0],{role:"assistant",content:q},history[3]]),false);
    assert.equal(e.hasContextualReplyRecoveryTurn(a,[...history,{role:"assistant",content:"Thank you."},{role:"user",content:a}]),false);
  }
 });
