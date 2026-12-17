@@ -3870,7 +3870,7 @@ async function processIncomingMessage(
       const recordedReview=await contactsRepo.setAiReviewAttention(
         contact.id, savedInbound.id,
         (knownPriceReview ? unresolvedKnownPrice.treatment + ": " + String(text||"") :
-          String((category==="clinical"&&String(incoming.text||"").trim())||text||"Unanswered customer question")).slice(0,350),
+          String((category==="clinical"&&String(savedInbound.content||incoming.text||"").trim())||text||"Unanswered customer question")).slice(0,350),
         category,
         {unansweredOnly:true,adAttentionOnly:category==="information" &&
           isNeutroAttentionScope(contact,clinicConfig,process.env) && !urgentSafety && !keywordReason && !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text)}
@@ -3941,13 +3941,17 @@ async function processIncomingMessage(
         const facts=require("./utils/verifiedPricingBusinessFacts").independentReviewBusinessFacts({
           customerText:text,branches:clinicConfig.branches,hours:clinicConfig.hours,language:mediaLanguage});
         const clinical=category==="clinical";
-        const unclearAbbreviation=clinical&&/(?:^|\s|是|有|患)([A-Z]{3,8})(?:[。.!？?\s]|$)/u.test(String(incoming.text||text||""));
+        const unclearAbbreviation=clinical&&/(?:^|\s|是|有|患)([A-Z]{3,8})(?:[。.!？?\s]|$)/u.test(String(savedInbound.content||incoming.text||text||""));
+        const subsequentPriceQuestion=!clinical&&/(?:first\s*trial|首次体验|首次體驗|初次体验|初次體驗|后续|後續|之后|之後|subsequent|after|seterusnya|selepas)/iu.test(text)&&
+          require("./utils/customerEnquiryEvidence").hasExplicitPriceRequest(text);
         const fallback=clinical?(unclearAbbreviation
           ?(mediaLanguage==="en"?"Could you clarify what that abbreviation means? A practitioner will need to assess suitability first.":mediaLanguage==="ms"?"Boleh jelaskan maksud singkatan itu? Kesesuaian perlu dinilai oleh pengamal terlebih dahulu.":"请问你提到的英文缩写具体指什么呢？是否适合护理需要由中医师先评估。")
           :(mediaLanguage==="en"?"Your suitability needs to be assessed by a practitioner before treatment.":mediaLanguage==="ms"?"Kesesuaian anda perlu dinilai oleh pengamal sebelum rawatan.":"是否适合护理需要由中医师先了解你的情况并评估哦。"))
+          :subsequentPriceQuestion?(mediaLanguage==="en"?"The subsequent treatment package price needs confirmation from the centre.":mediaLanguage==="ms"?"Harga pakej rawatan selepas percubaan pertama perlu disahkan oleh pihak pusat.":"首次体验之后的疗程配套价格需要门店进一步确认哦。")
           :(mediaLanguage==="en"?"The remaining details need confirmation from the centre.":mediaLanguage==="ms"?"Butiran yang lain perlu disahkan oleh pihak pusat.":"其他细节需要门店进一步确认哦。");
         const specialtyClinical=clinical&&(isBreastLumpConcern(text)||rm68ClinicalConcern);
-        if(aftercarePlan||(!specialtyClinical&&(facts.reply||!clinicalAcknowledgement))){
+        if(aftercarePlan||(!specialtyClinical&&(facts.reply||unclearAbbreviation||
+          !clinicalAcknowledgement&&(subsequentPriceQuestion||knownPriceReview)))){
           clinicalAcknowledgement=[facts.reply,aftercarePlan?.reply||fallback].filter(Boolean).join("\n\n");
           verifiedReviewFallback=true;
           replyOverrideAudit.note("verified_independent_review_facts");
