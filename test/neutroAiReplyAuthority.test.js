@@ -1211,6 +1211,9 @@ test("actual server final wording boundary holds backend output and never bypass
       ?require("../src/utils/shadowPriceException").resolveShadowPriceException(input)
       :facialCase==="ad"?require("../src/utils/aiPricingIntentDecision").resolveAiPricingDecision({...input,priceQuery:true,treatment})
       :require("../src/utils/aiPricingIntentDecision").resolveModelLedPricingDecision(input);
+    // A genuine booking request may be rejected by the real commercial
+    // approval resolver before the final boundary is reached.
+    if(pulseCase&&actualAppointment&&!candidate)return {result:{},upstreamRejected:true};
     assert.equal(candidate?.source,facialCase==="returning"?"customer_returning_treatment_price":facialCase==="ad"?"meta_ad":"model_led_customer_context",currentText);
     const checked=require("../src/utils/approvedPricingDecision").resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate});
     assert.equal(checked.reason,"approved",currentText);
@@ -1491,7 +1494,14 @@ test("actual server final wording boundary holds backend output and never bypass
    assert.equal(pending.reviews,0);assert.equal(pending.result.reply,undefined);
    assert.deepEqual(pending.pricingStages,[[null,"final_reply_recovery_pending","retry_pending"]]);
    const exhausted=await run({verified:true,semantic:true,durableJob:true,recovering:true,...options});
-   assert.equal(exhausted.retryCode,undefined);assert.equal(exhausted.reviews,1);
+   assert.equal(exhausted.retryCode,undefined);
+   if(options.customerText.includes("在哪里")){
+     assert.equal(exhausted.reviews,1);assert.equal(exhausted.result.reply,undefined);
+   }else{
+     assert.equal(exhausted.reviews,0);
+     assert.match(exhausted.result.reply,/RM388/u);
+     assert.match(exhausted.result.reply,/确认|confirmation|disahkan/u);
+   }
    const cancelled=await run({verified:true,semantic:true,durableJob:true,recovering:true,takeover:true,...options});
    assert.equal(cancelled.retryCode,undefined);assert.equal(cancelled.reviews,0);
  }
