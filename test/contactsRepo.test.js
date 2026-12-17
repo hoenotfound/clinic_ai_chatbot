@@ -556,3 +556,26 @@ test("AI reply validation attention is guarded by original inbound and provider 
   };
   assert.equal(await contactsRepo.clearTemporaryAiAttention(12,30002),null);
 });
+
+test("a guarded retry reuses only the same pending review, without notifying staff again",async t=>{
+ const original=pool.query;
+ const originalTelegram=telegramImmediateAlerts.sendAiReviewAlert;
+ t.after(()=>{pool.query=original;telegramImmediateAlerts.sendAiReviewAlert=originalTelegram;});
+ let queries=0,alerts=0;
+ telegramImmediateAlerts.sendAiReviewAlert=async()=>{alerts++;};
+ pool.query=async(sql,params)=>{
+   queries++;
+   if(queries===1){
+     assert.match(sql,/ON CONFLICT \(contact_id, inbound_message_id\) DO NOTHING/u);
+     return {rows:[]};
+   }
+   assert.match(sql,/r\.status='pending'/u);
+   assert.match(sql,/r\.category=\$3/u);
+   assert.match(sql,/c\.mode='ai'/u);
+   assert.match(sql,/staff\.sent_by_username IS NOT NULL/u);
+   assert.deepEqual(params,[5,42,"information"]);
+   return {rows:[{id:5,ai_review_id:7,attention_message_id:42}]};
+ };
+ const result=await contactsRepo.setAiReviewAttention(5,42,"Verified price; outstanding details","information",{unansweredOnly:true,reusePending:true});
+ assert.equal(result.ai_review_id,7);assert.equal(queries,2);assert.equal(alerts,0);
+});
