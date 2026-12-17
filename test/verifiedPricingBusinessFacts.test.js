@@ -298,3 +298,34 @@ test("mixed enquiry keeps qualified first trial duration and checks exact servic
  assert.match(verifiedPriceMediaProcessContext({...input,customerText:"Do you have a video and how long does it take and how much?",language:"en",automatedFollowUp:config}).answer,/2 hours 15 minutes/u);
  assert.match(verifiedPriceMediaProcessContext({...input,customerText:"Ada video dan berapa lama dan berapa harga?",language:"ms",automatedFollowUp:config}).answer,/2 jam 15 minit/u);
 });
+
+test("Dec 17 production mixed questions retain independent clinic address and opening hours",()=>{
+ const facts=require("../src/utils/verifiedPricingBusinessFacts");
+ const question="可以先了解收费吗？还有地点在哪里？";
+ const parts=facts.splitPriceLocationQuestion(question);
+ assert.ok(parts,question);
+ assert.match(parts.priceText,/收费/u);
+ assert.match(parts.locationText,/地点在哪里/u);
+ const loc=facts.confirmedSingleBranchLocationAnswer({customerText:parts.locationText,branches:configured.branches,omitInvitation:true});
+ assert.match(loc.reply,/C-12-6, Dataran 3 Two/u);
+ assert.equal(facts.splitPriceLocationQuestion("收费多少？还有疼痛部位在哪里？"),null);
+ assert.equal(facts.splitPriceLocationQuestion("收费多少？还有治疗在哪里进行？"),null);
+ const hours={weekly:{monday:null,tuesday:{open:"10:00",close:"20:00"},wednesday:{open:"10:00",close:"20:00"},thursday:{open:"10:00",close:"20:00"},friday:{open:"10:00",close:"20:00"},saturday:{open:"10:00",close:"18:00"},sunday:{open:"10:00",close:"18:00"}}};
+ const review=facts.independentReviewBusinessFacts({customerText:"你们开到几点， 这是first trial price, then after , package price 是怎样呢",branches:configured.branches,hours});
+ assert.match(review.reply,/20:00/u);
+ assert.match(review.reply,/18:00/u);
+ assert.doesNotMatch(review.reply,/RM|配套/u);
+ assert.equal(facts.independentReviewBusinessFacts({customerText:"治疗的疼痛部位在哪里？",branches:configured.branches,hours}).reply,"");
+});
+test("aftercare without an exact clinic instruction is acknowledged without invented restrictions",()=>{
+ const {aftercareReviewPlan,isRoutineAftercareQuestion}=require("../src/utils/verifiedAftercare");
+ const customerText="做完了， 需要注意什么吗";
+ const plan=aftercareReviewPlan({customerText,faqs:[],language:"zh"});
+ assert.match(plan.reply,/中医师确认/u);
+ assert.doesNotMatch(plan.reply,/温水|冰水|生冷|油腻/u);
+ assert.equal(aftercareReviewPlan({customerText,faqs:[{q:customerText,a:"经审核的注意事项"}]}),null);
+ assert.equal(isRoutineAftercareQuestion("做完了，肚子很痛"),false);
+ assert.equal(isRoutineAftercareQuestion("多少钱？做完了，需要注意什么吗"),false);
+ assert.match(aftercareReviewPlan({customerText:"What should I avoid after treatment?",language:"en"}).reply,/practitioner/u);
+ assert.match(aftercareReviewPlan({customerText:"Apa yang perlu dijaga selepas rawatan?",language:"ms"}).reply,/Pengamal/u);
+});
