@@ -1093,6 +1093,12 @@ function ensureVerifiedPriceReply({
           (hasTreatmentPriceContent(line)||hasComplimentaryPriceClaim(line)||MEDIA_SEND_PROMISE.test(line)) &&
           !hasClinicalMediaRisk(line)&&!hasUnsupportedOutcomePromise(line));
       return { reply: safeText || acknowledgement || fallback, restored: true, verifiedNonPriceGuidance,
+        // Diagnostic codes only, never retain customer/model text in logs.
+        commercialCleanupReasons:[
+          ...(mediaPromise?["media_promise"]:[]),
+          ...(unsolicitedAmount?["unsolicited_amount"]:[]),
+          ...(unverifiedFree?["unverified_free_claim"]:[]),
+        ],
         ...(retainedModelText ? {retainedModelText:safeText} : {}) };
     }
     const question = (promotionQuestion || (commercialClarification && require("./currentOfferEnquiry").isBroadCommercialQuestion(customerText))) ? (locale.startsWith("ms")
