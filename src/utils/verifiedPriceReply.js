@@ -633,7 +633,7 @@ function verifiedPriceMediaProcessContext({customerText,decision,services=[],lan
   const offer=require("./currentOfferEnquiry");
   const clauses=text.split(/[，,;；。?？!！\n]+|(?:以及)|\b(?:and|dan)\b/iu).map(x=>x.trim()).filter(Boolean);
   const price=x=>enquiry.isStandalonePriceQuestion(x)||enquiry.isGenericChineseFeeQuestion(x)||
-    enquiry.isGenericEnglishAmountQuestion(x)||offer.isGenericCurrentPromotionQuestion(x);
+    enquiry.isGenericEnglishAmountQuestion(x)||offer.isGenericCurrentCommercialQuestion(x);
   const video=/^(?:(?:请问|請問|想问|想問|想看|我想看)\s*)?(?:有(?:没有|沒有)?(?:疗程|療程|护理|護理|过程|過程)?(?:视频|影片|視頻|短片)(?:吗|嗎|呢)?|(?:可以|能否|能不能)(?:看|发|發|分享)(?:一下|个|個)?(?:视频|視頻|影片)(?:吗|嗎)?|(?:do you have|is there|can i see|can you share|could you send) (?:a |the |any )?(?:treatment |procedure )?videos?|(?:ada|boleh tengok|boleh kongsi) video(?: rawatan)?)$/iu;
   const process=/^(?:(?:我)?想(?:先)?了解|请问|請問)?\s*(?:护理|護理|疗程|療程|调理|調理)?(?:过程|過程|流程)(?:是)?(?:怎样|怎樣|怎么样|怎麼樣|如何)(?:的|呢|吗|嗎)?$|^(?:怎么做|怎麼做|如何进行|如何進行|how (?:does it work|is it done)|what is the (?:treatment |procedure )?process|(?:bagaimana|apa) (?:cara|proses) rawatan)$/iu;
   const duration=/^(?:(?:请问|請問|大概|一般|做|护理|護理|疗程|療程|一次|需要|要|需)\s*){0,4}(?:多久|多长时间|多長時間)$|^(?:how long(?: does it take)?|(?:what is the )?(?:treatment|session) duration|berapa lama(?: rawatan| sesi)?|tempoh rawatan)$/iu;
