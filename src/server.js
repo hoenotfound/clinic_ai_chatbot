@@ -3850,6 +3850,16 @@ async function processIncomingMessage(
       priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;
       replyOverrideAudit.note("known_price_information_review");
     }
+    const aftercarePlan=naturalReplyAuthority&&clinicConfig.businessType==="tcm_clinic"&&
+      !flagged&&!bookingReady&&!approvedPricingDecision&&!priceQuery&&!packageQuery&&!keywordReason&&!urgentSafety&&
+      !marketingStopQuestion&&!isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)
+      ?require("./utils/verifiedAftercare").aftercareReviewPlan({customerText:text,faqs:clinicConfig.faqs,language:mediaLanguage}):null;
+    if(aftercarePlan){
+      flagged=true;reviewRequired=true;reviewType="information";clinicalAcknowledgement=null;
+      modelPricingIntent={structured:true,outcome:"review_required",reviewType:"information"};
+      serviceQuery=false;serviceQuerySource=null;details=null;reviewContinuationTextOnly=true;
+      replyOverrideAudit.note("unconfigured_aftercare_information_review");
+    }
     if (flagged && reviewRequired) {
       // The structured model category may clarify administrative intent,
       // but independently detected clinical concerns still take precedence.
@@ -3860,7 +3870,7 @@ async function processIncomingMessage(
       const recordedReview=await contactsRepo.setAiReviewAttention(
         contact.id, savedInbound.id,
         (knownPriceReview ? unresolvedKnownPrice.treatment + ": " + String(text||"") :
-          String(text || "Unanswered customer question")).slice(0,350),
+          String((category==="clinical"&&String(incoming.text||"").trim())||text||"Unanswered customer question")).slice(0,350),
         category,
         {unansweredOnly:true,adAttentionOnly:category==="information" &&
           isNeutroAttentionScope(contact,clinicConfig,process.env) && !urgentSafety && !keywordReason && !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text)}
@@ -3887,7 +3897,7 @@ async function processIncomingMessage(
         if(clinicalAcknowledgement)replyOverrideAudit.acceptGeneratedText(clinicalAcknowledgement);
       }
       // The durable review and fresh ownership check still precede delivery.
-      if(!knownPriceReview && !modelPricingIntent?.currentRoutinePriceReview && naturalReplyAuthority && recordedReview?.ai_review_id && !keywordReason && !urgentSafety &&
+      if(!aftercarePlan && !knownPriceReview && !modelPricingIntent?.currentRoutinePriceReview && naturalReplyAuthority && recordedReview?.ai_review_id && !keywordReason && !urgentSafety &&
          !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text) &&
          !marketingStopQuestion && !isDefiniteAppointmentCancellation(text)){
         const structuredReview=modelPricingIntent?.structured===true &&
@@ -3931,13 +3941,14 @@ async function processIncomingMessage(
         const facts=require("./utils/verifiedPricingBusinessFacts").independentReviewBusinessFacts({
           customerText:text,branches:clinicConfig.branches,hours:clinicConfig.hours,language:mediaLanguage});
         const clinical=category==="clinical";
-        const unclearAbbreviation=clinical&&/(?:^|\s|是|有|患)([A-Z]{3,8})(?:[。.!？?\s]|$)/u.test(String(text||""));
+        const unclearAbbreviation=clinical&&/(?:^|\s|是|有|患)([A-Z]{3,8})(?:[。.!？?\s]|$)/u.test(String(incoming.text||text||""));
         const fallback=clinical?(unclearAbbreviation
           ?(mediaLanguage==="en"?"Could you clarify what that abbreviation means? A practitioner will need to assess suitability first.":mediaLanguage==="ms"?"Boleh jelaskan maksud singkatan itu? Kesesuaian perlu dinilai oleh pengamal terlebih dahulu.":"请问你提到的英文缩写具体指什么呢？是否适合护理需要由中医师先评估。")
           :(mediaLanguage==="en"?"Your suitability needs to be assessed by a practitioner before treatment.":mediaLanguage==="ms"?"Kesesuaian anda perlu dinilai oleh pengamal sebelum rawatan.":"是否适合护理需要由中医师先了解你的情况并评估哦。"))
           :(mediaLanguage==="en"?"The remaining details need confirmation from the centre.":mediaLanguage==="ms"?"Butiran yang lain perlu disahkan oleh pihak pusat.":"其他细节需要门店进一步确认哦。");
-        if(facts.reply||!clinicalAcknowledgement){
-          clinicalAcknowledgement=[facts.reply,fallback].filter(Boolean).join("\n\n");
+        const specialtyClinical=clinical&&(isBreastLumpConcern(text)||rm68ClinicalConcern);
+        if(aftercarePlan||(!specialtyClinical&&(facts.reply||!clinicalAcknowledgement))){
+          clinicalAcknowledgement=[facts.reply,aftercarePlan?.reply||fallback].filter(Boolean).join("\n\n");
           verifiedReviewFallback=true;
           replyOverrideAudit.note("verified_independent_review_facts");
         }
