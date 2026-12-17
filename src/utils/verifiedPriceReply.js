@@ -1478,4 +1478,55 @@ function guardUnfulfilledPriceQuote(reply,language="zh",{validateMediaPromise=fa
   return {...quote,mediaChanged:media.changed,afterMediaReply};
 }
 
-module.exports = { verifiedPendingPriceAcknowledgment, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, splitVerifiedAssessmentPriceClauses, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, hasAdditionalPriceFallbackQuestion, verifiedPriceDurationContext, normalizeVerifiedDurationDraft, verifiedPriceGuidanceContext, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, preserveVerifiedPackageQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
+// Late conversational repairs must not introduce factual assertions that
+// bypass the earlier treatment, location, hours, and booking validators.
+// Permit model-written reflection of the customer's own words and neutral
+// questions about their needs; other factual answers use the existing
+// independently verified price/business/guidance contracts.
+function validateRoutineConversationalRepair(reply,customerText,language="zh"){
+  const text=String(reply||"").normalize("NFKC").trim();
+  const current=String(customerText||"").normalize("NFKC").toLowerCase();
+  if(!text||text.length>600||!current||!isSafeUnquotedReply(text)||
+     require("./aiSilentReviewPolicy").isUnanswerableCustomerReply(text,customerText)||
+     require("./appointmentHoursGuard").claimsConfirmedAppointment(text))return false;
+  const lang=String(language).slice(0,2);
+  // Numbers, opening hours, time, addresses, medical outcomes and factual
+  // suitability must never be introduced by this limited repair.
+  if(/[\p{N}]|(?:星期|周[一二三四五六日天]|週[一二三四五六日天]|营业|營業|地址|分钟|分鐘|小时|小時|公斤|千克|厘米|公分|见效|見效|疗效|療效|治愈|治癒|保证|保證|预约|預約|\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|hours?|minutes?|kilograms?|kgs?|centimetres?|address|located|opening|appointment|booking|available|availability|cure|guarantee|results?|isnin|selasa|rabu|khamis|jumaat|sabtu|ahad|minit|jam|alamat|temujanji|tempahan|sembuh)\b)/iu.test(text))return false;
+  const normalized=text.replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D]/gu,"").trim();
+  const clauses=normalized.split(/(?<=[。！？!?])\s*|(?<=\.)\s+|\n+/u).map(v=>v.trim()).filter(Boolean);
+  if(!clauses.length||clauses.length>5)return false;
+  const zh=lang==="zh",ms=lang==="ms";
+  const courtesy=zh?/^(?:明白了?|了解了?|好的?|收到|谢谢|謝謝|亲爱的|親愛的|您好|你好)[哦呀呢～\s，,。.!！]*$/u:
+    ms?/^(?:faham|saya faham|baik|baiklah|terima kasih)[\s,.!]*$/iu:
+    /^(?:understood|got it|i understand|okay|ok|sure|thank you|thanks)[\s,.!]*$/iu;
+  // Reflect only a customer-provided goal, not a diagnosis or a new claim.
+  const reflect=zh?/^(?:(?:明白了?|了解了?|好的?)[，,\s～]*)?(?:您|你)(?:目前|主要|比较|比較)?(?:想|希望|比较在意|比較在意)(.+?)[。.!！]?$/u:
+    ms?/^(?:(?:faham|baik|saya faham)[,\s]*)?anda\s+(?:ingin|mahu|nak|berminat dengan)\s+(.+?)[.!]?$/iu:
+    /^(?:(?:understood|got it|i understand|okay|sure)[,\s]*)?you(?:'d| would)?\s+(?:like to|want to|are interested in|want|would like)\s+(.+?)[.!]?$/iu;
+  const cleanGoal=v=>String(v||"").toLowerCase().replace(zh?/(?:改善|管理|放松|放鬆|和|与|與|及|以及|的|想|希望|比较|比較|主要|目前)/gu:
+    ms?/\b(?:menjaga|merehatkan|relaksasi|meningkatkan|memperbaiki|dan|atau|untuk|ingin|mahu|nak|dengan)\b/giu:
+    /\b(?:work on|improve|relax|manage|focus on|and|or|your|the|to|on)\b/giu," ").replace(/[^\p{L}\p{N}]+/gu,zh?"":" ").trim();
+  const goal=cleanGoal(current);
+  const grounded=v=>{
+    const wanted=cleanGoal(v);
+    if(!wanted)return false;
+    return zh?[...wanted].every(c=>goal.includes(c)):wanted.split(/\s+/u).every(w=>goal.split(/\s+/u).includes(w));
+  };
+  // Questions are bounded to the customer's concerns/areas/goals. Do not
+  // treat a question mark as permission to introduce a factual premise.
+  const question=zh?/^(?:请问|請問|想问下|想問下)?[，,\s]*(?:您|你)(?:目前|主要|比较|比較|平时|平時|最)?(?:想|希望|在意|困扰|困擾|关注|關注)(?:了解|改善|针对|針對|放松|放鬆|的是|的|哪|什么|什麼|哪些|哪个|哪個|哪一|什么样|什麼樣|在哪|的部位|的方面)[\p{L}\s、，,？?～]{0,65}[?？]$/u:
+    ms?/^(?:boleh saya tahu[,\s]*)?(?:bahagian|kawasan|aspek|perkara|apa)(?:\s+[\p{L}]+){0,16}\?$/iu:
+    /^(?:(?:may i ask|could you tell me)[,\s]+)?(?:which|what)\s+(?:areas?|parts?|body parts?|concerns?|goals?|aspects?|details?|would you like|are you most concerned about)(?:[\p{L}\s,'-]){0,100}\?$/iu;
+  let meaningful=false;
+  for(const clause of clauses){
+    if(courtesy.test(clause))continue;
+    const match=reflect.exec(clause);
+    if(match&&grounded(match[1])){meaningful=true;continue;}
+    if(question.test(clause)&&!/(?:已经|已經|一定|可以治|有效|能够|能夠|\b(?:will|can)\s+(?:cure|reduce|fix|eliminate)|\b(?:pasti|dijamin)\b)/iu.test(clause)){meaningful=true;continue;}
+    return false;
+  }
+  return meaningful;
+}
+
+module.exports = { validateRoutineConversationalRepair, verifiedPendingPriceAcknowledgment, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, splitVerifiedAssessmentPriceClauses, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, hasAdditionalPriceFallbackQuestion, verifiedPriceDurationContext, normalizeVerifiedDurationDraft, verifiedPriceGuidanceContext, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, preserveVerifiedPackageQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
