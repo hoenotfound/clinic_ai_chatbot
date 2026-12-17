@@ -1477,7 +1477,7 @@ test("actual server final wording boundary holds backend output and never bypass
        staleAppointmentMetadata:true,durableJob:true};
      const recovered=await run(opts);
      assert.match(recovered.result.reply,/RM388/u,customerText);
-     assert.equal(recovered.reviews,0);
+     assert.equal(recovered.reviews,customerText.includes("视频")?1:0);
      assert.equal(recovered.retryCode,undefined);
      if(customerText.includes("视频")){
        assert.match(recovered.result.reply,/2小时15分钟/u);
@@ -1564,7 +1564,7 @@ test("actual server final wording boundary holds backend output and never bypass
    assert.equal(exhausted.retryCode,undefined);
    // This fixture has no configured business facts. Recover the approved
    // price without inventing an address or other missing information.
-   assert.equal(exhausted.reviews,0);
+   assert.equal(exhausted.reviews,1);
    assert.match(exhausted.result.reply,/RM388/u);
    assert.match(exhausted.result.reply,/确认|confirmation|disahkan/u);
    assert.doesNotMatch(exhausted.result.reply,/Dataran 3 Two/u);
@@ -1576,6 +1576,21 @@ test("actual server final wording boundary holds backend output and never bypass
    {customerText:"什么价钱？营业时间？",businessContext:true},{customerText:"什么价钱？你们地址？",businessContext:true}]){
    const recovered=await run({verified:true,semantic:true,durableJob:true,...options});
    assert.equal(recovered.retryCode,undefined,JSON.stringify(options));assert.equal(recovered.reviews,0,JSON.stringify(options));assert.match(recovered.result.reply,/RM388/u);
+ }
+ // Unresolved aftercare must never block an independently approved price
+ // or permit a made-up restriction. The review is durable before reply.
+ for(const mode of ["observe","enabled"]){
+   const opts={verified:true,semantic:true,durableJob:true,mode,customerText:"做完需要戒口吗？多少钱？"};
+   const result=await run(opts);
+   assert.match(result.result.reply,/RM388/u);
+   assert.match(result.result.reply,/中医师确认/u);
+   assert.equal(result.reviews,1);
+   assert.doesNotMatch(result.result.reply,/不能喝咖啡|忌辛辣|不能运动/u);
+   const missing=await run({...opts,recorded:false});
+   assert.equal(missing.result.reply,undefined);
+   const takeover=await run({...opts,takeover:true});
+   assert.equal(takeover.result.reply,undefined);
+   assert.equal(takeover.reviews,0);
  }
  // The Dec 17 production location correction already set text-only and
  // modelLocationOnly upstream. It must survive final wording recovery.
