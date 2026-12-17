@@ -1586,6 +1586,25 @@ test("actual server final wording boundary holds backend output and never bypass
    assert.match(result.result.reply,/中医师确认/u);
    assert.equal(result.reviews,1);
    assert.doesNotMatch(result.result.reply,/不能喝咖啡|忌辛辣|不能运动/u);
+   // A correct price alone is still incomplete, even if the initial model
+   // authored it and upstream commercial validation accepted the quote.
+   const authored=await run({...opts,authored:true});
+   assert.match(authored.result.reply,/RM388/u);
+   assert.match(authored.result.reply,/中医师确认/u);
+   assert.equal(authored.reviews,1);
+   assert.equal(authored.retryCode,undefined);
+   assert.doesNotMatch(authored.result.reply,/不能喝咖啡|忌辛辣|不能运动/u);
+   const authoredNoReview=await run({...opts,authored:true,recorded:false});
+   assert.equal(authoredNoReview.result.reply,undefined);
+   const authoredTakeover=await run({...opts,authored:true,takeover:true});
+   assert.equal(authoredTakeover.result.reply,undefined);
+   assert.equal(authoredTakeover.reviews,0);
+   // The ordinary price-only path retains the accepted model wording
+   // without unnecessary staff review or extra model calls.
+   const priceOnly=await run({...opts,authored:true,customerText:"多少钱？"});
+   assert.match(priceOnly.result.reply,/RM388/u);
+   assert.equal(priceOnly.reviews,0);
+   assert.equal(priceOnly.calls,0);
    const missing=await run({...opts,recorded:false});
    assert.equal(missing.result.reply,undefined);
    const takeover=await run({...opts,takeover:true});
