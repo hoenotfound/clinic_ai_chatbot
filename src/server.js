@@ -4909,7 +4909,12 @@ async function processIncomingMessage(
       // only for routine turns; verified prices, protected facts and actions
       // still use their stricter contracts below.
       const contextualTurn=currentPriceEvidence.hasContextualReplyRecoveryTurn(text,commercialHistory);
-      const routineNoncommercialCorrection=Boolean(
+      // Recovery is based on whether unresolved edits are only commercial
+      // cleanup, not on a single formatter being the sole writer.
+      const routineCleanupOnly=excerptChanges.length>0&&excerptChanges.every(reason=>
+        ["ensureVerifiedPriceReply","guardAssessmentFirstPricingReply","guardUnconfirmedMediaPromise",
+          "guardUnfulfilledPriceQuote","correctReplyLanguage"].includes(reason));
+      const routineNoncommercialCandidate=Boolean(
         !priceDecision&&!priceQuery&&!packageQuery&&!flagged&&!reviewRequired&&!bookingReady&&
         !reviewContinuationTextOnly&&!staffPriceConflict&&!unresolvedAssessmentPrice&&!unresolvedKnownPrice&&
         !fixedAdFirstReply&&!rm68CampaignContinuationTextOnly&&!verifiedPricingNonPriceGuidance&&
@@ -4924,9 +4929,13 @@ async function processIncomingMessage(
         !(commercialHistory||[]).filter(t=>t?.role==="user").slice(-6).some(t=>
           hasClinicalMediaRisk(t.content)||isActiveSafetyConcern(t.content)||isExplicitStaffRequest(t.content))&&
         (contextualTurn||currentPriceEvidence.hasCustomerServiceEnquiry(text))&&
-        excerptChanges.includes("ensureVerifiedPriceReply")&&
-        excerptChanges.every(reason=>reason==="ensureVerifiedPriceReply")
+        routineCleanupOnly
       );
+      // A missing evidence read is not proof of clinical clearance. Read
+      // only for candidates that would otherwise use the relaxed repair.
+      const routineNoncommercialCorrection=routineNoncommercialCandidate&&
+        typeof readRoutineReviewEvidence==="function"&&
+        (await readRoutineReviewEvidence())?.pendingClinicalReview===false;
       if(routineNoncommercialCorrection)replyOverrideAudit.note("noncommercial_contextual_correction");
       const chosen=await finalizeModelOwnedWording({config:clinicConfig,audit:replyOverrideAudit,
         verifiedModelExcerpt:value=>canRetainModelExcerpt&&value===verifiedPricingModelExcerpt,
@@ -4991,9 +5000,7 @@ async function processIncomingMessage(
             // A fresh, structured text-only model answer has no new action
             // authority. Do not compare it to a pricing-cleanup placeholder.
             // The price/media and appointment checks above still apply.
-            const safe=isSafeUnquotedReply(draft)&&
-              !require("./utils/aiSilentReviewPolicy").isUnanswerableCustomerReply(draft,text)&&
-              !require("./utils/appointmentHoursGuard").claimsConfirmedAppointment(draft);
+            const safe=require("./utils/verifiedPriceReply").validateRoutineConversationalRepair(draft,text,mediaLanguage);
             if(!safe)replyOverrideAudit.note("contextual_correction_unsafe");
             return safe;
           }
@@ -5084,7 +5091,17 @@ async function processIncomingMessage(
         // not another cycle of model calls. Preserve the original inbound
         // anchor and the existing Neutro non-ad notification policy.
         const holdCategory=reviewRequired||hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)?"clinical":"information";
-        await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),holdCategory,{unansweredOnly:true,adAttentionOnly:holdCategory==="information"&&!isExplicitStaffRequest(text)});
+        if(routineNoncommercialCorrection&&holdCategory==="information"){
+          // This is an internal reply failure, not a question for the clinic.
+          // Preserve Unreplied and the existing non-ad attention policy.
+          await contactsRepo.setAiReplyValidationAttention(contact.id,savedInbound.id,{adAttentionOnly:true});
+        }else if(!routineNoncommercialCandidate||holdCategory==="clinical"){
+          await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),holdCategory,{unansweredOnly:true,adAttentionOnly:holdCategory==="information"&&!isExplicitStaffRequest(text)});
+        }else{
+          // Do not erase a pending clinical task or invent a new clinical
+          // question when evidence could not be read.
+          await contactsRepo.setAiReplyValidationAttention(contact.id,savedInbound.id,{adAttentionOnly:true});
+        }
         replyOverrideAudit.note("final_non_model_wording_held");
         replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"review_required"});
         return {wasFirstMessage,keywordReason};
@@ -5174,7 +5191,7 @@ async function processIncomingMessage(
     if (!flagged && sendOutcome.sendResult.success) {
       try {
         const recoveredContact = await contactsRepo.clearTemporaryAiAttention(
-          contact.id
+          contact.id, savedInbound.id
         );
         if (recoveredContact) contact = recoveredContact;
       } catch (attentionErr) {
