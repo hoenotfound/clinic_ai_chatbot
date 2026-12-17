@@ -1389,7 +1389,7 @@ async function setAttention(
 // Every unresolved question gets one durable row keyed by its inbound message.
 // Keep the contact AI-owned. Concurrent duplicate webhook jobs cannot create
 // duplicate questions or trigger another staff alert.
-async function setAiReviewAttention(id, inboundMessageId, summary, category = "clinical", { unansweredOnly = false, adAttentionOnly = false } = {}) {
+async function setAiReviewAttention(id, inboundMessageId, summary, category = "clinical", { unansweredOnly = false, adAttentionOnly = false, reusePending = false } = {}) {
   if (!Number.isSafeInteger(Number(inboundMessageId)) || Number(inboundMessageId) < 1) {
     throw new Error("AI review requires the original inbound message ID.");
   }
@@ -1468,6 +1468,25 @@ async function setAiReviewAttention(id, inboundMessageId, summary, category = "c
     [id, Number(inboundMessageId), safeSummary, safeCategory]
   );
   const updated = result.rows[0] || null;
+  if (!updated && reusePending) {
+    // A pre-send retry must reuse the exact durable unresolved review,
+    // not alert staff twice or treat a resolved review as still pending.
+    // Keep the same owner and verified-staff-response restrictions.
+    const existing=await pool.query(
+      `SELECT c.*, r.id AS ai_review_id, r.inbound_message_id AS attention_message_id
+         FROM contacts c JOIN ai_review_items r ON r.contact_id=c.id
+         JOIN messages inbound ON inbound.id=r.inbound_message_id AND inbound.contact_id=c.id AND inbound.role='user'
+         WHERE c.id=$1 AND c.mode='ai' AND r.inbound_message_id=$2
+           AND r.category=$3 AND r.status='pending'
+           AND NOT EXISTS (
+             SELECT 1 FROM messages staff
+              WHERE staff.contact_id=c.id AND staff.role='assistant'
+                AND staff.sent_by_username IS NOT NULL AND ${verifiedStaffReplySql("staff")}
+                AND (staff.created_at,staff.id)>(inbound.created_at,inbound.id)
+           )`,
+      [id,Number(inboundMessageId),safeCategory]);
+    if(existing.rows[0])return existing.rows[0];
+  }
   if (!updated) return getContactById(id);
   const notifyStaff = updated.notify_ai_review !== false;
   delete updated.notify_ai_review;
