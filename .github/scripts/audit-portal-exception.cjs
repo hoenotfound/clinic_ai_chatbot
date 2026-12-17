@@ -47,12 +47,25 @@ function isWithdrawnAdvisory(proof,now){
     proof.vulnerabilities?.some(v=>v.package?.ecosystem==="npm"&&v.package?.name==="picomatch");
 }
 async function fetchWithdrawnAdvisory(){
-  const response=await fetch("https://api.github.com/advisories/GHSA-fc5q-39xc-vjpf",{
-    headers:{Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"},
-    redirect:"error",signal:AbortSignal.timeout(15000)
-  });
-  if(!response.ok)throw new Error("Unable to verify advisory withdrawal: "+response.status);
-  return response.json();
+  // GitHub's public advisory API can be rate-limited on shared runners.
+  // Its published OSV record and OSV's mirror carry the same withdrawal
+  // field. A successful but active/malformed record is never overridden.
+  const sources=[
+    ["https://api.github.com/advisories/GHSA-fc5q-39xc-vjpf","github"],
+    ["https://raw.githubusercontent.com/github/advisory-database/main/advisories/github-reviewed/2026/10/GHSA-fc5q-39xc-vjpf/GHSA-fc5q-39xc-vjpf.json","osv"],
+    ["https://api.osv.dev/v1/vulns/GHSA-fc5q-39xc-vjpf","osv"]
+  ];
+  for(const [url,format] of sources){
+    let response;
+    try{response=await fetch(url,{headers:{Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(15000)});}
+    catch{continue;}
+    if(!response.ok)continue;
+    const record=await response.json();
+    if(format==="github")return record;
+    return {ghsa_id:record.id,withdrawn_at:record.withdrawn,
+      vulnerabilities:(Array.isArray(record.affected)?record.affected:[]).map(a=>({package:{name:a.package?.name,ecosystem:a.package?.ecosystem}}))};
+  }
+  throw new Error("Unable to verify advisory withdrawal from any authoritative source");
 }
 function validateKnownDevOnlyAdvisory(report, lock, now = Date.now(), withdrawal = null) {
   if (!report || report.auditReportVersion !== 2 ||
