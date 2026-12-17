@@ -625,7 +625,7 @@ function verifiedPriceDurationContext({customerText,decision,services=[],service
 // A media/process question must not invalidate an independently approved quote.
 // Recognize every clause before using the bounded configured-facts fallback.
 // No promise of video delivery or invented procedure is made here.
-function verifiedPriceMediaProcessContext({customerText,decision,services=[],language="zh"}={}){
+function verifiedPriceMediaProcessContext({customerText,decision,services=[],language="zh",automatedFollowUp}={}){
   const text=String(customerText||"").normalize("NFKC").trim();
   if(!decision?.treatment||!decision.prices?.length||text.length>450||hasClinicalMediaRisk(text)||
     RECOVERY_OR_DOWNTIME_QUESTION.test(text))return null;
@@ -658,7 +658,17 @@ function verifiedPriceMediaProcessContext({customerText,decision,services=[],lan
     if(!answer)answer=en?"The exact duration needs confirmation from the centre.":ms?"Tempoh tepat perlu disahkan oleh pihak pusat.":"具体时长需由门店确认。";
     answers.push(answer);
   }
-  answers.push(en?"I cannot confirm whether a treatment video is available at the moment.":ms?"Buat masa ini saya tidak dapat mengesahkan sama ada video rawatan tersedia.":"目前无法确认是否有可提供的疗程视频哦。");
+  // A service-specific follow-up asset is evidence of configured content,
+  // not proof that it shows the actual procedure or is authorized for an
+  // immediate send. Never substitute a general/default video.
+  const hasVideo=[automatedFollowUp,...(Array.isArray(automatedFollowUp?.additionalSteps)?automatedFollowUp.additionalSteps:[])]
+    .some(step=>Array.isArray(step?.serviceOverrides)&&step.serviceOverrides.some(entry=>
+      entry?.serviceName===decision.treatment&&typeof entry.videoKey==="string"&&Boolean(entry.videoKey.trim())));
+  answers.push(hasVideo
+    ?en?"There is a treatment-related video configured for follow-up, but I cannot confirm it shows the full procedure."
+      :ms?"Ada video berkaitan rawatan untuk susulan, tetapi saya tidak dapat mengesahkan ia menunjukkan keseluruhan proses."
+      :"目前有相关护理视频供后续参考，但暂时无法确认是否包含完整护理流程哦。"
+    :en?"I cannot confirm whether a treatment video is available at the moment.":ms?"Buat masa ini saya tidak dapat mengesahkan sama ada video rawatan tersedia.":"目前无法确认是否有可提供的疗程视频哦。");
   return {priceText:priceParts[0],answer:answers.join("\n\n")};
 }
 
@@ -717,6 +727,17 @@ function configuredDurationAnswer(customerText,service,language,prices){
  // Package-specific, promotional or qualified durations stay on their
  // existing verified copy path rather than being reinterpreted.
  const raw=String(service.duration||"").trim();
+ // Preserve the complete, specifically configured first-trial scope. Do
+ // not silently convert a package duration to a standalone treatment time.
+ const qualified=raw.match(/^(约|約)?(\d{1,2})小时(\d{1,2})分钟[（(]仅当前首次体验整套预约，包含赠送的艾灸桶护理；非单独[^（）()\r\n]{1,30}疗程时长[）)]$/u);
+ if(qualified&&prices.length===1&&Number(qualified[2])<=12&&Number(qualified[3])<60){
+   const hr=Number(qualified[2]),min=Number(qualified[3]);
+   if(hr*60+min>0&&hr*60+min<=720){
+     if(String(language).startsWith("en"))return "The current first-trial appointment takes "+(qualified[1]?"about ":"")+hr+" hour"+(hr!==1?"s":"")+" "+min+" minutes, including the complimentary moxibustion barrel care; this is not the standalone treatment duration.";
+     if(String(language).startsWith("ms"))return "Keseluruhan temu janji percubaan pertama semasa mengambil masa "+(qualified[1]?"kira-kira ":"")+hr+" jam "+min+" minit, termasuk penjagaan tong moksibusi percuma; ini bukan tempoh rawatan tunggal.";
+     return "这项护理的时间"+raw+"。";
+   }
+ }
  const m=raw.match(/^(约|約)?(?:(\d{1,2})\s*(?:小时|小時))?(?:(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?\s*(?:分钟|分鐘))?$/u);
  if(!m||(!m[2]&&!m[3])||m[4]&&m[2])return "";
  const hr=Number(m[2]||0),min=Number(m[3]||0),end=m[4]?Number(m[4]):null;
