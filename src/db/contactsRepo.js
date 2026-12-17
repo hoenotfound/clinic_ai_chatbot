@@ -1332,7 +1332,7 @@ async function setAttention(
   id,
   needsAttention,
   reason = null,
-  { notifyWebPush: shouldNotifyWebPush = true, unansweredInboundId = null, adAttentionOnly = false } = {}
+  { notifyWebPush: shouldNotifyWebPush = true, unansweredInboundId = null, adAttentionOnly = false, aiUnansweredOnly = false } = {}
 ) {
   const guarded=unansweredInboundId!=null;
   if(guarded&&(!needsAttention||!Number.isSafeInteger(Number(unansweredInboundId))||Number(unansweredInboundId)<1))
@@ -1346,14 +1346,14 @@ async function setAttention(
          updated_at = now()
      WHERE c.id = $3
      ${needsAttention&&adAttentionOnly?`AND ${attentionAdEvidenceSql("c")}`:""}
+     ${aiUnansweredOnly?`AND c.mode = 'ai'`:""}
      ${guarded?`AND c.needs_attention IS NOT TRUE AND EXISTS (
          SELECT 1 FROM messages inbound
          WHERE inbound.id=$4 AND inbound.contact_id=c.id AND inbound.role='user'
          AND NOT EXISTS (
            SELECT 1 FROM messages staff
            WHERE staff.contact_id=c.id AND staff.role='assistant'
-             AND staff.sent_by_username IS NOT NULL
-             AND ${verifiedStaffReplySql("staff")}
+             ${aiUnansweredOnly?`AND ${acceptedDirectReplySql("staff")} AND NOT ${failedMediaSql("staff")}`:`AND staff.sent_by_username IS NOT NULL AND ${verifiedStaffReplySql("staff")}`}
              AND (staff.created_at,staff.id)>(inbound.created_at,inbound.id)
          )
        )`:""}
@@ -1661,7 +1661,16 @@ async function setTemporaryAiAttention(id,options={}) {
 // Clear only the exact temporary provider-outage flag. This is intentionally
 // conditional so a newer booking, safety, delivery, or staff attention reason
 // cannot be erased by a later successful AI reply.
-async function clearTemporaryAiAttention(id) {
+function replyValidationAttentionReason(inboundId){
+  return "AI reply validation failed. Staff reply may be needed (message #"+Number(inboundId)+").";
+}
+async function setAiReplyValidationAttention(id,inboundId,{adAttentionOnly=false}={}){
+  return setAttention(id,true,replyValidationAttentionReason(inboundId),
+    {unansweredInboundId:inboundId,aiUnansweredOnly:true,adAttentionOnly});
+}
+async function clearTemporaryAiAttention(id,inboundId=null) {
+  const reason=Number.isSafeInteger(Number(inboundId))&&Number(inboundId)>0
+    ?replyValidationAttentionReason(inboundId):null;
   const result = await pool.query(
     `UPDATE contacts
      SET needs_attention = EXISTS (
@@ -1681,9 +1690,9 @@ async function clearTemporaryAiAttention(id) {
      WHERE id = $1
        AND mode = 'ai'
        AND needs_attention = true
-       AND attention_reason = $2
+       AND (attention_reason = $2${reason?" OR attention_reason = $3":""})
      RETURNING *`,
-    [id, TEMPORARY_AI_ATTENTION_REASON]
+    [id, TEMPORARY_AI_ATTENTION_REASON,...(reason?[reason]:[])]
   );
   const updated = result.rows[0] || null;
   if (updated) publishContactChange(updated.id, { contact: updated });
@@ -1946,6 +1955,7 @@ module.exports = {
   resolveAiReviewItem,
   resolveRecovered131060Review,
   setTemporaryAiAttention,
+  setAiReplyValidationAttention,
   clearTemporaryAiAttention,
   setDeliveryAttention,
   clearDeliveryAttentionIfNoFailedMessages,

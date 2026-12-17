@@ -171,6 +171,13 @@ if (require.main === module) {
       fs.readFileSync(path.join(process.cwd(), "package-lock.json"), "utf8")
     );
     const { report, status } = auditJson();
+    // Report the actual advisory graph before enforcing expiry. No exception
+    // renewal, severity downgrade, or failure bypass is permitted.
+    for(const [name,item] of Object.entries(report.vulnerabilities)){
+      console.log("Audit finding: "+JSON.stringify({name,severity:item.severity,range:item.range,
+        via:item.via.map(v=>typeof v==="string"?v:{url:v.url,severity:v.severity,title:v.title,range:v.range}),
+        nodes:item.nodes,fixAvailable:item.fixAvailable}));
+    }
     const verdict = validateKnownDevOnlyAdvisory(report, lock);
     if (!verdict.accepted) {
       if (status !== 0) throw new Error("Audit status disagrees with clean report");

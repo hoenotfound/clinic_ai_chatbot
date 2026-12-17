@@ -90,17 +90,15 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
-      # All production dependencies remain strictly audited. A full dev-tool
-      # audit follows, and accepts ONLY the single time-limited, dev-only
-      # picomatch GHSA-fc5q-39xc-vjpf exception with exact lockfile validation.
-      # No known production vulnerability, new advisory or registry error may
-      # produce a green status. Remove the exception when upstream is patched.
+      # Audit production and development dependencies independently. The old
+      # picomatch exception expired and is no longer needed. No exception or
+      # vulnerability waiver applies to the release gate.
       - name: Audit portal production dependencies (required)
         run: bash "$GITHUB_WORKSPACE/.github/scripts/npm-audit-retry.sh" --omit=dev --audit-level=moderate
       - name: Test fail-closed frontend audit policy
         run: node --test "$GITHUB_WORKSPACE/.github/scripts/audit-portal-exception.test.cjs"
-      - name: Audit all portal dependencies with expiring known dev-only exception
-        run: node "$GITHUB_WORKSPACE/.github/scripts/audit-portal-exception.cjs"
+      - name: Audit all portal dependencies (required, no exception)
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/npm-audit-retry.sh" --audit-level=moderate
 
   portal-playwright:
     name: playwright-${{ matrix.label }}
