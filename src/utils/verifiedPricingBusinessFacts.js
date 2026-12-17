@@ -187,6 +187,23 @@ function independentReviewBusinessFacts({customerText,branches,hours,language="z
   const schedule=clauses.map(customerText=>confirmedBusinessHoursAnswer({customerText,hours,language})).find(Boolean);
   return {location,schedule,reply:[location?.reply,schedule?.reply].filter(Boolean).join("\n\n")};
 }
+// The caller supplies only an already validated review acknowledgement.
+// Do not duplicate exact facts or keep conflicting/unchecked administrative
+// claims. Preserve safe non-administrative wording whenever possible.
+function composeIndependentReviewReply({candidate,facts,fallback,forceFallback=false}={}){
+  const text=String(candidate||"").trim();
+  if(forceFallback||!text)return [facts?.reply,fallback].filter(Boolean).join("\n\n");
+  const paragraphs=text.split(/\n\s*\n/u).map(x=>x.trim()).filter(Boolean);
+  const address=facts?.location,schedule=facts?.schedule;
+  let foundAddress=false,foundHours=false;
+  for(const part of paragraphs){
+    if(address&&verifyLocationDraft(part,address,{allowNeutralCourtesy:true})==="verified_address_only"){if(foundAddress)return [facts?.reply,fallback].filter(Boolean).join("\n\n");foundAddress=true;continue;}
+    if(schedule&&verifyBusinessHoursDraft(part,schedule,{allowNeutralCourtesy:true})){if(foundHours)return [facts?.reply,fallback].filter(Boolean).join("\n\n");foundHours=true;continue;}
+    if((address||schedule)&&/(?:\b(?:address|located|branch|opening hours|operating hours|close[ds]? at|open[ s]*at|alamat|lokasi|waktu operasi)\b|门店地址|門店地址|我们在|我們在|位于|位於|营业时间|營業時間|开到|開到|关门|關門|\d{1,2}[:：]\d{2}|\b\d{1,2}\s*(?:am|pm)\b)/iu.test(part))
+      return [facts?.reply,fallback].filter(Boolean).join("\n\n");
+  }
+  return [text,!foundAddress?address?.reply:null,!foundHours?schedule?.reply:null].filter(Boolean).join("\n\n");
+}
 function verifyMixedPriceAdditionalDraft(reply,validateAdditional,validatePrice){
   const value=String(reply||"").trim();
   if(!value||value.length>1800||typeof validateAdditional!=="function"||typeof validatePrice!=="function")return false;
@@ -461,5 +478,5 @@ function correctUnsupportedBranchReply({customerText="",reply="",branches=[],lan
  return {reply:final,changed:final!==original};
 }
 
-module.exports = { independentReviewBusinessFacts, appendRequestedBusinessFacts, correctUnsupportedBranchReply,
+module.exports = { composeIndependentReviewReply, independentReviewBusinessFacts, appendRequestedBusinessFacts, correctUnsupportedBranchReply,
   isBusinessLocationQuestion, splitPriceLocationQuestion, splitPriceHoursQuestion, verifyMixedPriceAdditionalDraft, confirmedSingleBranchLocationAnswer, verifyLocationDraft, verifyMixedPriceLocationDraft, standaloneLocationQuestion, singleBranchLocationFacts, standaloneBusinessHoursQuestion, confirmedBusinessHoursAnswer, verifyBusinessHoursDraft };
