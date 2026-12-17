@@ -1669,6 +1669,8 @@ async function setAiReplyValidationAttention(id,inboundId,{adAttentionOnly=false
     {unansweredInboundId:inboundId,aiUnansweredOnly:true,adAttentionOnly});
 }
 async function clearTemporaryAiAttention(id,inboundId=null) {
+  const reason=Number.isSafeInteger(Number(inboundId))&&Number(inboundId)>0
+    ?replyValidationAttentionReason(inboundId):null;
   const result = await pool.query(
     `UPDATE contacts
      SET needs_attention = EXISTS (
@@ -1688,9 +1690,9 @@ async function clearTemporaryAiAttention(id,inboundId=null) {
      WHERE id = $1
        AND mode = 'ai'
        AND needs_attention = true
-       AND (attention_reason = $2 OR attention_reason = $3)
+       AND (attention_reason = $2${reason?" OR attention_reason = $3":""})
      RETURNING *`,
-    [id, TEMPORARY_AI_ATTENTION_REASON,Number.isSafeInteger(Number(inboundId))&&Number(inboundId)>0?replyValidationAttentionReason(inboundId):null]
+    [id, TEMPORARY_AI_ATTENTION_REASON,...(reason?[reason]:[])]
   );
   const updated = result.rows[0] || null;
   if (updated) publishContactChange(updated.id, { contact: updated });
