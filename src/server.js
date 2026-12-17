@@ -5066,7 +5066,7 @@ async function processIncomingMessage(
             // Keep a genuinely authored, unchanged quote that already passed
             // the upstream fact/action guards. Independent recovery must not
             // impose a new wording whitelist on normal accepted replies.
-            if(!ordinary.mixed&&!ordinary.mixedHours&&!ordinary.guidance&&!ordinary.fullPackageTerms&&!ordinary.durationContext&&draft===reference&&expectedQuote==="quoted"&&
+            if(!ordinary.partialAnswer&&!ordinary.mixed&&!ordinary.mixedHours&&!ordinary.guidance&&!ordinary.fullPackageTerms&&!ordinary.durationContext&&draft===reference&&expectedQuote==="quoted"&&
               replyOverrideAudit.modelAuthored(draft)&&
               (!requiredAssessment||require("./utils/verifiedPriceReply").splitVerifiedAssessmentPriceClauses(draft,mediaLanguage,assessmentEnabled)?.hasAssessment))return true;
             const validatePrice=value=>matchesOrdinaryPrice(value,ordinary.configured,ordinary.fullPackageTerms,ordinary.durationContext);
