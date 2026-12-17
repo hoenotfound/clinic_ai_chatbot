@@ -327,4 +327,21 @@ function isTreatmentScopeQuestion(value) {
   return /[?？]/u.test(text) &&
     /(?:\b(?:areas?|body parts?|parts of (?:your|the) body|areas of concern|focus on|target)\b|部位|哪(?:个|個|些|一)方面|哪里|哪裡|bahagian|kawasan)/iu.test(text);
 }
-module.exports = { isTreatmentScopeAnswer, isTreatmentScopeQuestion, isGenericEnglishAmountQuestion, isGenericChineseFeeQuestion, isFirstTrialAmountQuestion, LOCAL_MONETARY_QUESTION, LOCAL_WHATSAPP_PRICE, isStandalonePriceQuestion, isContextualBarePriceQuestion, hasExplicitPriceRequest, hasCustomerPriceEnquiry, hasExplicitPackageOptionsRequest, hasCustomerServiceEnquiry, isContextualAdServiceEnquiry, isFollowUpConsentEnquiry, hasFuturePromotionPermissionWithoutPrice, stripFutureFollowUpPermission };
+// A reply to a question can be substantive without containing standalone
+// enquiry keywords. This is recovery eligibility only: never authorize a
+// price, treatment, booking or media from this signal.
+function hasContextualReplyRecoveryTurn(customerText, history) {
+  const current=String(customerText||"").normalize("NFKC").trim();
+  if(!current||current.length>600||!/[\p{L}\p{N}]/u.test(current)||isGreetingOrLanguageOnly(current))return false;
+  const turns=(Array.isArray(history)?history:[]).filter(t=>["user","assistant"].includes(t?.role)).slice(-12);
+  if(turns.at(-1)?.role==="user"&&String(turns.at(-1).content||"").normalize("NFKC").trim()===current)turns.pop();
+  // Look past intervening media captions, but never past the previous user
+  // turn. A stale question must not turn a later closing into an enquiry.
+  for(let i=turns.length-1;i>=0;i--){
+    const turn=turns[i];
+    if(turn.role==="user")break;
+    if(/[?？]/u.test(String(turn.content||"")))return true;
+  }
+  return false;
+}
+module.exports = { hasContextualReplyRecoveryTurn, isTreatmentScopeAnswer, isTreatmentScopeQuestion, isGenericEnglishAmountQuestion, isGenericChineseFeeQuestion, isFirstTrialAmountQuestion, LOCAL_MONETARY_QUESTION, LOCAL_WHATSAPP_PRICE, isStandalonePriceQuestion, isContextualBarePriceQuestion, hasExplicitPriceRequest, hasCustomerPriceEnquiry, hasExplicitPackageOptionsRequest, hasCustomerServiceEnquiry, isContextualAdServiceEnquiry, isFollowUpConsentEnquiry, hasFuturePromotionPermissionWithoutPrice, stripFutureFollowUpPermission };
