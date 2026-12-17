@@ -2179,3 +2179,22 @@ test("contextual recovery evidence never becomes standalone price or media autho
    assert.equal(e.hasContextualReplyRecoveryTurn(a,[...history,{role:"assistant",content:"Thank you."},{role:"user",content:a}]),false);
  }
 });
+
+test("late repair reflects lifestyle details without making factual or clinical claims",()=>{
+ const {validateRoutineConversationalRepair:valid}=require("../src/utils/verifiedPriceReply");
+ for(const [lang,customer,draft] of [
+   ["zh","平时久坐而已","明白了，您平时久坐。您比较想改善哪个部位呢？"],
+   ["en","Mostly sitting","Understood, you mostly sitting. Which areas would you like to focus on?"],
+   ["ms","Selalu duduk","Faham, anda selalu duduk. Bahagian mana yang ingin anda fokuskan?"]
+ ]){
+   assert.equal(valid(draft,customer,lang),true,draft);
+ }
+ for(const [lang,customer,draft] of [
+   ["zh","身体线条、肌肉放松","您想了解我们疗程会让身体变瘦吗？"],
+   ["en","Body shape","Which areas will become slim after this treatment?"],
+   ["en","Body shape","Which areas would you like to permanently slim with our treatment?"],
+   ["ms","Bentuk badan","Bahagian mana pasti kurus selepas rawatan?"]
+ ]){
+   assert.equal(valid(draft,customer,lang),false,draft);
+ }
+});
