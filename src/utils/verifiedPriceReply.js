@@ -1515,15 +1515,31 @@ function validateRoutineConversationalRepair(reply,customerText,language="zh"){
   };
   // Questions are bounded to the customer's concerns/areas/goals. Do not
   // treat a question mark as permission to introduce a factual premise.
-  const question=zh?/^(?:请问|請問|想问下|想問下)?[，,\s]*(?:您|你)(?:目前|主要|比较|比較|平时|平時|最)?(?:想|希望|在意|困扰|困擾|关注|關注)(?:了解|改善|针对|針對|放松|放鬆|的是|的|哪|什么|什麼|哪些|哪个|哪個|哪一|什么样|什麼樣|在哪|的部位|的方面)[\p{L}\s、，,？?～]{0,65}[?？]$/u:
-    ms?/^(?:boleh saya tahu[,\s]*)?(?:bahagian|kawasan|aspek|perkara|apa)(?:\s+[\p{L}]+){0,16}\?$/iu:
-    /^(?:(?:may i ask|could you tell me)[,\s]+)?(?:which|what)\s+(?:areas?|parts?|body parts?|concerns?|goals?|aspects?|details?|would you like|are you most concerned about)(?:[\p{L}\s,'-]){0,100}\?$/iu;
+  // Only user-directed questions are valid here. A new factual assertion
+  // disguised as a question ("which areas will shrink after treatment?")
+  // must not bypass the ordinary factual validators.
+  const question=zh?/^(?:请问|請問|想问下|想問下)?[，,\s]*(?:您|你)(?:目前|主要|比较|比較|平时|平時|最|会|會|更|都){0,4}(?:想|希望|在意|困扰|困擾|关注|關注|哪里|哪裡|哪些|哪个|哪個|什么|什麼)(?:[\p{L}\s、，,～]{1,65})[?？]$/u:
+    ms?/^(?:boleh saya tahu[,\s]*)?(?:bahagian|kawasan|aspek|perkara|apa)(?:\s+[\p{L}]+){0,5}\s+(?:yang\s+)?(?:ingin anda|anda ingin|anda mahu|anda nak|anda paling|yang anda)(?:\s+[\p{L}]+){1,9}\?$/iu:
+    /^(?:(?:may i ask|could you tell me)[,\s]+)?(?:which|what)\s+(?:areas?|parts?|body parts?|concerns?|goals?|aspects?|details?)(?:\s+of\s+your\s+body)?\s+(?:(?:would|do)\s+you\s+(?:like|want|prefer)\s+to|are\s+you\s+(?:most\s+)?(?:concerned|interested))[\p{L}\s,'-]{0,75}\?$/iu;
+  // Lifestyle or other self-reported details are also valid reflections,
+  // not only goals. Strip the courtesy/subject, then require the remaining
+  // exact normalized words to occur in the customer's own turn.
+  const personalReflection=zh?/^(?:(?:明白了?|了解了?|好的?)[，,\s～]*)?(?:您|你)(.+?)[。.!！]?$/u:
+    ms?/^(?:(?:faham|baik|saya faham)[,\s]*)?anda\s+(.+?)[.!]?$/iu:
+    /^(?:(?:understood|got it|i understand|okay|sure)[,\s]*)?you(?:'re| are)?\s+(.+?)[.!]?$/iu;
+  const exactReflection=value=>{
+    const clean=v=>String(v||"").toLowerCase().replace(/[^\p{L}\p{N}]+/gu,zh?"":" ").trim();
+    const actual=clean(value),given=clean(current);
+    return actual.length>=2&&(zh?given.includes(actual):(" "+given+" ").includes(" "+actual+" "));
+  };
   let meaningful=false;
   for(const clause of clauses){
     if(courtesy.test(clause))continue;
     const match=reflect.exec(clause);
     if(match&&grounded(match[1])){meaningful=true;continue;}
-    if(question.test(clause)&&!/(?:已经|已經|一定|可以治|有效|能够|能夠|\b(?:will|can)\s+(?:cure|reduce|fix|eliminate)|\b(?:pasti|dijamin)\b)/iu.test(clause)){meaningful=true;continue;}
+    const personal=personalReflection.exec(clause);
+    if(!/[?？]/u.test(clause)&&personal&&exactReflection(personal[1])){meaningful=true;continue;}
+    if(question.test(clause)&&!/(?:已经|已經|一定|可以治|有效|能够|能夠|我们|我們|疗程会|療程會|\b(?:will|can|guaranteed|permanently|always|after treatment|our|we)\b|\b(?:pasti|dijamin|selepas rawatan|kami)\b)/iu.test(clause)){meaningful=true;continue;}
     return false;
   }
   return meaningful;
