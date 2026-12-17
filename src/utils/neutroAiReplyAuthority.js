@@ -777,8 +777,8 @@ async function finalizeModelOwnedWording({config,audit,reply,language,exception=
   if(source==="configured_or_required"&&(!canSend||canSend()===true))return {reply,source};
   // Authorship is provenance, not permission to send. Every ordinary
   // candidate, including the unchanged first draft, uses the same validator.
-  const valid=value=>typeof validate==="function"&&
-    (!canSend||canSend()===true)&&validate(value)===true;
+  const valid=(value,origin)=>typeof validate==="function"&&
+    (!canSend||canSend()===true)&&validate(value,origin)===true;
   if(source==="model"&&valid(reply))return {reply,source};
   // Only a verified deletion of unsupported commercial clauses from the
   // accepted model text may retain authorship without another provider call.
@@ -825,11 +825,15 @@ async function finalizeModelOwnedWording({config,audit,reply,language,exception=
     }));
     const draft=String(parsed?.text||"").trim();
     if(!canSend||canSend()===true){
-      if(!validWordingCorrection(parsed,authorizedActions)){
+      if(!validWordingCorrection(parsed,authorizedActions)||
+        (correctionContext?.reasons?.includes("noncommercial_contextual_correction")&&
+          !require("./verifiedCopyPersonalization").validTextOnlyCopy(parsed))){
         if(correctionContext?.pricing)audit?.note?.("final_price_correction_action_mismatch");
+        else if(correctionContext?.reasons?.includes("noncommercial_contextual_correction"))audit?.note?.("contextual_correction_action_mismatch");
       }else if(require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language)){
         if(correctionContext?.pricing)audit?.note?.("final_price_correction_language_mismatch");
-      }else if(valid(draft)){
+        else if(correctionContext?.reasons?.includes("noncommercial_contextual_correction"))audit?.note?.("contextual_correction_language_mismatch");
+      }else if(valid(draft,"regenerated")){
         audit?.modelText?.(draft);
         return {reply:draft,source:"model_regenerated"};
       }
