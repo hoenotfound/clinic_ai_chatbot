@@ -3951,7 +3951,7 @@ async function processIncomingMessage(
           :(mediaLanguage==="en"?"The remaining details need confirmation from the centre.":mediaLanguage==="ms"?"Butiran yang lain perlu disahkan oleh pihak pusat.":"其他细节需要门店进一步确认哦。");
         const specialtyClinical=clinical&&(isBreastLumpConcern(text)||rm68ClinicalConcern);
         if(aftercarePlan||(!specialtyClinical&&(facts.reply||unclearAbbreviation||
-          !clinicalAcknowledgement&&(subsequentPriceQuestion||knownPriceReview)))){
+          !clinicalAcknowledgement&&subsequentPriceQuestion))){
           clinicalAcknowledgement=[facts.reply,aftercarePlan?.reply||fallback].filter(Boolean).join("\n\n");
           verifiedReviewFallback=true;
           replyOverrideAudit.note("verified_independent_review_facts");
