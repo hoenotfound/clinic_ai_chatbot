@@ -281,3 +281,20 @@ test("AI-led mixed replies reuse verified full weekly schedule rather than appen
   assert.equal(appendRequestedBusinessFacts({...args,customerText:"3D多少钱？"}),reply);
  }
 });
+
+test("mixed enquiry keeps qualified first trial duration and checks exact service video across configured steps",()=>{
+ const {verifiedPriceMediaProcessContext,configuredDurationAnswer}=require("../src/utils/verifiedPriceReply");
+ const treatment="脉冲波调理",service={name:treatment,duration:"约2小时15分钟（仅当前首次体验整套预约，包含赠送的艾灸桶护理；非单独脉冲波疗程时长）"};
+ const decision={treatment,prices:[{name:"Main offer",price:"RM388"}]};
+ const input={decision,services:[service],customerText:"有视频吗，我想了解过程是怎样的，需要多久。 费用是多少"};
+ assert.match(configuredDurationAnswer("How long?",service,"en",decision.prices),/2 hours 15 minutes.*first-trial|first-trial.*2 hours 15 minutes/u);
+ assert.match(configuredDurationAnswer("Berapa lama?",service,"ms",decision.prices),/2 jam 15 minit/u);
+ assert.match(verifiedPriceMediaProcessContext(input).answer,/无法确认是否有可提供/u);
+ const config={serviceOverrides:[{serviceName:"Other",videoKey:"other.mp4"}],additionalSteps:[{serviceOverrides:[{serviceName:treatment,videoKey:"pulse.mp4"}]}]};
+ const answer=verifiedPriceMediaProcessContext({...input,automatedFollowUp:config}).answer;
+ assert.match(answer,/有相关护理视频/u);
+ assert.doesNotMatch(answer,/已经发|马上发/u);
+ assert.equal(verifiedPriceMediaProcessContext({...input,customerText:input.customerText+"，保证有效吗？"}),null);
+ assert.match(verifiedPriceMediaProcessContext({...input,customerText:"Do you have a video and how long does it take and how much?",language:"en",automatedFollowUp:config}).answer,/2 hours 15 minutes/u);
+ assert.match(verifiedPriceMediaProcessContext({...input,customerText:"Ada video dan berapa lama dan berapa harga?",language:"ms",automatedFollowUp:config}).answer,/2 jam 15 minit/u);
+});
