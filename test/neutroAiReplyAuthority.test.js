@@ -1100,7 +1100,7 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.ok(end<src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end));
  assert.ok(src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end)<src.indexOf("const sendOutcome = await sendTrackedText(",end));
  const reply="Please ask our centre about the current price.";
- async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,closedTurn=false,closedTurnAttention=false,closedTurnAction=false,pelvicCase=null,selectedPackage=null,packageOnly=false,revokedPrice=false,noncommercialExcerpt=false,routineGuidanceCase=false,staleAppointmentMetadata=false,actualAppointment=false,recentCustomerPrice=false,flaggedCase=false,durableJob=false,recovering=false,businessContext=false}={}){
+ async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,closedTurn=false,closedTurnAttention=false,closedTurnAction=false,pelvicCase=null,selectedPackage=null,packageOnly=false,revokedPrice=false,noncommercialExcerpt=false,routineGuidanceCase=false,staleAppointmentMetadata=false,actualAppointment=false,recentCustomerPrice=false,flaggedCase=false,durableJob=false,recovering=false,businessContext=false,pulseCase=false}={}){
   let calls=0,reviews=0;
   const pricingStages=[];
   const audit=authority.createReplyOverrideAudit(()=>{});
@@ -1130,8 +1130,8 @@ test("actual server final wording boundary holds backend output and never bypass
   const verifiedPrice=require("../src/utils/verifiedPriceReply");
   const mediaAuthority=require("../src/utils/finalPricingMediaAuthority");
   const incident=require("./fixtures/neutroPricingIncidents20261212");
-  const facts={promotions,services:(facialCase==="ad"||engagedCase||returningPriceCase||assessmentCase||pelvicCase==="routine_assessment"||pelvicCase==="first")?incident.services:(facialCase?facialNames:[treatment]).map(name=>({name})),
-    serviceAliases:(facialCase==="ad"||engagedCase||returningPriceCase||assessmentCase||pelvicCase==="routine_assessment"||pelvicCase==="first")?incident.serviceAliases:facialCase?[{alias:"3D",officialService:treatment},{alias:"3D小颜术",officialService:treatment},{alias:"9D",officialService:facialNames[1]}]:[],
+  const facts={promotions,services:pulseCase?[{name:treatment,duration:"约2小时15分钟（仅当前首次体验整套预约，包含赠送的艾灸桶护理；非单独脉冲波疗程时长）",description:"脉冲波调理属于全身护理疗程，并非只针对单一部位。中医师会根据顾客的身体状况及需求，对指定部位进行针对性加强护理。"}]:(facialCase==="ad"||engagedCase||returningPriceCase||assessmentCase||pelvicCase==="routine_assessment"||pelvicCase==="first")?incident.services:(facialCase?facialNames:[treatment]).map(name=>({name})),
+    serviceAliases:pulseCase?[{alias:"黄金脉冲技术",officialService:treatment},{alias:"脉冲波",officialService:treatment}]:(facialCase==="ad"||engagedCase||returningPriceCase||assessmentCase||pelvicCase==="routine_assessment"||pelvicCase==="first")?incident.serviceAliases:facialCase?[{alias:"3D",officialService:treatment},{alias:"3D小颜术",officialService:treatment},{alias:"9D",officialService:facialNames[1]}]:[],
     resultMedia:facialCase||pelvicCase?[{enabled:true,service:treatment,items:[{imageUrl:"/api/config/result-media/image/101"},{imageUrl:"/api/config/result-media/image/102"}]}]:[]};
   // Capture approved terms before the simulated expiry, as production does.
   const approvalPromotions=promotions.map(p=>({...p,validUntil:null}));
@@ -1140,7 +1140,15 @@ test("actual server final wording boundary holds backend output and never bypass
   const turn=(role,content,seconds,extra={})=>({role,content,pricingCreatedAtMs:now-seconds*1000,
     ...(role==="assistant"?{pricingDeliveredBotMessage:true}:{}),...extra});
   const welcome="Hi～想了解 Neutro Sense TCM 3D 小颜术，可以 WhatsApp 跟进我和发相关优惠～";
-  const commercialHistory=pelvicCase==="first"?[turn("user",currentText,0)]:pelvicCase==="routine_assessment"?[
+  const commercialHistory=pulseCase?[
+    turn("user","Hi～我对 Neutro Sense TCM 黄金脉冲技术有兴趣，可以跟进我，有优惠也发我看看 😊",600),
+    turn("assistant","您好亲爱的 😊 Neutro Sense TCM 的脉冲波调理属于全身护理。",595),
+    turn("user","我主要想瘦肚腩",240),
+    turn("assistant","请问平时有久坐、腰酸或腹部容易胀气的情况吗？",230),
+    turn("user","久坐，其他没有",90),
+    turn("assistant","我们可以先帮你安排1对1的中医师评估。请问你平时哪一天或周末比较方便过来呢？我帮你看看时间～",60),
+    turn("user",currentText,0)
+  ]:pelvicCase==="first"?[turn("user",currentText,0)]:pelvicCase==="routine_assessment"?[
     turn("user","Hi～我对 Neutro Sense TCM 骨盆调理有兴趣，可以跟进我，有优惠也发我看看 😊",8576),
     turn("assistant","Hi～欢迎来到 Neutro Sense 😊\n\n想了解骨盆调理对吗～\n\n想问下，你目前比较困扰的是小腹凸、腰髋紧，还是体态不平衡呢？",8573),
     turn("assistant","这个是我们顾客护理后的 Before & After 😊\n从照片可以参考她当次在骨盆/下半身线条和整体体态视觉上的变化。每个人基础状态不同，实际变化会不一样哦～",8571,{verifiedOutboundImageUrl:facts.resultMedia[0].items[0].imageUrl}),
@@ -1191,7 +1199,7 @@ test("actual server final wording boundary holds backend output and never bypass
     assert.ok(candidate,currentText);
     const checked=require("../src/utils/approvedPricingDecision").resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate});
     assert.equal(checked.reason,"approved",currentText);decision=checked.decision;
-  }else if(facialCase||engagedCase||returningPriceCase||assessmentCase){
+  }else if(facialCase||engagedCase||returningPriceCase||assessmentCase||pulseCase){
     const input={...facts,promotions:approvalPromotions,customerText:currentText,conversationHistory:commercialHistory,
       modelIntent,now,allowOfferEnquiries:true,allowReturningTrialPrice:true,
       complimentaryAssessmentExperienceEnabled:assessmentEnabled,
@@ -1388,6 +1396,35 @@ test("actual server final wording boundary holds backend output and never bypass
      const plan=recovered.mediaAuthority.finalizePricingMediaAuthority({...recovered.facts,
        authorityRequired:true,approvedDecision:recovered.decision,reply:recovered.result.reply,naturalReplyAuthority:true});
      assert.equal(plan.quoteStatus,"quoted");assert.equal(plan.reason,null);assert.equal(plan.solicitedPricing,true);
+   }
+ }
+ // Dec 17 production: an offer question and a mixed video/process/duration/fee
+ // enquiry after the bot offered appointment times. Both use live pricing
+ // approval, inherited appointment metadata and a failed wording correction.
+ for(const mode of ["observe","enabled"])for(const channel of ["whatsapp","messenger","instagram"]){
+   for(const customerText of ["有什么优惠","有视频吗，我想了解过程是怎样的，需要多久。 费用是多少"]){
+     const opts={verified:true,pulseCase:true,semantic:true,mode,channel,customerText,
+       staleAppointmentMetadata:true,durableJob:true};
+     const recovered=await run(opts);
+     assert.match(recovered.result.reply,/RM388/u,customerText);
+     assert.equal(recovered.reviews,0);
+     assert.equal(recovered.retryCode,undefined);
+     if(customerText.includes("视频")){
+       assert.match(recovered.result.reply,/2小时15分钟/u);
+       assert.match(recovered.result.reply,/首次体验整套预约/u);
+       assert.match(recovered.result.reply,/护理步骤/u);
+       assert.match(recovered.result.reply,/视频/u);
+       assert.doesNotMatch(recovered.result.reply,/已经发|马上发|保证有效/u);
+     }
+     const plan=recovered.mediaAuthority.finalizePricingMediaAuthority({...recovered.facts,
+       authorityRequired:true,approvedDecision:recovered.decision,reply:recovered.result.reply,naturalReplyAuthority:true});
+     assert.equal(plan.quoteStatus,"quoted");
+     assert.equal(plan.reason,null);
+     assert.equal(plan.solicitedPricing,true);
+     for(const bad of [{expired:true},{revokedPrice:true},{unsafe:true},{clinical:true},{takeover:true},{actualAppointment:true}]){
+       const held=await run({...opts,...bad});
+       assert.equal(held.result.reply,undefined,JSON.stringify(bad));
+     }
    }
  }
  // Reproduce the two distinct approved production pricing sources and
