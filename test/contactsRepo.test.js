@@ -533,3 +533,26 @@ test("portal gives historical unbound Neutro contacts a display-only primary sen
     }
   }
 });
+
+test("AI reply validation attention is guarded by original inbound and provider accepted text", async (t) => {
+  const originalQuery=pool.query;
+  t.after(()=>{pool.query=originalQuery;});
+  pool.query=async(sql,params)=>{
+    assert.match(sql,/c\.mode = 'ai'/);
+    assert.match(sql,/c\.needs_attention IS NOT TRUE/);
+    assert.match(sql,/inbound\.id=\$4/);
+    assert.match(sql,/staff\.whatsapp_message_id IS NOT NULL/);
+    assert.match(sql,/staff\.is_automated_follow_up IS NOT TRUE/);
+    assert.match(sql,/staff\.media_url IS NOT NULL/);
+    assert.doesNotMatch(sql,/INSERT INTO ai_review_items/);
+    assert.deepEqual(params,[true,"AI reply validation failed. Staff reply may be needed (message #30002).",12,30002]);
+    return {rows:[]};
+  };
+  assert.equal(await contactsRepo.setAiReplyValidationAttention(12,30002),null);
+  pool.query=async(sql,params)=>{
+    assert.match(sql,/attention_reason = \$2 OR attention_reason = \$3/);
+    assert.deepEqual(params,[12,contactsRepo.TEMPORARY_AI_ATTENTION_REASON,"AI reply validation failed. Staff reply may be needed (message #30002)."]);
+    return {rows:[]};
+  };
+  assert.equal(await contactsRepo.clearTemporaryAiAttention(12,30002),null);
+});
