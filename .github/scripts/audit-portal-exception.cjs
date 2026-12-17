@@ -206,6 +206,13 @@ async function main(){
       fs.readFileSync(path.join(process.cwd(), "package-lock.json"), "utf8")
     );
     const { report, status } = auditJson();
+    // Report the actual advisory graph before enforcing expiry. No exception
+    // renewal, severity downgrade, or failure bypass is permitted.
+    for(const [name,item] of Object.entries(report.vulnerabilities)){
+      console.log("Audit finding: "+JSON.stringify({name,severity:item.severity,range:item.range,
+        via:item.via.map(v=>typeof v==="string"?v:{url:v.url,severity:v.severity,title:v.title,range:v.range}),
+        nodes:item.nodes,fixAvailable:item.fixAvailable}));
+    }
     const now=Date.now();
     const withdrawal=Object.keys(report.vulnerabilities).length&&now>=Date.parse(EXCEPTION_UNTIL_UTC)
       ?await fetchWithdrawnAdvisory():null;
