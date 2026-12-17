@@ -329,3 +329,28 @@ test("aftercare without an exact clinic instruction is acknowledged without inve
  assert.match(aftercareReviewPlan({customerText:"What should I avoid after treatment?",language:"en"}).reply,/practitioner/u);
  assert.match(aftercareReviewPlan({customerText:"Apa yang perlu dijaga selepas rawatan?",language:"ms"}).reply,/Pengamal/u);
 });
+
+test("independent review facts supplement a validated acknowledgement without replacing useful wording",()=>{
+ const {independentReviewBusinessFacts,composeIndependentReviewReply}=require("../src/utils/verifiedPricingBusinessFacts");
+ const hours={weekly:{monday:null,tuesday:{open:"10:00",close:"20:00"},wednesday:{open:"10:00",close:"20:00"},thursday:{open:"10:00",close:"20:00"},friday:{open:"10:00",close:"20:00"},saturday:{open:"10:00",close:"18:00"},sunday:{open:"10:00",close:"18:00"}}};
+ const facts=independentReviewBusinessFacts({customerText:"你们开到几点，后续配套价格是多少？",hours,branches:configured.branches});
+ const candidate="明白哦，后续配套的价格需要门店进一步确认。";
+ const fallback="后续配套价格还需要确认。";
+ const reply=composeIndependentReviewReply({candidate,facts,fallback});
+ assert.ok(reply.startsWith(candidate));
+ assert.match(reply,/20:00/u);
+ assert.equal(composeIndependentReviewReply({candidate:reply,facts,fallback}),reply);
+ const wrong=composeIndependentReviewReply({candidate:"后续价格需要确认。营业时间是晚上9点。",facts,fallback});
+ assert.doesNotMatch(wrong,/晚上9点/u);
+ assert.match(wrong,/20:00/u);
+});
+test("compound and natural aftercare requests require confirmation; symptoms retain existing safety routes",()=>{
+ const {aftercareReviewPlan,hasAftercareEnquiry}=require("../src/utils/verifiedAftercare");
+ for(const [customerText,language] of [["做完需要戒口吗？多少钱？","zh"],["做完可以运动和喝咖啡吗？","zh"],["Anything I shouldn't do after the treatment?","en"],["Boleh minum kopi selepas rawatan?","ms"]]){
+  assert.equal(hasAftercareEnquiry(customerText),true,customerText);
+  assert.ok(aftercareReviewPlan({customerText,language})?.reply,customerText);
+ }
+ for(const customerText of ["做完了，肚子很痛","疗程多少钱","我明天可以吗？"]){
+  assert.equal(hasAftercareEnquiry(customerText),false,customerText);
+ }
+});
