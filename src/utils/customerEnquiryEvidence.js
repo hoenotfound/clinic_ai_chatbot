@@ -335,12 +335,15 @@ function hasContextualReplyRecoveryTurn(customerText, history) {
   if(!current||current.length>600||!/[\p{L}\p{N}]/u.test(current)||isGreetingOrLanguageOnly(current))return false;
   const turns=(Array.isArray(history)?history:[]).filter(t=>["user","assistant"].includes(t?.role)).slice(-12);
   if(turns.at(-1)?.role==="user"&&String(turns.at(-1).content||"").normalize("NFKC").trim()===current)turns.pop();
-  // Look past intervening media captions, but never past the previous user
-  // turn. A stale question must not turn a later closing into an enquiry.
+  // Only skip an independently delivered image, never a later ordinary
+  // statement or a staff question that has not been verified as delivered.
   for(let i=turns.length-1;i>=0;i--){
     const turn=turns[i];
-    if(turn.role==="user")break;
-    if(/[?？]/u.test(String(turn.content||"")))return true;
+    if(turn.role!=="assistant")return false;
+    const delivered=turn.pricingDeliveredBotMessage===true||turn.pricingVerifiedStaffText===true;
+    if(delivered&&turn.verifiedOutboundImageUrl)continue;
+    if(!delivered)return false;
+    return /[?？]\s*[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D\s]*$/u.test(String(turn.content||"").trim());
   }
   return false;
 }
