@@ -1100,7 +1100,7 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.ok(end<src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end));
  assert.ok(src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end)<src.indexOf("const sendOutcome = await sendTrackedText(",end));
  const reply="Please ask our centre about the current price.";
- async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,closedTurn=false,closedTurnAttention=false,closedTurnAction=false,pelvicCase=null,selectedPackage=null,packageOnly=false,revokedPrice=false,noncommercialExcerpt=false,routineGuidanceCase=false,staleAppointmentMetadata=false,actualAppointment=false,recentCustomerPrice=false,flaggedCase=false,durableJob=false,recovering=false,businessContext=false,pulseCase=false}={}){
+ async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,closedTurn=false,closedTurnAttention=false,closedTurnAction=false,pelvicCase=null,selectedPackage=null,packageOnly=false,revokedPrice=false,noncommercialExcerpt=false,routineGuidanceCase=false,staleAppointmentMetadata=false,actualAppointment=false,recentCustomerPrice=false,flaggedCase=false,durableJob=false,recovering=false,businessContext=false,pulseCase=false,contextualLocation=false}={}){
   let calls=0,reviews=0;
   const pricingStages=[];
   const audit=authority.createReplyOverrideAudit(()=>{});
@@ -1227,6 +1227,11 @@ test("actual server final wording boundary holds backend output and never bypass
   const business=require("../src/utils/verifiedPricingBusinessFacts");
   const branches=facialCase==="ad"||businessContext?[{name:"Petaling Jaya (PJ)",address:"C-12-6, Dataran 3 Two Business Centre, Jalan 19, Section 19/1, 46300 Petaling Jaya, Selangor"}]:[];
   if(facialCase==="ad")reference=business.appendRequestedBusinessFacts({customerText:currentText,reply:reference,branches,language});
+  if(contextualLocation){
+    const wrong="我们在另一个分行。";
+    reference=business.confirmedSingleBranchLocationAnswer({customerText:currentText,branches,language,resolvedLanguage:language,modelLocationOnly:true,omitInvitation:true}).reply;
+    audit.modelText(wrong);audit.change("verifyLocationDraft",wrong,reference);
+  }
   const original="脉冲波调理 的首次体验价格是 RM388 😊";
   const closedDraft=authored?"You're welcome! Feel free to ask if you have any questions 😊":"The treatment is free.";
   let routineGuidance=null;
@@ -1291,7 +1296,7 @@ test("actual server final wording boundary holds backend output and never bypass
    text:noncommercialExcerpt?"I want my hips to look smaller":verified||closedTurn||routineGuidanceCase?currentText:"How much?",contact:{id:5,whatsapp_sender_id:senderId,needs_attention:closedTurnAttention},savedInbound:{id:42},details:staleAppointmentMetadata?{appointmentScheduling:true,appointmentPreference:"weekend"}:null,appointmentTurnContext:actualAppointment||staleAppointmentMetadata?appointmentContext:null,history:commercialHistory,commercialHistory,reviewCorrectionInput:null,
    confirmedSingleBranchLocationAnswer:facialCase==="ad"||businessContext?business.confirmedSingleBranchLocationAnswer:()=>null,confirmedBusinessHoursAnswer:businessContext?business.confirmedBusinessHoursAnswer:()=>null,verifyBusinessHoursDraft:business.verifyBusinessHoursDraft,
    verifyLocationDraft:business.verifyLocationDraft,
-   reviewContinuationTextOnly:false,verifiedPricingNonPriceGuidance:routineGuidance,verifiedPricingModelExcerpt:noncommercialExcerpt?reference:null,unresolvedKnownPrice:null,isSafeUnquotedReply:verifiedPrice.isSafeUnquotedReply,pelvicPackageComparison:null,comboOfferDecision:null,repeatVisitPriceReply:null,isBusinessLocationQuestion:facialCase==="ad"?business.isBusinessLocationQuestion:()=>false,
+   modelLocationOnly:contextualLocation,reviewContinuationTextOnly:contextualLocation,verifiedPricingNonPriceGuidance:routineGuidance,verifiedPricingModelExcerpt:noncommercialExcerpt?reference:null,unresolvedKnownPrice:null,isSafeUnquotedReply:verifiedPrice.isSafeUnquotedReply,pelvicPackageComparison:null,comboOfferDecision:null,repeatVisitPriceReply:null,isBusinessLocationQuestion:facialCase==="ad"?business.isBusinessLocationQuestion:()=>false,
    naturalAppointmentReplyConflict:appointmentGuard.naturalAppointmentReplyConflict,unsupportedSlotLimitClaim:appointmentGuard.unsupportedSlotLimitClaim,validatedOrdinaryQuote:null,
    verifiedUnquotedPricingReply:null,originalModelReply:null,wasFirstMessage:false,
    contactsRepo:{setAiReviewAttention:async()=>{reviews++;return recorded?{ai_review_id:1}:null;}}};
@@ -1495,13 +1500,12 @@ test("actual server final wording boundary holds backend output and never bypass
    assert.deepEqual(pending.pricingStages,[[null,"final_reply_recovery_pending","retry_pending"]]);
    const exhausted=await run({verified:true,semantic:true,durableJob:true,recovering:true,...options});
    assert.equal(exhausted.retryCode,undefined);
-   if(options.customerText.includes("在哪里")){
-     assert.equal(exhausted.reviews,1);assert.equal(exhausted.result.reply,undefined);
-   }else{
-     assert.equal(exhausted.reviews,0);
-     assert.match(exhausted.result.reply,/RM388/u);
-     assert.match(exhausted.result.reply,/确认|confirmation|disahkan/u);
-   }
+   // This fixture has no configured business facts. Recover the approved
+   // price without inventing an address or other missing information.
+   assert.equal(exhausted.reviews,0);
+   assert.match(exhausted.result.reply,/RM388/u);
+   assert.match(exhausted.result.reply,/确认|confirmation|disahkan/u);
+   assert.doesNotMatch(exhausted.result.reply,/Dataran 3 Two/u);
    const cancelled=await run({verified:true,semantic:true,durableJob:true,recovering:true,takeover:true,...options});
    assert.equal(cancelled.retryCode,undefined);assert.equal(cancelled.reviews,0);
  }
@@ -1510,6 +1514,22 @@ test("actual server final wording boundary holds backend output and never bypass
    {customerText:"什么价钱？营业时间？",businessContext:true},{customerText:"什么价钱？你们地址？",businessContext:true}]){
    const recovered=await run({verified:true,semantic:true,durableJob:true,...options});
    assert.equal(recovered.retryCode,undefined,JSON.stringify(options));assert.equal(recovered.reviews,0,JSON.stringify(options));assert.match(recovered.result.reply,/RM388/u);
+ }
+ // The Dec 17 production location correction already set text-only and
+ // modelLocationOnly upstream. It must survive final wording recovery.
+ for(const mode of ["observe","enabled"])for(const senderId of [1,2]){
+   const recovered=await run({verified:true,noApproval:true,revokedPrice:true,semantic:true,
+     contextualLocation:true,businessContext:true,customerText:"在哪里",mode,senderId});
+   assert.match(recovered.result.reply,/C-12-6, Dataran 3 Two/u);
+   assert.equal(recovered.reviews,0);
+   const cancelled=await run({verified:true,noApproval:true,revokedPrice:true,semantic:true,
+     contextualLocation:true,businessContext:true,customerText:"在哪里",mode,senderId,takeover:true});
+   assert.equal(cancelled.result.reply,undefined);
+   const mixed=await run({verified:true,semantic:true,pulseCase:true,businessContext:true,
+     customerText:"可以先了解收费吗？还有地点在哪里？",mode,senderId});
+   assert.match(mixed.result.reply,/RM388/u);
+   assert.match(mixed.result.reply,/C-12-6, Dataran 3 Two/u);
+   assert.equal(mixed.reviews,0);
  }
  // Direct first-message enquiries have no result-photo or ad context to rely on.
  for(const mode of ["observe","enabled"])for(const [channel,senderId] of [["whatsapp",1],["whatsapp",2],["facebook",1]]){
