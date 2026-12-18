@@ -1468,6 +1468,21 @@ test("actual server final wording boundary holds backend output and never bypass
      assert.equal(plan.quoteStatus,"quoted");assert.equal(plan.reason,null);assert.equal(plan.solicitedPricing,true);
    }
  }
+ for(const customerText of ["每个疗程大概多少钱和多久时间","如果做这两个部位的话有优惠吗"]){
+   const discount=customerText.includes("部位");
+   const opts={verified:true,pulseCase:true,semantic:true,mode:"enabled",channel:"whatsapp",senderId:2,
+     customerText,staleAppointmentMetadata:true,durableJob:true};
+   const recovered=await run(opts);
+   assert.match(recovered.result.reply,/RM388/u);
+   assert.match(recovered.result.reply,discount?/额外优惠.*确认/u:/2小时15分钟.*首次体验整套预约/u);
+   assert.equal(recovered.reviews,discount?1:0);
+   const plan=recovered.mediaAuthority.finalizePricingMediaAuthority({...recovered.facts,
+     authorityRequired:true,approvedDecision:recovered.decision,reply:recovered.result.reply,naturalReplyAuthority:true});
+   assert.equal(plan.solicitedPricing,true);
+   for(const bad of [{expired:true},{revokedPrice:true},{unsafe:true},{clinical:true},{takeover:true},{actualAppointment:true}]){
+     assert.equal((await run({...opts,...bad})).result.reply,undefined,JSON.stringify(bad));
+   }
+ }
  // Dec 17 production: an offer question and a mixed video/process/duration/fee
  // enquiry after the bot offered appointment times. Both use live pricing
  // approval, inherited appointment metadata and a failed wording correction.
@@ -2297,5 +2312,53 @@ test("late repair reflects lifestyle details without making factual or clinical 
    ["ms","Bentuk badan","Bahagian mana pasti kurus selepas rawatan?"]
  ]){
    assert.equal(valid(draft,customer,lang),false,draft);
+ }
+});
+
+test("postpartum timing answers preserve only the verified pelvic price in information review",()=>{
+ const {pelvicPriceReview}=require("../src/utils/pelvicPriceReview");
+ const {services,serviceAliases}=require("./fixtures/neutroPricingIncidents20261212");
+ const config={services,serviceAliases,automatedFollowUp:{complimentaryAssessmentExperienceEnabled:true},
+   resultMedia:[{enabled:true,service:"骨盆调理",items:[{imageUrl:"/api/config/result-media/image/101"}]}],
+   promotions:[{name:"骨盆调理套餐",linkedService:"骨盆调理",sendOnPriceQuery:true,
+    packages:[388,268].map((offer,i)=>({name:i?"Package B":"Package A",imageUrl:"https://example.test/"+i,
+      caption:"优惠后仅需 RM"+offer,pricing:{offer,currency:"MYR"}}))}]};
+ const now=Date.now();
+ const customerText="请问价格多少";
+ const history=["Hi～我对 Neutro Sense TCM 骨盆调理有兴趣，可以跟进我，有优惠也发我看看 😊",
+    "想了解骨盆调理对吗？请问您比较困扰的是哪方面？","这个是我们顾客护理后的 Before & After 😊",
+    "我是产后","请问产后调理骨盆，您生产完大概多久了呢？","第五周噢",customerText].map((content,i)=>({
+    role:[1,2,4].includes(i)?"assistant":"user",content,pricingCreatedAtMs:now-(6-i)*1000,
+    pricingDeliveredBotMessage:[1,2,4].includes(i),verifiedOutboundImageUrl:i===2?config.resultMedia[0].items[0].imageUrl:null}));
+ const input={config,history,now,customerText,language:"zh"};
+ const quote=pelvicPriceReview(input);
+ assert.match(quote,/RM388/);
+ assert.match(quote,/RM268/);
+ assert.match(quote,/中医师先评估/);
+ for(const [i,patch] of [[0,{content:"想了解9D"}],[1,{pricingStaffAuthored:true}],[2,{verifiedOutboundImageUrl:"unknown"}],
+   [3,{content:"我想了解产后调理"}],[4,{pricingDeliveredBotMessage:false}],[5,{content:"第五周还在出血"}],
+   [5,{content:"改做3D"}],[6,{content:"可以做吗？"}]]){
+   assert.equal(pelvicPriceReview({...input,history:history.map((t,j)=>j===i?{...t,...patch}:t)}),null);
+ }
+ assert.equal(pelvicPriceReview({...input,config:{...config,promotions:[]}}),null);
+});
+
+test("a partial price review updates the exact secondary reply before reservation, preserving takeover checks",async()=>{
+ const fs=require("node:fs"),vm=require("node:vm");
+ const src=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=src.indexOf("async function sendTrackedText(");
+ const end=src.indexOf("  let saved;",start);
+ assert.ok(start>0&&end>start);
+ const refresh=src.slice(src.indexOf("        // Keep the sender projection."),src.indexOf('        replyOverrideAudit.note("verified_price_outstanding'));
+ for(const [mid,owned,expected] of [[42,true,"reserved"],[41,true,"secondary_ads_only_contact_ineligible"],[42,false,"ownership_changed_before_audience"]]){
+   const ctx={contact:{id:5,channel:"whatsapp",whatsapp_sender_id:2,whatsapp_sender_key:"neutro_secondary"},
+     savedInbound:{id:42},recorded:{id:5,attention_message_id:mid,mode:"ai",needs_attention:true,
+       attention_reason:"AI review requested: [#42] Additional details"},
+     process:{env:{WHATSAPP_PRIMARY_SENDER_KEY:"neutro"}},owned,
+     isSecondaryAiReplyEligible:async(id,opt)=>id===5&&opt.inboundMessageId===42&&opt.allowReviewContinuation,
+     isSecondarySupervisedAiTextTestEligible:async()=>false};
+   const result=await vm.runInNewContext("(async()=>{"+refresh+src.slice(start,end)+
+     'return {sendResult:{code:"reserved"}};} return sendTrackedText(contact,"RM388","ai_reply",{canSend:()=>owned,reviewReplyToInboundMessageId:42});})()',ctx);
+   assert.equal(result.sendResult.code,expected);
  }
 });
