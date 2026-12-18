@@ -262,3 +262,12 @@ test('fresh combined media snapshots preserve freeform policy decisions without 
     snapshot:row(),env:{...env,WHATSAPP_SECONDARY_POLICY_EVALUATION_ENABLED:'false'},now:NOW,
   }).code,'secondary_policy_disabled');
 });
+
+ test('policy snapshot rejects a different explicit contact sender ID',async()=>{
+  const scoped={...contact,whatsapp_sender_id:2};
+  for(const snapshot of [row({whatsapp_sender_id:'2'}),row({whatsapp_sender_id:'3'})]){
+    const expected=snapshot.whatsapp_sender_id==='2';
+    assert.equal(policy.previewSecondaryFreeformPolicyFromSnapshot(scoped,{snapshot,env,now:NOW}).policyAllowed,expected);
+    assert.equal((await policy.previewSecondaryFreeformPolicy(scoped,{database:database(snapshot),env,now:NOW})).policyAllowed,expected);
+  }
+});
