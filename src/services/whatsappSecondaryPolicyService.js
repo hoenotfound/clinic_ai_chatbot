@@ -90,6 +90,8 @@ function validatePolicySnapshot(contact, row, env) {
   if (!row || Number(row.id) !== Number(contact.id) || row.channel !== "whatsapp" ||
       !row.whatsapp_sender_id ||
       String(row.whatsapp_sender_id) === "0" ||
+      (contact.whatsapp_sender_id != null &&
+       String(row.whatsapp_sender_id) !== String(contact.whatsapp_sender_id)) ||
       row.sender_state !== "active" ||
       row.binding_state !== "bound" ||
       row.sender_key !== env.WHATSAPP_SECONDARY_SENDER_KEY ||
