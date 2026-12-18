@@ -602,7 +602,7 @@ function verifiedPriceDurationContext({customerText,decision,services=[],service
     .split(/[，,;；。?？!！\n]+|(?:和|以及)|\b(?:and|dan)\b/iu).map(x=>x.trim()).filter(x=>x&&!courtesy.test(x));
   if(clauses.length!==2)return null;
   const enquiry=require("./customerEnquiryEvidence");
-  const priceOnly=x=>enquiry.isStandalonePriceQuestion(x)||enquiry.isGenericChineseFeeQuestion(x)||
+  const priceOnly=x=>/^(?:请问|請問)?(?:每个|每個|每次|一次|单次|單次)(?:疗程|療程|护理|護理)(?:大概|大约|大約)?(?:多少钱|多少錢|收费多少|收費多少)$/u.test(x)||enquiry.isStandalonePriceQuestion(x)||enquiry.isGenericChineseFeeQuestion(x)||
     enquiry.isGenericEnglishAmountQuestion(x)||/^(?:berapa|brapa|brp)\s+(?:caj|harga|kos)(?:\s+ya)?$/iu.test(x);
   const labels=[decision.treatment,localizedPriceServiceName(decision.treatment,language),
     ...serviceAliases.filter(a=>a?.officialService===decision.treatment).map(a=>a.alias)]
@@ -610,7 +610,7 @@ function verifiedPriceDurationContext({customerText,decision,services=[],service
   const knownLabel=x=>labels.includes(x.trim().toLowerCase().replace(/\s+/gu,""));
   const durationOnly=x=>{
     if(/^(?:how\s+long(?:\s+(?:does\s+it\s+take|is\s+(?:the\s+)?(?:treatment|session)))?|(?:what\s+is\s+the\s+)?(?:treatment|session)\s+duration|berapa\s+lama(?:\s+(?:rawatan|sesi))?|tempoh\s+rawatan)$/iu.test(x))return true;
-    const match=x.match(/^(.*?)(?:多久|多长时间|多長時間)$/u);
+    const match=x.match(/^(.*?)(?:多久(?:时间|時間)?|多长时间|多長時間)$/u);
     if(!match)return false;
     const prefix=match[1].trim().replace(/^(?:请问|請問|想问|想問|想了解|了解一下)\s*/u,"")
       .replace(/(?:大概|大约|大約|会|會|需要|要|需)+$/u,"").trim();
