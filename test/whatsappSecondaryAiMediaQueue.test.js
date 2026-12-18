@@ -1078,3 +1078,64 @@ test("combined media snapshot blocks takeover or clinical review raised during u
   assert.equal(result.accepted,0);
  }
 });
+
+// Exercise the real policy evaluator, rather than an always-allowed policy mock.
+function combinedPolicyMediaHarness(){
+ const h=mocks({jobImageUrl:'/api/config/result-media/image/78'});
+ const env={...approved,WHATSAPP_MULTI_NUMBER_READ_ENABLED:'true',
+  WHATSAPP_SENDER_SCOPED_INGRESS_ENABLED:'true',WHATSAPP_SECONDARY_INBOX_ONLY_ENABLED:'true',
+  WHATSAPP_SECONDARY_POLICY_EVALUATION_ENABLED:'true',WHATSAPP_PHONE_NUMBER_ID:'100000000000001',
+  WHATSAPP_WABA_ID:'200000000000001'};
+ const policy=require('../src/services/whatsappSecondaryPolicyService');
+ h.policy={...policy,previewSecondaryFreeformPolicy:async()=>assert.fail('no separate policy read')};
+ h.contacts.automaticMediaReviewAllowedSql=require('../src/db/contactsRepo').automaticMediaReviewAllowedSql;
+ h.loadClinicImage=async()=>({buffer:Buffer.from('image'),mimeType:'image/png',filename:'image.png'});
+ return {h,env};
+}
+test('combined media policy uses one read per guard and rechecks after upload',async()=>{
+ const {h,env}=combinedPolicyMediaHarness(),legacy=h.database.query;
+ const contact=await h.contacts.getContactById();let guards=0,uploaded=false,afterUpload=0;
+ h.database.query=async(sql,args)=>{
+  if(!sql.includes('SELECT TRUE AS allowed, c.*'))return legacy(sql,args);
+  guards++;if(uploaded)afterUpload++;
+  assert.match(sql,/row_to_json\(policy_snapshot\)/);
+  assert.match(sql,/mc.conversation_id=sc.id/);
+  assert.match(sql,/whatsapp_sender_coexistence_history_messages/);
+  return {rows:[{...contact,allowed:true,automatic_media_review_allowed:true,secondary_policy_snapshot:{
+   ...contact,sender_key:'ariel',sender_state:'active',binding_state:'bound',
+   customer_wa_id:contact.whatsapp_number,meta_phone_number_id:env.WHATSAPP_SECONDARY_PHONE_NUMBER_ID,
+   meta_account_id:env.WHATSAPP_SECONDARY_WABA_ID,latest_inbound_at:new Date().toISOString(),
+  }}]};
+ };
+ h.send=async payload=>payload.dispatchTransport({
+  uploadMedia:async()=>{uploaded=true;return{success:true,mediaId:'1234'};},
+  sendMediaById:async()=>({success:true,wamid:'wamid.fresh'}),
+ });
+ assert.equal((await worker.runOnce({...h,env})).accepted,1);
+ assert.equal(guards,3,'initial, before upload, and after upload each read fresh state');
+ assert.equal(afterUpload,1);
+});
+test('combined media policy fails closed on changed or missing sender policy after upload',async()=>{
+ for(const change of [null,{sender_state:'disabled'},{binding_state:'pending'},
+   {meta_phone_number_id:'999'},{latest_inbound_at:'2000-01-01T00:00:00Z'},
+   {whatsapp_opt_out_at:new Date(Date.now()+60000).toISOString()}]){
+  const {h,env}=combinedPolicyMediaHarness(),legacy=h.database.query;
+  const contact=await h.contacts.getContactById();let uploaded=false,sends=0;
+  h.database.query=async(sql,args)=>{
+   if(!sql.includes('SELECT TRUE AS allowed, c.*'))return legacy(sql,args);
+   const snapshot={...contact,sender_key:'ariel',sender_state:'active',binding_state:'bound',
+    customer_wa_id:contact.whatsapp_number,meta_phone_number_id:env.WHATSAPP_SECONDARY_PHONE_NUMBER_ID,
+    meta_account_id:env.WHATSAPP_SECONDARY_WABA_ID,latest_inbound_at:new Date().toISOString(),
+    ...(uploaded?change:{})};
+   return {rows:[{...contact,allowed:true,automatic_media_review_allowed:true,
+    secondary_policy_snapshot:uploaded&&change===null?null:snapshot}]};
+  };
+  h.send=async payload=>payload.dispatchTransport({
+   uploadMedia:async()=>{uploaded=true;return{success:true,mediaId:'1234'};},
+   sendMediaById:async()=>{sends++;return{success:true,wamid:'wamid.invalid'};},
+  });
+  assert.equal((await worker.runOnce({...h,env})).accepted,0,JSON.stringify(change));
+  assert.equal(uploaded,true);
+  assert.equal(sends,0);
+ }
+});

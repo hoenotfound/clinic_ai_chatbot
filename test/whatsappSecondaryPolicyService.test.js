@@ -245,3 +245,29 @@ test("missing database or wrong explicit environment never permits sender policy
     assert.equal(answer.policyAllowed, false);
   }
 });
+
+test('fresh combined media snapshots preserve freeform policy decisions without another read',async()=>{
+  for(const state of [row(),row({sender_state:'disabled'}),row({binding_state:'pending'}),
+    row({meta_phone_number_id:'999'}),row({latest_inbound_at:null}),
+    row({latest_inbound_at:'2026-10-21T07:00:00Z'}),
+    row({whatsapp_opt_out_at:'2026-10-22T07:50:00Z'}),null]){
+    const expected=await policy.previewSecondaryFreeformPolicy(contact,{database:database(state),env,now:NOW});
+    const actual=policy.previewSecondaryFreeformPolicyFromSnapshot(contact,{snapshot:state,env,now:NOW});
+    assert.deepEqual(actual,expected);
+  }
+  for(const snapshot of [undefined,{},row({id:999}),row({channel:'instagram'})]){
+    assert.equal(policy.previewSecondaryFreeformPolicyFromSnapshot(contact,{snapshot,env,now:NOW}).policyAllowed,false);
+  }
+  assert.equal(policy.previewSecondaryFreeformPolicyFromSnapshot(contact,{
+    snapshot:row(),env:{...env,WHATSAPP_SECONDARY_POLICY_EVALUATION_ENABLED:'false'},now:NOW,
+  }).code,'secondary_policy_disabled');
+});
+
+ test('policy snapshot rejects a different explicit contact sender ID',async()=>{
+  const scoped={...contact,whatsapp_sender_id:2};
+  for(const snapshot of [row({whatsapp_sender_id:'2'}),row({whatsapp_sender_id:'3'})]){
+    const expected=snapshot.whatsapp_sender_id==='2';
+    assert.equal(policy.previewSecondaryFreeformPolicyFromSnapshot(scoped,{snapshot,env,now:NOW}).policyAllowed,expected);
+    assert.equal((await policy.previewSecondaryFreeformPolicy(scoped,{database:database(snapshot),env,now:NOW})).policyAllowed,expected);
+  }
+});

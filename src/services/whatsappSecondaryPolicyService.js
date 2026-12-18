@@ -1,7 +1,7 @@
 "use strict";
 
-// Phase 2B: read-only, sender-qualified policy evaluation. No outbound path
-// imports this file yet. An "allowed" policy result is never permission to
+// Read-only, sender-qualified policy evaluation. An "allowed" result never
+// grants permission to
 // call Graph API: billing and receipt reconciliation are a separate gate.
 const { pool } = require("../db/db");
 const { normalizeCustomerAddress } = require("../utils/whatsappCustomerIdentity");
@@ -24,8 +24,8 @@ function readyForEvaluation(env) {
     env.WHATSAPP_SECONDARY_POLICY_EVALUATION_ENABLED === "true";
 }
 
-const SECONDARY_POLICY_SNAPSHOT_SQL = `
-  SELECT c.id, c.channel, c.whatsapp_number, c.whatsapp_sender_id,
+const SECONDARY_POLICY_SNAPSHOT_COLUMNS = `
+         c.id, c.channel, c.whatsapp_number, c.whatsapp_sender_id,
          c.whatsapp_opt_in_at, c.whatsapp_opt_in_source,
          c.whatsapp_opt_out_at, c.whatsapp_marketing_opt_out_at,
          sc.id AS sender_conversation_id, sc.state AS binding_state,
@@ -43,6 +43,9 @@ const SECONDARY_POLICY_SNAPSHOT_SQL = `
                WHERE h.message_id=m.id AND h.sender_id=sa.id
              )
          ) AS latest_inbound_at
+`;
+const SECONDARY_POLICY_SNAPSHOT_SQL = `
+  SELECT ${SECONDARY_POLICY_SNAPSHOT_COLUMNS}
   FROM contacts c
   JOIN whatsapp_sender_conversations sc
     ON sc.contact_id=c.id AND sc.sender_id=c.whatsapp_sender_id
@@ -55,7 +58,7 @@ const SECONDARY_POLICY_SNAPSHOT_SQL = `
     AND sa.meta_account_id=$5
 `;
 
-async function secondaryPolicySnapshot(contact, { database = pool, env = process.env } = {}) {
+function validatePolicyContact(contact, env) {
   if (!readyForEvaluation(env)) return deny("secondary_policy_disabled");
   const id = Number(contact?.id);
   if (!Number.isSafeInteger(id) || id <= 0 ||
@@ -78,25 +81,40 @@ async function secondaryPolicySnapshot(contact, { database = pool, env = process
        contact.whatsapp_sender_account_id !== env.WHATSAPP_SECONDARY_WABA_ID)) {
     return deny("secondary_sender_mismatch");
   }
+  return null;
+}
+
+function validatePolicySnapshot(contact, row, env) {
+  const denied = validatePolicyContact(contact, env);
+  if (denied) return denied;
+  if (!row || Number(row.id) !== Number(contact.id) || row.channel !== "whatsapp" ||
+      !row.whatsapp_sender_id ||
+      String(row.whatsapp_sender_id) === "0" ||
+      (contact.whatsapp_sender_id != null &&
+       String(row.whatsapp_sender_id) !== String(contact.whatsapp_sender_id)) ||
+      row.sender_state !== "active" ||
+      row.binding_state !== "bound" ||
+      row.sender_key !== env.WHATSAPP_SECONDARY_SENDER_KEY ||
+      row.meta_phone_number_id !== env.WHATSAPP_SECONDARY_PHONE_NUMBER_ID ||
+      row.meta_account_id !== env.WHATSAPP_SECONDARY_WABA_ID ||
+      row.whatsapp_number !== contact.whatsapp_number ||
+      row.customer_wa_id !== contact.whatsapp_number) {
+    return deny("secondary_sender_not_bound");
+  }
+  return { row, policyAllowed: false, sendAuthorized: false };
+}
+
+async function secondaryPolicySnapshot(contact, { database = pool, env = process.env } = {}) {
+  const denied = validatePolicyContact(contact, env);
+  if (denied) return denied;
   try {
     const result = await database.query(SECONDARY_POLICY_SNAPSHOT_SQL, [
-      id, contact.whatsapp_number, env.WHATSAPP_SECONDARY_SENDER_KEY,
+      Number(contact.id), contact.whatsapp_number, env.WHATSAPP_SECONDARY_SENDER_KEY,
       env.WHATSAPP_SECONDARY_PHONE_NUMBER_ID, env.WHATSAPP_SECONDARY_WABA_ID,
     ]);
     if (result.rows?.length !== 1) return deny("secondary_sender_not_bound");
     const row = result.rows[0];
-    if (!row.whatsapp_sender_id ||
-        String(row.whatsapp_sender_id) === "0" ||
-        row.sender_state !== "active" ||
-        row.binding_state !== "bound" ||
-        row.sender_key !== env.WHATSAPP_SECONDARY_SENDER_KEY ||
-        row.meta_phone_number_id !== env.WHATSAPP_SECONDARY_PHONE_NUMBER_ID ||
-        row.meta_account_id !== env.WHATSAPP_SECONDARY_WABA_ID ||
-        row.whatsapp_number !== contact.whatsapp_number ||
-        row.customer_wa_id !== contact.whatsapp_number) {
-      return deny("secondary_sender_not_bound");
-    }
-    return { row, policyAllowed: false, sendAuthorized: false };
+    return validatePolicySnapshot(contact, row, env);
   } catch {
     return deny("secondary_policy_database_unavailable");
   }
@@ -137,6 +155,16 @@ async function previewSecondaryFreeformPolicy(contact, {
   database = pool, env = process.env, now = new Date(), purpose = "service",
 } = {}) {
   const binding = await secondaryPolicySnapshot(contact, { database, env });
+  if (!binding.row) return binding;
+  return evaluateServiceWindow(binding.row, now, { purpose });
+}
+
+// Only for a freshly read, sender-qualified database snapshot. Callers must
+// obtain a new snapshot at every send boundary, especially after uploads.
+function previewSecondaryFreeformPolicyFromSnapshot(contact, {
+  snapshot, env = process.env, now = new Date(), purpose = "service",
+} = {}) {
+  const binding = validatePolicySnapshot(contact, snapshot, env);
   if (!binding.row) return binding;
   return evaluateServiceWindow(binding.row, now, { purpose });
 }
@@ -383,6 +411,7 @@ async function inspectSecondaryCtwaEvidence(contact, {
 
 module.exports = {
   SECONDARY_POLICY_SNAPSHOT_SQL,
+  SECONDARY_POLICY_SNAPSHOT_COLUMNS,
   SECONDARY_MARKETING_CONSENT_SQL,
   SECONDARY_AUTOMATED_MARKETING_CONSENT_SQL,
   SECONDARY_GENERIC_MARKETING_CONSENT_SQL,
@@ -390,6 +419,7 @@ module.exports = {
   secondaryPolicySnapshot,
   evaluateServiceWindow,
   previewSecondaryFreeformPolicy,
+  previewSecondaryFreeformPolicyFromSnapshot,
   previewSecondaryTemplatePolicy,
   verifySecondaryApprovedTemplate,
   inspectSecondaryCtwaEvidence,
