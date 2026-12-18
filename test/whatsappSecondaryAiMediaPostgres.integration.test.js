@@ -50,6 +50,26 @@ test("migration 095 sender AI image queue enforces business identity and privacy
   assert.equal((await db.query(
    "SELECT COUNT(*)::int AS n FROM whatsapp_sender_ai_media_jobs"
   )).rows[0].n,1);
+  // CI-only isolated PostgreSQL coverage of the combined guard and its
+  // correlated sender-policy projection. This never uses production credentials.
+  const media=require('../src/services/whatsappSecondaryAiMediaQueue');
+  const policy=require('../src/services/whatsappSecondaryPolicyService');
+  await db.query('EXPLAIN '+media.stillValidSql({},'TRUE',true),[
+   1,'ariel','100000000000002','200000000000002',new Date(0),'ads_only',new Date(0),
+  ]);
+  const combined=(await db.query(`SELECT
+   (SELECT row_to_json(policy_snapshot) FROM
+     (SELECT ${policy.SECONDARY_POLICY_SNAPSHOT_COLUMNS}) policy_snapshot) AS snapshot
+   FROM contacts c
+   JOIN whatsapp_sender_conversations sc ON sc.contact_id=c.id AND sc.sender_id=c.whatsapp_sender_id
+   JOIN whatsapp_sender_accounts sa ON sa.id=sc.sender_id
+   WHERE c.id=$1`,[contact])).rows[0].snapshot;
+  const standalone=(await db.query(policy.SECONDARY_POLICY_SNAPSHOT_SQL,[
+   contact,'60125554444','ariel','100000000000002','200000000000002',
+  ])).rows[0];
+  assert.equal(combined.sender_key,standalone.sender_key);
+  assert.equal(String(combined.sender_conversation_id),String(standalone.sender_conversation_id));
+  assert.equal(new Date(combined.latest_inbound_at).getTime(),new Date(standalone.latest_inbound_at).getTime());
   await db.query("DELETE FROM messages WHERE id=$1",[inbound]);
   assert.equal((await db.query(
    "SELECT COUNT(*)::int AS n FROM whatsapp_sender_ai_media_jobs"

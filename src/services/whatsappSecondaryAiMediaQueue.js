@@ -294,13 +294,16 @@ function readySql(env=process.env){return `
  LIMIT $4
 `;}
 const READY_SQL=readySql();
-function stillValidSql(env=process.env,reviewSql=null){return `
+function stillValidSql(env=process.env,reviewSql=null,includePolicy=false){return `
  ${reviewSql ? `SELECT TRUE AS allowed, c.*,
    sa.sender_key AS whatsapp_sender_key,
    sa.display_name AS whatsapp_sender_display_name,
    sa.meta_phone_number_id AS whatsapp_sender_phone_number_id,
    sa.meta_account_id AS whatsapp_sender_account_id,
    ${reviewSql} AS automatic_media_review_allowed
+   ${includePolicy ? `, (SELECT row_to_json(policy_snapshot) FROM
+     (SELECT ${secondaryPolicy.SECONDARY_POLICY_SNAPSHOT_COLUMNS}) policy_snapshot
+   ) AS secondary_policy_snapshot` : ""}
    FROM` : "SELECT EXISTS(\n   SELECT 1 FROM"} whatsapp_sender_ai_media_jobs job
    JOIN contacts c ON c.id=job.contact_id AND c.whatsapp_sender_id=job.sender_id
    JOIN whatsapp_sender_accounts sa ON sa.id=job.sender_id AND sa.state='active'
@@ -604,13 +607,16 @@ async function runOnce({
        // Use one fresh snapshot for job eligibility, routing and review.
        // Repeat it at every existing send boundary, including after uploads.
        const snapshot=typeof contacts.automaticMediaReviewAllowedSql==="function";
+       const combinedPolicy=snapshot &&
+         typeof policy.previewSecondaryFreeformPolicyFromSnapshot==="function";
        const check=await database.query(stillValidSql(env,
-         snapshot?contacts.automaticMediaReviewAllowedSql(env):null),[
+         snapshot?contacts.automaticMediaReviewAllowedSql(env):null,combinedPolicy),[
          job.id,env.WHATSAPP_SECONDARY_SENDER_KEY,
          env.WHATSAPP_SECONDARY_PHONE_NUMBER_ID,env.WHATSAPP_SECONDARY_WABA_ID,
          secondaryAutomationActivation(env),
          env.WHATSAPP_SECONDARY_AUTOMATION_AUDIENCE,originalAdsOnlyCutoff(env),
        ]);
+       if(combinedPolicy && check.rows?.length!==1)return false;
        if(check.rows?.[0]?.allowed!==true)return false;
        // Fetch current routing and clinical-review safety together. Repeat at
        // every existing send boundary; never cache across uploads or receipts.
@@ -622,9 +628,13 @@ async function runOnce({
           current.mode!=="ai" ||
           !((snapshot || combined) ? current.automatic_media_review_allowed===true
             : await contacts.canSendAutomaticReviewMedia(current.id,{database,env})))return false;
-       const preview=await policy.previewSecondaryFreeformPolicy(current,{
-         database,env,now:new Date(),purpose:"service",
-       });
+       const preview=combinedPolicy
+         ? policy.previewSecondaryFreeformPolicyFromSnapshot(current,{
+           snapshot:current.secondary_policy_snapshot,env,now:new Date(),purpose:"service",
+         })
+         : await policy.previewSecondaryFreeformPolicy(current,{
+           database,env,now:new Date(),purpose:"service",
+         });
        return preview?.policyAllowed===true;
      };
      // The operator can revoke an image after the inbound AI selected it.
