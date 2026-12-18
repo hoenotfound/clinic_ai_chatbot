@@ -36,7 +36,38 @@ const EXPECTED = Object.freeze({
   "@vitejs/plugin-react": { version: "6.0.5", via: ["vite"] },
 });
 
-function validateKnownDevOnlyAdvisory(report, lock, now = Date.now()) {
+// GitHub withdrew this advisory on 2026-11-18. Only live authenticated
+// advisory metadata can establish that the registry's matching entry is
+// stale. Do not extend the expired risk acceptance or ignore new findings.
+function isWithdrawnAdvisory(proof,now){
+  return proof?.ghsa_id==="GHSA-fc5q-39xc-vjpf"&&
+    typeof proof.withdrawn_at==="string"&&Number.isFinite(Date.parse(proof.withdrawn_at))&&
+    Date.parse(proof.withdrawn_at)<=now&&
+    proof.withdrawn_at.startsWith("2026-11-18")&&
+    proof.vulnerabilities?.some(v=>v.package?.ecosystem==="npm"&&v.package?.name==="picomatch");
+}
+async function fetchWithdrawnAdvisory(){
+  // GitHub's public advisory API can be rate-limited on shared runners.
+  // Its published OSV record and OSV's mirror carry the same withdrawal
+  // field. A successful but active/malformed record is never overridden.
+  const sources=[
+    ["https://api.github.com/advisories/GHSA-fc5q-39xc-vjpf","github"],
+    ["https://raw.githubusercontent.com/github/advisory-database/main/advisories/github-reviewed/2026/10/GHSA-fc5q-39xc-vjpf/GHSA-fc5q-39xc-vjpf.json","osv"],
+    ["https://api.osv.dev/v1/vulns/GHSA-fc5q-39xc-vjpf","osv"]
+  ];
+  for(const [url,format] of sources){
+    let response;
+    try{response=await fetch(url,{headers:{Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(15000)});}
+    catch{continue;}
+    if(!response.ok)continue;
+    const record=await response.json();
+    if(format==="github")return record;
+    return {ghsa_id:record.id,withdrawn_at:record.withdrawn,
+      vulnerabilities:(Array.isArray(record.affected)?record.affected:[]).map(a=>({package:{name:a.package?.name,ecosystem:a.package?.ecosystem}}))};
+  }
+  throw new Error("Unable to verify advisory withdrawal from any authoritative source");
+}
+function validateKnownDevOnlyAdvisory(report, lock, now = Date.now(), withdrawal = null) {
   if (!report || report.auditReportVersion !== 2 ||
       !report.metadata?.vulnerabilities ||
       typeof report.vulnerabilities !== "object" ||
@@ -46,7 +77,9 @@ function validateKnownDevOnlyAdvisory(report, lock, now = Date.now()) {
 
   const issues = Object.entries(report.vulnerabilities);
   if (issues.length === 0) return { accepted: false, reason: "Full npm audit clean" };
-  if (!Number.isFinite(now) || now >= Date.parse(EXCEPTION_UNTIL_UTC)) {
+  const expired=!Number.isFinite(now)||now>=Date.parse(EXCEPTION_UNTIL_UTC);
+  const withdrawn=Number.isFinite(now)&&isWithdrawnAdvisory(withdrawal,now);
+  if (expired&&!withdrawn) {
     throw new Error("Temporary development-dependency exception expired; review before any new release");
   }
   if (lock?.lockfileVersion !== 3 || !lock.packages ||
@@ -125,7 +158,9 @@ function validateKnownDevOnlyAdvisory(report, lock, now = Date.now()) {
 
   return {
     accepted: true,
-    reason: "One reviewed dev-only advisory (" + ADVISORY_URL + ")",
+    reason: withdrawn?"Registry still reports independently verified withdrawn advisory ("+ADVISORY_URL+")":
+      "One reviewed dev-only advisory (" + ADVISORY_URL + ")",
+    withdrawn,
   };
 }
 
@@ -165,7 +200,7 @@ function auditJson() {
   throw new Error("npm audit could not return a valid advisory report");
 }
 
-if (require.main === module) {
+async function main(){
   try {
     const lock = JSON.parse(
       fs.readFileSync(path.join(process.cwd(), "package-lock.json"), "utf8")
@@ -178,15 +213,19 @@ if (require.main === module) {
         via:item.via.map(v=>typeof v==="string"?v:{url:v.url,severity:v.severity,title:v.title,range:v.range}),
         nodes:item.nodes,fixAvailable:item.fixAvailable}));
     }
-    const verdict = validateKnownDevOnlyAdvisory(report, lock);
+    const now=Date.now();
+    const withdrawal=Object.keys(report.vulnerabilities).length&&now>=Date.parse(EXCEPTION_UNTIL_UTC)
+      ?await fetchWithdrawnAdvisory():null;
+    const verdict = validateKnownDevOnlyAdvisory(report, lock, now, withdrawal);
     if (!verdict.accepted) {
       if (status !== 0) throw new Error("Audit status disagrees with clean report");
       console.log("Full portal npm audit clean. No exception used.");
     } else {
       if (status !== 1) throw new Error("Vulnerability response had unexpected audit exit code");
-      const msg = "TEMPORARY SECURITY EXCEPTION: " + verdict.reason +
-        "; expires " + EXCEPTION_UNTIL_UTC +
-        "; all other vulnerabilities remain CI-blocking. This does not patch picomatch.";
+      const msg = verdict.withdrawn
+        ?"WITHDRAWN ADVISORY: "+verdict.reason+"; exact reviewed dev-only graph verified; all other vulnerabilities remain CI-blocking."
+        :"TEMPORARY SECURITY EXCEPTION: "+verdict.reason+"; expires "+EXCEPTION_UNTIL_UTC+
+          "; all other vulnerabilities remain CI-blocking. This does not patch picomatch.";
       console.warn("::warning::" + msg);
       if (process.env.GITHUB_STEP_SUMMARY) {
         fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
@@ -198,6 +237,8 @@ if (require.main === module) {
     process.exitCode = 1;
   }
 }
+
+if(require.main===module)void main();
 
 module.exports = {
   validateKnownDevOnlyAdvisory,

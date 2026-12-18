@@ -1100,7 +1100,7 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.ok(end<src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end));
  assert.ok(src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end)<src.indexOf("const sendOutcome = await sendTrackedText(",end));
  const reply="Please ask our centre about the current price.";
- async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,closedTurn=false,closedTurnAttention=false,closedTurnAction=false,pelvicCase=null,selectedPackage=null,packageOnly=false,revokedPrice=false,noncommercialExcerpt=false,routineGuidanceCase=false,staleAppointmentMetadata=false,actualAppointment=false,recentCustomerPrice=false,flaggedCase=false,durableJob=false,recovering=false,businessContext=false,contextualGoal=null,extraCleanup=false,pendingClinical=false}={}){
+ async function run({authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,closedTurn=false,closedTurnAttention=false,closedTurnAction=false,pelvicCase=null,selectedPackage=null,packageOnly=false,revokedPrice=false,noncommercialExcerpt=false,routineGuidanceCase=false,staleAppointmentMetadata=false,actualAppointment=false,recentCustomerPrice=false,flaggedCase=false,durableJob=false,recovering=false,businessContext=false,contextualGoal=null,extraCleanup=false,pendingClinical=false,pulseCase=false,contextualLocation=false}={}){
   let calls=0,reviews=0,technical=0;
   const pricingStages=[];
   const audit=authority.createReplyOverrideAudit(()=>{});
@@ -1130,8 +1130,8 @@ test("actual server final wording boundary holds backend output and never bypass
   const verifiedPrice=require("../src/utils/verifiedPriceReply");
   const mediaAuthority=require("../src/utils/finalPricingMediaAuthority");
   const incident=require("./fixtures/neutroPricingIncidents20261212");
-  const facts={promotions,services:(facialCase==="ad"||engagedCase||returningPriceCase||assessmentCase||pelvicCase==="routine_assessment"||pelvicCase==="first")?incident.services:(facialCase?facialNames:[treatment]).map(name=>({name})),
-    serviceAliases:(facialCase==="ad"||engagedCase||returningPriceCase||assessmentCase||pelvicCase==="routine_assessment"||pelvicCase==="first")?incident.serviceAliases:facialCase?[{alias:"3D",officialService:treatment},{alias:"3D小颜术",officialService:treatment},{alias:"9D",officialService:facialNames[1]}]:[],
+  const facts={promotions,services:pulseCase?[{name:treatment,duration:"约2小时15分钟（仅当前首次体验整套预约，包含赠送的艾灸桶护理；非单独脉冲波疗程时长）",description:"脉冲波调理属于全身护理疗程，并非只针对单一部位。中医师会根据顾客的身体状况及需求，对指定部位进行针对性加强护理。"}]:(facialCase==="ad"||engagedCase||returningPriceCase||assessmentCase||pelvicCase==="routine_assessment"||pelvicCase==="first")?incident.services:(facialCase?facialNames:[treatment]).map(name=>({name})),
+    serviceAliases:pulseCase?[{alias:"黄金脉冲技术",officialService:treatment},{alias:"脉冲波",officialService:treatment}]:(facialCase==="ad"||engagedCase||returningPriceCase||assessmentCase||pelvicCase==="routine_assessment"||pelvicCase==="first")?incident.serviceAliases:facialCase?[{alias:"3D",officialService:treatment},{alias:"3D小颜术",officialService:treatment},{alias:"9D",officialService:facialNames[1]}]:[],
     resultMedia:facialCase||pelvicCase?[{enabled:true,service:treatment,items:[{imageUrl:"/api/config/result-media/image/101"},{imageUrl:"/api/config/result-media/image/102"}]}]:[]};
   // Capture approved terms before the simulated expiry, as production does.
   const approvalPromotions=promotions.map(p=>({...p,validUntil:null}));
@@ -1140,7 +1140,15 @@ test("actual server final wording boundary holds backend output and never bypass
   const turn=(role,content,seconds,extra={})=>({role,content,pricingCreatedAtMs:now-seconds*1000,
     ...(role==="assistant"?{pricingDeliveredBotMessage:true}:{}),...extra});
   const welcome="Hi～想了解 Neutro Sense TCM 3D 小颜术，可以 WhatsApp 跟进我和发相关优惠～";
-  const commercialHistory=pelvicCase==="first"?[turn("user",currentText,0)]:pelvicCase==="routine_assessment"?[
+  const commercialHistory=pulseCase?[
+    turn("user","Hi～我对 Neutro Sense TCM 黄金脉冲技术有兴趣，可以跟进我，有优惠也发我看看 😊",600),
+    turn("assistant","您好亲爱的 😊 Neutro Sense TCM 的脉冲波调理属于全身护理。",595),
+    turn("user","我主要想瘦肚腩",240),
+    turn("assistant","请问平时有久坐、腰酸或腹部容易胀气的情况吗？",230),
+    turn("user","久坐，其他没有",90),
+    turn("assistant","我们可以先帮你安排1对1的中医师评估。请问你平时哪一天或周末比较方便过来呢？我帮你看看时间～",60),
+    turn("user",currentText,0)
+  ]:pelvicCase==="first"?[turn("user",currentText,0)]:pelvicCase==="routine_assessment"?[
     turn("user","Hi～我对 Neutro Sense TCM 骨盆调理有兴趣，可以跟进我，有优惠也发我看看 😊",8576),
     turn("assistant","Hi～欢迎来到 Neutro Sense 😊\n\n想了解骨盆调理对吗～\n\n想问下，你目前比较困扰的是小腹凸、腰髋紧，还是体态不平衡呢？",8573),
     turn("assistant","这个是我们顾客护理后的 Before & After 😊\n从照片可以参考她当次在骨盆/下半身线条和整体体态视觉上的变化。每个人基础状态不同，实际变化会不一样哦～",8571,{verifiedOutboundImageUrl:facts.resultMedia[0].items[0].imageUrl}),
@@ -1196,7 +1204,7 @@ test("actual server final wording boundary holds backend output and never bypass
     assert.ok(candidate,currentText);
     const checked=require("../src/utils/approvedPricingDecision").resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate});
     assert.equal(checked.reason,"approved",currentText);decision=checked.decision;
-  }else if(facialCase||engagedCase||returningPriceCase||assessmentCase){
+  }else if(facialCase||engagedCase||returningPriceCase||assessmentCase||pulseCase){
     const input={...facts,promotions:approvalPromotions,customerText:currentText,conversationHistory:commercialHistory,
       modelIntent,now,allowOfferEnquiries:true,allowReturningTrialPrice:true,
       complimentaryAssessmentExperienceEnabled:assessmentEnabled,
@@ -1208,6 +1216,9 @@ test("actual server final wording boundary holds backend output and never bypass
       ?require("../src/utils/shadowPriceException").resolveShadowPriceException(input)
       :facialCase==="ad"?require("../src/utils/aiPricingIntentDecision").resolveAiPricingDecision({...input,priceQuery:true,treatment})
       :require("../src/utils/aiPricingIntentDecision").resolveModelLedPricingDecision(input);
+    // A genuine booking request may be rejected by the real commercial
+    // approval resolver before the final boundary is reached.
+    if(pulseCase&&actualAppointment&&!candidate)return {result:{},upstreamRejected:true};
     assert.equal(candidate?.source,facialCase==="returning"?"customer_returning_treatment_price":facialCase==="ad"?"meta_ad":"model_led_customer_context",currentText);
     const checked=require("../src/utils/approvedPricingDecision").resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate});
     assert.equal(checked.reason,"approved",currentText);
@@ -1221,6 +1232,11 @@ test("actual server final wording boundary holds backend output and never bypass
   const business=require("../src/utils/verifiedPricingBusinessFacts");
   const branches=facialCase==="ad"||businessContext?[{name:"Petaling Jaya (PJ)",address:"C-12-6, Dataran 3 Two Business Centre, Jalan 19, Section 19/1, 46300 Petaling Jaya, Selangor"}]:[];
   if(facialCase==="ad")reference=business.appendRequestedBusinessFacts({customerText:currentText,reply:reference,branches,language});
+  if(contextualLocation){
+    const wrong="我们在另一个分行。";
+    reference=business.confirmedSingleBranchLocationAnswer({customerText:currentText,branches,language,resolvedLanguage:language,modelLocationOnly:true,omitInvitation:true}).reply;
+    audit.modelText(wrong);audit.change("verifyLocationDraft",wrong,reference);
+  }
   const original="脉冲波调理 的首次体验价格是 RM388 😊";
   const closedDraft=authored?"You're welcome! Feel free to ask if you have any questions 😊":"The treatment is free.";
   let routineGuidance=null;
@@ -1299,7 +1315,7 @@ test("actual server final wording boundary holds backend output and never bypass
    text:noncommercialExcerpt?"I want my hips to look smaller":verified||closedTurn||routineGuidanceCase||contextualGoal?currentText:"How much?",contact:{id:5,whatsapp_sender_id:senderId,needs_attention:closedTurnAttention},savedInbound:{id:42},details:staleAppointmentMetadata?{appointmentScheduling:true,appointmentPreference:"weekend"}:null,appointmentTurnContext:actualAppointment||staleAppointmentMetadata?appointmentContext:null,history:commercialHistory,commercialHistory,reviewCorrectionInput:null,
    confirmedSingleBranchLocationAnswer:facialCase==="ad"||businessContext?business.confirmedSingleBranchLocationAnswer:()=>null,confirmedBusinessHoursAnswer:businessContext?business.confirmedBusinessHoursAnswer:()=>null,verifyBusinessHoursDraft:business.verifyBusinessHoursDraft,
    verifyLocationDraft:business.verifyLocationDraft,
-   reviewContinuationTextOnly:false,verifiedPricingNonPriceGuidance:routineGuidance,verifiedPricingModelExcerpt:noncommercialExcerpt?reference:null,unresolvedKnownPrice:null,isSafeUnquotedReply:verifiedPrice.isSafeUnquotedReply,pelvicPackageComparison:null,comboOfferDecision:null,repeatVisitPriceReply:null,isBusinessLocationQuestion:facialCase==="ad"?business.isBusinessLocationQuestion:()=>false,
+   modelLocationOnly:contextualLocation,reviewContinuationTextOnly:contextualLocation,verifiedPricingNonPriceGuidance:routineGuidance,verifiedPricingModelExcerpt:noncommercialExcerpt?reference:null,unresolvedKnownPrice:null,isSafeUnquotedReply:verifiedPrice.isSafeUnquotedReply,pelvicPackageComparison:null,comboOfferDecision:null,repeatVisitPriceReply:null,isBusinessLocationQuestion:facialCase==="ad"?business.isBusinessLocationQuestion:()=>false,
    naturalAppointmentReplyConflict:appointmentGuard.naturalAppointmentReplyConflict,unsupportedSlotLimitClaim:appointmentGuard.unsupportedSlotLimitClaim,validatedOrdinaryQuote:null,
    verifiedUnquotedPricingReply:null,originalModelReply:null,wasFirstMessage:false,
    readRoutineReviewEvidence:async()=>({pendingClinicalReview:pendingClinical}),
@@ -1452,6 +1468,35 @@ test("actual server final wording boundary holds backend output and never bypass
      assert.equal(plan.quoteStatus,"quoted");assert.equal(plan.reason,null);assert.equal(plan.solicitedPricing,true);
    }
  }
+ // Dec 17 production: an offer question and a mixed video/process/duration/fee
+ // enquiry after the bot offered appointment times. Both use live pricing
+ // approval, inherited appointment metadata and a failed wording correction.
+ for(const mode of ["observe","enabled"])for(const channel of ["whatsapp","messenger","instagram"]){
+   for(const customerText of ["有什么优惠","有视频吗，我想了解过程是怎样的，需要多久。 费用是多少"]){
+     const opts={verified:true,pulseCase:true,semantic:true,mode,channel,customerText,
+       staleAppointmentMetadata:true,durableJob:true};
+     const recovered=await run(opts);
+     assert.match(recovered.result.reply,/RM388/u,customerText);
+     assert.equal(recovered.reviews,customerText.includes("视频")?1:0);
+     assert.equal(recovered.retryCode,undefined);
+     if(customerText.includes("视频")){
+       assert.match(recovered.result.reply,/2小时15分钟/u);
+       assert.match(recovered.result.reply,/首次体验整套预约/u);
+       assert.match(recovered.result.reply,/护理步骤/u);
+       assert.match(recovered.result.reply,/视频/u);
+       assert.doesNotMatch(recovered.result.reply,/已经发|马上发|保证有效/u);
+     }
+     const plan=recovered.mediaAuthority.finalizePricingMediaAuthority({...recovered.facts,
+       authorityRequired:true,approvedDecision:recovered.decision,reply:recovered.result.reply,naturalReplyAuthority:true});
+     assert.equal(plan.quoteStatus,"quoted");
+     assert.equal(plan.reason,null);
+     assert.equal(plan.solicitedPricing,true);
+     for(const bad of [{expired:true},{revokedPrice:true},{unsafe:true},{clinical:true},{takeover:true},{actualAppointment:true}]){
+       const held=await run({...opts,...bad});
+       assert.equal(held.result.reply,undefined,JSON.stringify(bad));
+     }
+   }
+ }
  // Reproduce the two distinct approved production pricing sources and
  // actual package terms; no hard-coded customer phrase or delivery bypass.
  for(const mode of ["observe","enabled"])for(const [pelvicCase,customerText] of [["delivered","请问多少钱"],["returning","价格"]]){
@@ -1516,7 +1561,13 @@ test("actual server final wording boundary holds backend output and never bypass
    assert.equal(pending.reviews,0);assert.equal(pending.result.reply,undefined);
    assert.deepEqual(pending.pricingStages,[[null,"final_reply_recovery_pending","retry_pending"]]);
    const exhausted=await run({verified:true,semantic:true,durableJob:true,recovering:true,...options});
-   assert.equal(exhausted.retryCode,undefined);assert.equal(exhausted.reviews,1);
+   assert.equal(exhausted.retryCode,undefined);
+   // This fixture has no configured business facts. Recover the approved
+   // price without inventing an address or other missing information.
+   assert.equal(exhausted.reviews,1);
+   assert.match(exhausted.result.reply,/RM388/u);
+   assert.match(exhausted.result.reply,/确认|confirmation|disahkan/u);
+   assert.doesNotMatch(exhausted.result.reply,/Dataran 3 Two/u);
    const cancelled=await run({verified:true,semantic:true,durableJob:true,recovering:true,takeover:true,...options});
    assert.equal(cancelled.retryCode,undefined);assert.equal(cancelled.reviews,0);
  }
@@ -1525,6 +1576,56 @@ test("actual server final wording boundary holds backend output and never bypass
    {customerText:"什么价钱？营业时间？",businessContext:true},{customerText:"什么价钱？你们地址？",businessContext:true}]){
    const recovered=await run({verified:true,semantic:true,durableJob:true,...options});
    assert.equal(recovered.retryCode,undefined,JSON.stringify(options));assert.equal(recovered.reviews,0,JSON.stringify(options));assert.match(recovered.result.reply,/RM388/u);
+ }
+ // Unresolved aftercare must never block an independently approved price
+ // or permit a made-up restriction. The review is durable before reply.
+ for(const mode of ["observe","enabled"]){
+   const opts={verified:true,semantic:true,durableJob:true,mode,customerText:"做完需要戒口吗？多少钱？"};
+   const result=await run(opts);
+   assert.match(result.result.reply,/RM388/u);
+   assert.match(result.result.reply,/中医师确认/u);
+   assert.equal(result.reviews,1);
+   assert.doesNotMatch(result.result.reply,/不能喝咖啡|忌辛辣|不能运动/u);
+   // A correct price alone is still incomplete, even if the initial model
+   // authored it and upstream commercial validation accepted the quote.
+   const authored=await run({...opts,authored:true});
+   assert.match(authored.result.reply,/RM388/u);
+   assert.match(authored.result.reply,/中医师确认/u);
+   assert.equal(authored.reviews,1);
+   assert.equal(authored.retryCode,undefined);
+   assert.doesNotMatch(authored.result.reply,/不能喝咖啡|忌辛辣|不能运动/u);
+   const authoredNoReview=await run({...opts,authored:true,recorded:false});
+   assert.equal(authoredNoReview.result.reply,undefined);
+   const authoredTakeover=await run({...opts,authored:true,takeover:true});
+   assert.equal(authoredTakeover.result.reply,undefined);
+   assert.equal(authoredTakeover.reviews,0);
+   // The ordinary price-only path retains the accepted model wording
+   // without unnecessary staff review or extra model calls.
+   const priceOnly=await run({...opts,authored:true,customerText:"多少钱？"});
+   assert.match(priceOnly.result.reply,/RM388/u);
+   assert.equal(priceOnly.reviews,0);
+   assert.equal(priceOnly.calls,0);
+   const missing=await run({...opts,recorded:false});
+   assert.equal(missing.result.reply,undefined);
+   const takeover=await run({...opts,takeover:true});
+   assert.equal(takeover.result.reply,undefined);
+   assert.equal(takeover.reviews,0);
+ }
+ // The Dec 17 production location correction already set text-only and
+ // modelLocationOnly upstream. It must survive final wording recovery.
+ for(const mode of ["observe","enabled"])for(const senderId of [1,2]){
+   const recovered=await run({verified:true,noApproval:true,revokedPrice:true,semantic:true,
+     contextualLocation:true,businessContext:true,customerText:"在哪里",mode,senderId});
+   assert.match(recovered.result.reply,/C-12-6, Dataran 3 Two/u);
+   assert.equal(recovered.reviews,0);
+   const cancelled=await run({verified:true,noApproval:true,revokedPrice:true,semantic:true,
+     contextualLocation:true,businessContext:true,customerText:"在哪里",mode,senderId,takeover:true});
+   assert.equal(cancelled.result.reply,undefined);
+   const mixed=await run({verified:true,semantic:true,pulseCase:true,businessContext:true,
+     customerText:"可以先了解收费吗？还有地点在哪里？",mode,senderId});
+   assert.match(mixed.result.reply,/RM388/u);
+   assert.match(mixed.result.reply,/C-12-6, Dataran 3 Two/u);
+   assert.equal(mixed.reviews,0);
  }
  // Direct first-message enquiries have no result-photo or ad context to rely on.
  for(const mode of ["observe","enabled"])for(const [channel,senderId] of [["whatsapp",1],["whatsapp",2],["facebook",1]]){
