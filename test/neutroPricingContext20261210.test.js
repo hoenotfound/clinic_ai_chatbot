@@ -155,7 +155,9 @@ test("Actual server unresolved-price review persists before acknowledgment and r
    sendTrackedText:async(...args)=>{calls.push(["send",args[1]]);},processingJobId:null,
    preserveBlockedRecovery(){},reviewCorrectionInput:null,
    acceptRoutineReviewCorrection:require("../src/utils/neutroRoutineReviewTurn").acceptRoutineReviewCorrection,
-   parseAiReplyResult:x=>x,...overrides};
+   parseAiReplyResult:x=>x,
+   incoming:{text:input.customerText},isDefiniteAppointmentCancellation:()=>false,
+   require:path=>require(path.replace("./utils/","../src/utils/")),...overrides};
   if(overrides.modelAuthored===true){audit.modelText(ctx.reply);ctx.languageCheckedModelReply=ctx.reply;}
   if(overrides.correction){
     ctx.reviewCorrectionInput={history:input.conversationHistory,options:{}};

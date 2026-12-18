@@ -529,7 +529,15 @@ function hasAdditionalPriceFallbackQuestion(customerText){
   // monetary amounts (e.g. RM1,288). A courtesy prefix/suffix is not an enquiry.
   const clauses=text.normalize("NFKC").replace(/(?<!\d),|,(?!\d)/gu,";")
     .split(";").filter(part=>!/^\s*(?:请问|請問|谢谢(?:你|您)?|謝謝(?:你|您)?|please|pls|thanks?|thank you|terima kasih|tolong)[\s.!?。！？，😊🙏]*$/iu.test(part)).join(";");
-  return hasSeparateNonPriceEnquiry(clauses)||SESSION_OR_DURATION_QUESTION.test(text)||
+  // Recognize independently bounded commercial questions followed by any
+  // other clause, including an unfamiliar question with no price keywords.
+  // This is only an answer-obligation detector, not price authorization.
+  const offer=require("./currentOfferEnquiry");
+  const parts=text.normalize("NFKC").split(/[?？。;；!！\n]+|(?<!\d),|,(?!\d)|(?:以及|还有|還有)|\b(?:and|dan|also)\b/iu)
+    .map(x=>x.trim()).filter(x=>x&&!/^(?:hi|hello|hai|你好|您好|请问|請問|please|pls|谢谢(?:你|您)?|謝謝(?:你|您)?|thanks?|thank you|terima kasih|tolong)[\s.!?。！？，😊🙏~]*$/iu.test(x));
+  const commercial=x=>isStandalonePriceQuestion(x)||offer.isGenericCurrentCommercialQuestion(x);
+  const independentOther=parts.some(commercial)&&parts.some(x=>!commercial(x));
+  return independentOther||hasSeparateNonPriceEnquiry(clauses)||SESSION_OR_DURATION_QUESTION.test(text)||
     RECOVERY_OR_DOWNTIME_QUESTION.test(text);
 }
 
@@ -622,6 +630,56 @@ function verifiedPriceDurationContext({customerText,decision,services=[],service
   return durationAnswer?{priceText,durationAnswer,requiredTitles:[]}:null;
 }
 
+// A media/process question must not invalidate an independently approved quote.
+// Recognize every clause before using the bounded configured-facts fallback.
+// No promise of video delivery or invented procedure is made here.
+function verifiedPriceMediaProcessContext({customerText,decision,services=[],language="zh",automatedFollowUp}={}){
+  const text=String(customerText||"").normalize("NFKC").trim();
+  if(!decision?.treatment||!decision.prices?.length||text.length>450||hasClinicalMediaRisk(text)||
+    RECOVERY_OR_DOWNTIME_QUESTION.test(text))return null;
+  const enquiry=require("./customerEnquiryEvidence");
+  const offer=require("./currentOfferEnquiry");
+  const clauses=text.split(/[，,;；。?？!！\n]+|(?:以及)|\b(?:and|dan)\b/iu).map(x=>x.trim()).filter(Boolean);
+  const price=x=>enquiry.isStandalonePriceQuestion(x)||enquiry.isGenericChineseFeeQuestion(x)||
+    enquiry.isGenericEnglishAmountQuestion(x)||offer.isGenericCurrentCommercialQuestion(x);
+  const video=/^(?:(?:请问|請問|想问|想問|想看|我想看)\s*)?(?:有(?:没有|沒有)?(?:疗程|療程|护理|護理|过程|過程)?(?:视频|影片|視頻|短片)(?:吗|嗎|呢)?|(?:可以|能否|能不能)(?:看|发|發|分享)(?:一下|个|個)?(?:视频|視頻|影片)(?:吗|嗎)?|(?:do you have|is there|can i see|can you share|could you send) (?:a |the |any )?(?:treatment |procedure )?videos?|(?:ada|boleh tengok|boleh kongsi) video(?: rawatan)?)$/iu;
+  const process=/^(?:(?:我)?想(?:先)?了解|请问|請問)?\s*(?:护理|護理|疗程|療程|调理|調理)?(?:过程|過程|流程)(?:是)?(?:怎样|怎樣|怎么样|怎麼樣|如何)(?:的|呢|吗|嗎)?$|^(?:怎么做|怎麼做|如何进行|如何進行|how (?:does it work|is it done)|what is the (?:treatment |procedure )?process|(?:bagaimana|apa) (?:cara|proses) rawatan)$/iu;
+  const duration=/^(?:(?:请问|請問|大概|一般|做|护理|護理|疗程|療程|一次|需要|要|需)\s*){0,4}(?:多久|多长时间|多長時間)$|^(?:how long(?: does it take)?|(?:what is the )?(?:treatment|session) duration|berapa lama(?: rawatan| sesi)?|tempoh rawatan)$/iu;
+  const priceParts=clauses.filter(price),videoParts=clauses.filter(x=>video.test(x)),processParts=clauses.filter(x=>process.test(x)),durationParts=clauses.filter(x=>duration.test(x));
+  if(priceParts.length!==1||videoParts.length!==1||processParts.length>1||durationParts.length>1||
+    priceParts.length+videoParts.length+processParts.length+durationParts.length!==clauses.length||
+    clauses.length<2)return null;
+  const locale=String(language||"zh").toLowerCase(),en=locale.startsWith("en"),ms=locale.startsWith("ms");
+  const service=services.find(s=>s.name===decision.treatment);
+  if(!service)return null;
+  const answers=[];
+  if(processParts.length)answers.push(en?"The practitioner can explain the specific treatment steps after assessing your needs.":ms?"Pengamal boleh menerangkan langkah penjagaan khusus selepas menilai keperluan anda.":"具体护理步骤需由中医师根据你的情况评估后说明。");
+  if(durationParts.length){
+    let answer=configuredDurationAnswer("疗程多久",service,language,decision.prices);
+    // A trusted Chinese duration may include scope qualifications. Preserve
+    // the complete configured value, not just its first elapsed-time token.
+    const raw=String(service.duration||"").trim();
+    if(!answer&&!en&&!ms&&decision.prices.length===1&&decision.prices[0].name==="Main offer"&&
+      /^(?:约|約)?(?:\d{1,2}\s*(?:小时|小時))?(?:\d{1,2}\s*(?:分钟|分鐘))?[（(][^（）()\r\n]{1,120}[）)]$/u.test(raw)&&
+      durationTokens(raw).length===1&&durationTokens(raw)[0].index<12&&durationTokens(raw)[0].minutes>0&&durationTokens(raw)[0].minutes<=720&&
+      !/(?:RM|MYR|免费|免費|保证|保證|\d+次)/iu.test(raw))answer="目前配置的护理时间："+raw+"。";
+    if(!answer)answer=en?"The exact duration needs confirmation from the centre.":ms?"Tempoh tepat perlu disahkan oleh pihak pusat.":"具体时长需由门店确认。";
+    answers.push(answer);
+  }
+  // A service-specific follow-up asset is evidence of configured content,
+  // not proof that it shows the actual procedure or is authorized for an
+  // immediate send. Never substitute a general/default video.
+  const hasVideo=[automatedFollowUp,...(Array.isArray(automatedFollowUp?.additionalSteps)?automatedFollowUp.additionalSteps:[])]
+    .some(step=>Array.isArray(step?.serviceOverrides)&&step.serviceOverrides.some(entry=>
+      entry?.serviceName===decision.treatment&&typeof entry.videoKey==="string"&&Boolean(entry.videoKey.trim())));
+  answers.push(hasVideo
+    ?en?"There is a treatment-related video configured for follow-up, but I cannot confirm it shows the full procedure."
+      :ms?"Ada video berkaitan rawatan untuk susulan, tetapi saya tidak dapat mengesahkan ia menunjukkan keseluruhan proses."
+      :"目前有相关护理视频供后续参考，但暂时无法确认是否包含完整护理流程哦。"
+    :en?"I cannot confirm whether a treatment video is available at the moment.":ms?"Buat masa ini saya tidak dapat mengesahkan sama ada video rawatan tersedia.":"目前无法确认是否有可提供的疗程视频哦。");
+  return {priceText:priceParts[0],answer:answers.join("\n\n")};
+}
+
 // Reuse the approved price scope; only split a complete, independently
 // recognizable second question. Do not infer any clinical or sales authority.
 function verifiedPriceGuidanceContext(customerText,language="zh"){
@@ -677,6 +735,17 @@ function configuredDurationAnswer(customerText,service,language,prices){
  // Package-specific, promotional or qualified durations stay on their
  // existing verified copy path rather than being reinterpreted.
  const raw=String(service.duration||"").trim();
+ // Preserve the complete, specifically configured first-trial scope. Do
+ // not silently convert a package duration to a standalone treatment time.
+ const qualified=raw.match(/^(约|約)?(\d{1,2})小时(\d{1,2})分钟[（(]仅当前首次体验整套预约，包含赠送的艾灸桶护理；非单独[^（）()\r\n]{1,30}疗程时长[）)]$/u);
+ if(qualified&&prices.length===1&&Number(qualified[2])<=12&&Number(qualified[3])<60){
+   const hr=Number(qualified[2]),min=Number(qualified[3]);
+   if(hr*60+min>0&&hr*60+min<=720){
+     if(String(language).startsWith("en"))return "The current first-trial appointment takes "+(qualified[1]?"about ":"")+hr+" hour"+(hr!==1?"s":"")+" "+min+" minutes, including the complimentary moxibustion barrel care; this is not the standalone treatment duration.";
+     if(String(language).startsWith("ms"))return "Keseluruhan temu janji percubaan pertama semasa mengambil masa "+(qualified[1]?"kira-kira ":"")+hr+" jam "+min+" minit, termasuk penjagaan tong moksibusi percuma; ini bukan tempoh rawatan tunggal.";
+     return "这项护理的时间"+raw+"。";
+   }
+ }
  const m=raw.match(/^(约|約)?(?:(\d{1,2})\s*(?:小时|小時))?(?:(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?\s*(?:分钟|分鐘))?$/u);
  if(!m||(!m[2]&&!m[3])||m[4]&&m[2])return "";
  const hr=Number(m[2]||0),min=Number(m[3]||0),end=m[4]?Number(m[4]):null;
@@ -1545,4 +1614,4 @@ function validateRoutineConversationalRepair(reply,customerText,language="zh"){
   return meaningful;
 }
 
-module.exports = { validateRoutineConversationalRepair, verifiedPendingPriceAcknowledgment, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, splitVerifiedAssessmentPriceClauses, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, hasAdditionalPriceFallbackQuestion, verifiedPriceDurationContext, normalizeVerifiedDurationDraft, verifiedPriceGuidanceContext, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, preserveVerifiedPackageQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
+module.exports = { validateRoutineConversationalRepair, verifiedPendingPriceAcknowledgment, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, splitVerifiedAssessmentPriceClauses, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, hasAdditionalPriceFallbackQuestion, verifiedPriceDurationContext, normalizeVerifiedDurationDraft, verifiedPriceGuidanceContext, verifiedPriceMediaProcessContext, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, preserveVerifiedPackageQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };

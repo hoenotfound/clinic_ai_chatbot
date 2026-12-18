@@ -105,3 +105,16 @@ test("unexpected audit node locations are blocked", () => {
   report.vulnerabilities.picomatch.nodes = ["node_modules/not-picomatch"];
   assert.throws(() => validate(report, lock, now), /Unreviewed vulnerable node/u);
 });
+
+test("expired exception is not extended; stale withdrawn advisory needs exact live evidence",()=>{
+  const {lock,report}=fixture();
+  const at=Date.parse("2026-12-17T00:00:00Z");
+  const proof={ghsa_id:"GHSA-fc5q-39xc-vjpf",withdrawn_at:"2026-11-18T12:00:00Z",
+    vulnerabilities:[{package:{ecosystem:"npm",name:"picomatch"}}]};
+  assert.equal(validate(report,lock,at,proof).withdrawn,true);
+  for(const bad of [null,{...proof,withdrawn_at:null},{...proof,ghsa_id:"GHSA-other"},{...proof,vulnerabilities:[]}]){
+    assert.throws(()=>validate(report,lock,at,bad),/expired/u);
+  }
+  report.vulnerabilities.picomatch.via.push({name:"picomatch",severity:"high",url:"https://github.com/advisories/GHSA-other"});
+  assert.throws(()=>validate(report,lock,at,proof),/Unapproved security advisory/u);
+});

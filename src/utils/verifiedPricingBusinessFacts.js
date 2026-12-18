@@ -66,7 +66,7 @@ function standaloneLocationQuestion(customerText, modelLocationOnly = false) {
 function standaloneBusinessHoursQuestion(value){
   const text=String(value||"").trim().replace(/[?？。.!！\s]+$/gu,"");
   if(!text||text.length>130)return false;
-  return /^(?:请问|請問|想问|想問)?[\s，,]*(?:(?:你们|你們|店|门店|門店|诊所|診所|中心)(?:的)?\s*)?(?:营业时间|營業時間|开门时间|開門時間|几点开门|幾點開門|几点关门|幾點關門|营业到几点|營業到幾點|几时开门|幾時開門|几时关门|幾時關門)(?:是几点|是幾點|呢|呀|啊)?$/u.test(text)||
+  return /^(?:请问|請問|想问|想問)?[\s，,]*(?:(?:你们|你們|店|门店|門店|诊所|診所|中心)(?:的)?\s*)?(?:营业时间|營業時間|开门时间|開門時間|几点开门|幾點開門|几点关门|幾點關門|营业到几点|營業到幾點|开到几点|開到幾點|几时开门|幾時開門|几时关门|幾時關門)(?:是几点|是幾點|呢|呀|啊)?$/u.test(text)||
     /^(?:(?:hi|hello|please)[, ]+)?(?:(?:your |clinic |business )?(?:opening|operating|business) hours|(?:what time|when) (?:do you|does (?:the|your) (?:clinic|centre|center|shop)) (?:open|close))(?: please| ya| ah)?$/iu.test(text)||
     /^(?:boleh tahu )?(?:waktu operasi|waktu buka|masa operasi|jam buka|pukul berapa (?:buka|tutup))(?: (?:klinik|pusat|kedai))?(?: ya)?$/iu.test(text);
 }
@@ -140,10 +140,13 @@ function singleBranchLocationFacts(branches, language = "zh") {
 // the normal verified pricing path.
 // Split only two independently complete requests. Never discard a third
 // question, clinical detail or booking request to manufacture price consent.
+function stripIndependentQuestionConnector(value){
+  return String(value||"").trim().replace(/^(?:(?:还有|還有|另外|以及|并且|並且|and\b|also\b|dan\b|juga\b)\s*)/iu,"").trim();
+}
 function splitPriceLocationQuestion(value){
   const text=String(value||"").normalize("NFKC").trim();
   if(!text||text.length>180)return null;
-  const clauses=(text.match(/[^?。;\n]+[?。;\n]*/gu)||[]).map(s=>s.trim().replace(/[;\n]+$/gu,"").trim()).filter(Boolean);
+  const clauses=(text.match(/[^?。;\n]+[?。;\n]*/gu)||[]).map(s=>stripIndependentQuestionConnector(s.trim().replace(/[;\n]+$/gu,""))).filter(Boolean);
   if(clauses.length!==2)return null;
   const location=clauses.filter(q=>standaloneLocationQuestion(q));
   if(location.length!==1)return null;
@@ -174,6 +177,32 @@ function splitPriceHoursQuestion(value){
   if(!priceText||!(evidence.isStandalonePriceQuestion(priceText)||evidence.isGenericChineseFeeQuestion(priceText)||
     evidence.isGenericEnglishAmountQuestion(priceText)||/^(?:berapa|brapa|brp)\s+(?:caj|harga|kos)$/iu.test(priceText)))return null;
   return {priceText,hoursText:hours[0]};
+}
+// Review and commercial paths share these independently bounded facts.
+// Do not infer clinic location from a body-part or treatment question.
+function independentReviewBusinessFacts({customerText,branches,hours,language="zh"}={}){
+  const clauses=String(customerText||"").normalize("NFKC").split(/[?？。;；\n，,]+|\b(?:and|dan)\b/iu)
+    .map(stripIndependentQuestionConnector).filter(Boolean);
+  const location=clauses.map(customerText=>confirmedSingleBranchLocationAnswer({customerText,branches,language,resolvedLanguage:language,omitInvitation:true})).find(Boolean);
+  const schedule=clauses.map(customerText=>confirmedBusinessHoursAnswer({customerText,hours,language})).find(Boolean);
+  return {location,schedule,reply:[location?.reply,schedule?.reply].filter(Boolean).join("\n\n")};
+}
+// The caller supplies only an already validated review acknowledgement.
+// Do not duplicate exact facts or keep conflicting/unchecked administrative
+// claims. Preserve safe non-administrative wording whenever possible.
+function composeIndependentReviewReply({candidate,facts,fallback,forceFallback=false}={}){
+  const text=String(candidate||"").trim();
+  if(forceFallback||!text)return [facts?.reply,fallback].filter(Boolean).join("\n\n");
+  const paragraphs=text.split(/\n\s*\n/u).map(x=>x.trim()).filter(Boolean);
+  const address=facts?.location,schedule=facts?.schedule;
+  let foundAddress=false,foundHours=false;
+  for(const part of paragraphs){
+    if(address&&verifyLocationDraft(part,address,{allowNeutralCourtesy:true})==="verified_address_only"){if(foundAddress)return [facts?.reply,fallback].filter(Boolean).join("\n\n");foundAddress=true;continue;}
+    if(schedule&&verifyBusinessHoursDraft(part,schedule,{allowNeutralCourtesy:true})){if(foundHours)return [facts?.reply,fallback].filter(Boolean).join("\n\n");foundHours=true;continue;}
+    if((address||schedule)&&/(?:\b(?:address|located|branch|opening hours|operating hours|close[ds]? at|open[ s]*at|alamat|lokasi|waktu operasi)\b|门店地址|門店地址|我们在|我們在|位于|位於|营业时间|營業時間|开到|開到|关门|關門|\d{1,2}[:：]\d{2}|\b\d{1,2}\s*(?:am|pm)\b)/iu.test(part))
+      return [facts?.reply,fallback].filter(Boolean).join("\n\n");
+  }
+  return [text,!foundAddress?address?.reply:null,!foundHours?schedule?.reply:null].filter(Boolean).join("\n\n");
 }
 function verifyMixedPriceAdditionalDraft(reply,validateAdditional,validatePrice){
   const value=String(reply||"").trim();
@@ -449,5 +478,5 @@ function correctUnsupportedBranchReply({customerText="",reply="",branches=[],lan
  return {reply:final,changed:final!==original};
 }
 
-module.exports = { appendRequestedBusinessFacts, correctUnsupportedBranchReply,
+module.exports = { composeIndependentReviewReply, independentReviewBusinessFacts, appendRequestedBusinessFacts, correctUnsupportedBranchReply,
   isBusinessLocationQuestion, splitPriceLocationQuestion, splitPriceHoursQuestion, verifyMixedPriceAdditionalDraft, confirmedSingleBranchLocationAnswer, verifyLocationDraft, verifyMixedPriceLocationDraft, standaloneLocationQuestion, singleBranchLocationFacts, standaloneBusinessHoursQuestion, confirmedBusinessHoursAnswer, verifyBusinessHoursDraft };
