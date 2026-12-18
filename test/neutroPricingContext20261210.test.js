@@ -138,7 +138,9 @@ test("Actual server unresolved-price review persists before acknowledgment and r
   const authority=require("../src/utils/neutroAiReplyAuthority");
   const audit=authority.createReplyOverrideAudit(()=>{});
   audit.modelText(priced.reply);
-  const ctx={unresolvedKnownPrice:{treatment:pulse,reply:priced.reply},reply:priced.reply,text:input.customerText,
+  const ctx={aiPricingEnabled:true,hasExplicitPriceRequest:require("../src/utils/customerEnquiryEvidence").hasExplicitPriceRequest,
+   pricingStages:[],recordPricingStage(...args){ctx.pricingStages.push(args);},
+   unresolvedKnownPrice:{treatment:pulse,reply:priced.reply},reply:priced.reply,text:input.customerText,
    flagged:false,bookingReady:false,urgentSafety:false,keywordReason:null,marketingStopQuestion:false,
    isActiveSafetyConcern:()=>false,isExplicitStaffRequest:()=>false,hasClinicalMediaRisk:()=>false,
    approvedPricingDecision:null,staffPriceConflict:false,unresolvedAssessmentPrice:false,fixedAdFirstReply:null,
@@ -198,6 +200,7 @@ test("Actual server unresolved-price review persists before acknowledgment and r
  const invalid=await run({languageCheckedModelReply:"请问您要查询哪个疗程？",correction:{
    structured:true,outcome:"normal",text:"脉冲波调理 RM999"}});
  assert.deepEqual(invalid.calls.map(c=>c[0]),["review","correction"]);
+ assert.deepEqual(invalid.ctx.pricingStages,[[null,"staff_review_information","held_before_send"]]);
 });
 
 test("Pending-price wording accepts natural English and Malay without accepting completed confirmation or other facts",()=>{

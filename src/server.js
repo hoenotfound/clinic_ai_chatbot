@@ -386,18 +386,20 @@ async function sendTrackedText(
 
   // Retain the in-memory cancellation token and re-read persisted staff
   // ownership at the provider boundary. No additional polling or AI call.
+  let preSendReason=null;
+  const vetoSend=code=>{preSendReason=code;return false;};
   const trackedPreSendCheck = guarded || directReplyAnchor != null || typeof latePreSendCheck === "function"
     ? async () => {
-      if (guarded && canSend() !== true) return false;
+      if (guarded && canSend() !== true) return vetoSend("reply_token_revoked");
       try {
-        if (directReplyAnchor != null &&
-            (!automatedRepliesEnabled() || !await messagesRepo.canSendTrackedAiReply(
-              contact.id,directReplyAnchor,{handoff:contact.mode==="human" && contact.takeover_by==="AI handoff"})))return false;
-        if (typeof latePreSendCheck === "function" && !await latePreSendCheck(saved.id))return false;
-        return !guarded || canSend() === true;
+        if(directReplyAnchor!=null&&!automatedRepliesEnabled())return vetoSend("automation_paused");
+        if (directReplyAnchor != null && !await messagesRepo.canSendTrackedAiReply(
+              contact.id,directReplyAnchor,{handoff:contact.mode==="human" && contact.takeover_by==="AI handoff"}))return vetoSend("ownership_or_staff_reply_changed");
+        if (typeof latePreSendCheck === "function" && !await latePreSendCheck(saved.id))return vetoSend("late_check_rejected");
+        return !guarded || canSend() === true || vetoSend("reply_token_revoked");
       } catch (error) {
         console.warn("[AI final ownership] Could not verify ownership",error?.code||"unknown");
-        return false;
+        return vetoSend("ownership_check_unavailable");
       }
     } : null;
   let sendResult;
@@ -469,7 +471,7 @@ async function sendTrackedText(
     } else {
       await messagesRepo.deleteUnsentAssistantMessage(saved.id);
     }
-    return { finalMessage: null, sendResult };
+    return { finalMessage: null, sendResult:preSendReason?{...sendResult,code:preSendReason}:sendResult };
   }
 
   if (guarded) {
@@ -3967,9 +3969,9 @@ async function processIncomingMessage(
         }
       }
       let reviewPrice=null;
-      if(category==="information"&&recordedReview?.ai_review_id&&naturalReplyAuthority&&aiPricingEnabled&&
+      if(!knownPriceReview&&category==="information"&&recordedReview?.ai_review_id&&naturalReplyAuthority&&aiPricingEnabled&&
          !keywordReason&&!urgentSafety&&!marketingStopQuestion&&!bookingReady&&!languageReviewRequired&&
-         !aftercarePlan&&!knownPriceReview&&!acceptedStaffOffer&&!staffPriceConflict&&!rm68ClinicalConcern&&
+         !aftercarePlan&&!acceptedStaffOffer&&!staffPriceConflict&&!rm68ClinicalConcern&&
          !isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)&&
          !modelPricingIntent?.currentRoutineClinicalVeto&&modelPricingStage!=="subsequent_session"&&
          modelPricingIntent?.promotionOption==null&&!details?.appointmentScheduling&&
@@ -5301,10 +5303,10 @@ async function processIncomingMessage(
          onAudienceExcluded:owner=>preserveBlockedRecovery(owner,true) }
     );
     if (sendOutcome.sendResult.cancelled) {
+      recordPricingStage(null,"cancelled_before_send");
       const code=sendOutcome.sendResult.code;
       const reason=typeof code==="string"&&/^[a-z_]{2,64}$/i.test(code)?code:"dispatch_cancelled";
-      recordPricingStage(null,reason,"cancelled_before_send");
-      console.info("[AI reply cancelled]",JSON.stringify({contactId:contact.id,inboundId:savedInbound.id,reason}));
+      console.log("[AI reply cancelled]",JSON.stringify({contactId:contact.id,inboundId:savedInbound.id,reason}));
       return { wasFirstMessage, keywordReason };
     }
 
