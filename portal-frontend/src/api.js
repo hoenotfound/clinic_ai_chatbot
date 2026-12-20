@@ -214,7 +214,7 @@ export const api = {
   claimPromotionalBlastRecipient: (payload) =>
     request("/promotional-blast/claim", { method: "POST", body: JSON.stringify(payload) }),
   getWhatsAppTemplateFreeWindowStatus: (contactId) =>
-    request(`/conversations/${contactId}/whatsapp-template-free-window`),
+    inboxRead(`/conversations/${contactId}/whatsapp-template-free-window`, { cache: "no-store" }),
   listWhatsAppTemplates: (contactId, { force = false } = {}) =>
     request(
       `/conversations/${contactId}/whatsapp-templates${force ? "?refresh=true" : ""}`

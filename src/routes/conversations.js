@@ -34,7 +34,7 @@ async function readInboxWal() {
 }
 const multer = require("multer");
 const { pipeline } = require("node:stream/promises");
-const { canAccessContact, getAccessibleContactIds } = require("../utils/accessControl");
+const { CONVERSATION_ACCESS, canAccessContact, getAccessibleContactIds } = require("../utils/accessControl");
 const { hasCapability } = require("../utils/permissions");
 const contactsRepo = require("../db/contactsRepo");
 const { listInboxPageIndex } = require("../db/inboxPageIndexRepo");
@@ -120,10 +120,15 @@ router.param("contactId", async (req,res,next,value) => {
     return res.status(400).json({ error:"Invalid contact id." });
   }
   try {
-    if (!await canAccessContact(req.user,id)) {
+    const routeParts = String(req.path || "").split("/").filter(Boolean).slice(1);
+    const freeWindowRead = req.method === "GET" && routeParts.length === 1 &&
+      routeParts[0] === "whatsapp-template-free-window";
+    const access = req[CONVERSATION_ACCESS];
+    if (!(freeWindowRead && access?.user === req.user && access?.contactId === id) &&
+        !await canAccessContact(req.user,id)) {
       return res.status(403).json({ error:"You cannot access this conversation." });
     }
-    const routeParts = String(req.path || "").split("/").filter(Boolean).slice(1);
+    if (freeWindowRead) req[CONVERSATION_ACCESS] = { user: req.user, contactId: id };
     const sending = req.method === "POST" && (
       (routeParts.length === 1 &&
         ["messages","media","video","document","voice"].includes(routeParts[0])) ||
@@ -1656,7 +1661,11 @@ router.get("/:contactId/whatsapp-template-free-window", async (req, res) => {
   try {
     const contactId = parsePositiveInt(req.params.contactId);
     if (!contactId) return res.status(400).json({ error: "Invalid contact id." });
-    if (!await canAccessContact(req.user, contactId)) {
+    const access = req[CONVERSATION_ACCESS];
+    // requireAuth has just checked this exact user/contact. Independently
+    // mounted handlers still fail closed unless their own fresh check passes.
+    if (!(access?.user === req.user && access?.contactId === contactId) &&
+        !await canAccessContact(req.user, contactId)) {
       return res.status(403).json({ error: "Not authorized to access this conversation." });
     }
     const contact = await contactsRepo.getContactById(contactId);

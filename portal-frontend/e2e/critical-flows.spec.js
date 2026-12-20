@@ -381,6 +381,7 @@ async function installApi(page, {
 
     const freeWindowMatch = path.match(/^\/api\/conversations\/(\d+)\/whatsapp-template-free-window$/);
     if (freeWindowMatch && method === "GET") {
+      record(request);
       return fulfill(route, { verified: verifiedFreeTemplateWindow, sendReady: verifiedFreeTemplateWindow && freeTemplateSendReady, blockedReason: freeTemplateSendReady ? null : "zero_cost_previous_send_unreconciled" });
     }
 
@@ -1903,6 +1904,80 @@ test("verified CTWA free window shows a compact green banner but still requires 
   const dialog = page.getByRole("dialog", { name: "Send WhatsApp template" });
   await expect(dialog.getByText("WhatsApp opt-in required")).toBeVisible();
   await expect(dialog.getByText(/A recent free-entry billing receipt was found/)).toBeVisible();
+  expectNoUnexpectedApi(apiState);
+});
+
+test("free-entry preview expires without idle or hidden-tab polling and refreshes on return", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    window.__freeWindowVisibility = "visible";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => window.__freeWindowVisibility,
+    });
+  });
+  const oldInbound = new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString();
+  const apiState = await installApi(page, {
+    verifiedFreeTemplateWindow: true,
+    initialConversations: [conversation({
+      latest_inbound_at: oldInbound,
+      latest_customer_message_at: oldInbound,
+      last_message_at: oldInbound,
+    })],
+  });
+  const count = () => apiState.calls.filter(call =>
+    call.method === "GET" && call.path === "/api/conversations/101/whatsapp-template-free-window").length;
+  await page.goto("/inbox");
+  await openInboxConversation(page);
+  await expect(page.getByText("Free-entry period verified", { exact: true })).toBeVisible();
+  const initial = count();
+  expect(initial).toBeGreaterThan(0);
+
+  await page.clock.fastForward(10 * 60 * 1000);
+  await expect(page.getByText("Free-entry period verified", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Check free-entry status" })).toBeVisible();
+  expect(count()).toBe(initial);
+
+  await page.evaluate(() => {
+    window.__freeWindowVisibility = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.clock.fastForward(30 * 60 * 1000);
+  expect(count()).toBe(initial);
+  await page.evaluate(() => {
+    window.__freeWindowVisibility = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.getByText("Free-entry period verified", { exact: true })).toBeVisible();
+  expect(count()).toBe(initial + 1);
+
+  await page.clock.fastForward(2 * 60 * 1000);
+  await page.getByRole("button", { name: "Check free-entry status" }).click();
+  await expect(page.getByText("Free-entry period verified", { exact: true })).toBeVisible();
+  expect(count()).toBe(initial + 2);
+  expectNoUnexpectedApi(apiState);
+});
+
+test("secondary WhatsApp does not query the primary free-entry badge", async ({ page }) => {
+  const oldInbound = new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString();
+  const apiState = await installApi(page, {
+    verifiedFreeTemplateWindow: true,
+    initialConversations: [conversation({
+      whatsapp_is_secondary: true,
+      whatsapp_sender_state: "active",
+      whatsapp_sender_coexistence_enabled: true,
+      whatsapp_sender_key: "neutro_secondary",
+      latest_inbound_at: oldInbound,
+      latest_customer_message_at: oldInbound,
+      last_message_at: oldInbound,
+    })],
+  });
+  await page.goto("/inbox");
+  await openInboxConversation(page);
+  await expect(page.getByRole("button", { name: /Record opt-in & choose template|Send WhatsApp template/ })).toBeVisible();
+  expect(findCall(apiState, "GET", "/api/conversations/101/whatsapp-template-free-window")).toBeUndefined();
+  await expect(page.getByText("Free-entry period verified", { exact: true })).toHaveCount(0);
   expectNoUnexpectedApi(apiState);
 });
 

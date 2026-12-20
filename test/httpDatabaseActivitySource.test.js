@@ -82,6 +82,7 @@ test("Inbox attribution separates fixed route families without logging contact i
   ["/api/conversations/directory-search","GET","HTTP Inbox list"],
   ["/api/conversations/9027/summary","GET","HTTP Inbox summary"],
   ["/api/conversations/9027/attribution","GET","HTTP Inbox attribution"],
+  ["/api/conversations/9027/whatsapp-template-free-window","GET","HTTP Inbox free-window"],
   ["/api/conversations/9027/messages","GET","HTTP Inbox thread"],
   ["/api/conversations/9027/messages/updates","GET","HTTP Inbox thread"],
   ["/api/conversations/9027/messages/delivery-statuses","POST","HTTP Inbox delivery status"],

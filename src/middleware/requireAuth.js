@@ -1,5 +1,6 @@
 const usersRepo = require("../db/usersRepo");
 const {
+  CONVERSATION_ACCESS,
   canAccessContact,
   canAccessLead,
   filterLeadsForUser,
@@ -61,6 +62,12 @@ async function enforceConversationsPolicy(req, res, user) {
   if (!contactId) return forbidden(res);
   if (!(await canAccessContact(user, contactId))) {
     return forbidden(res, "This conversation isn't assigned to you.");
+  }
+  // Only the display-only free-window endpoint may reuse this exact,
+  // fresh authorization. All send routes retain their own checks.
+  if (req.method === "GET" && parts.length === 2 &&
+      parts[1] === "whatsapp-template-free-window") {
+    req[CONVERSATION_ACCESS] = { user, contactId };
   }
 
   const action = parts[1] || "";

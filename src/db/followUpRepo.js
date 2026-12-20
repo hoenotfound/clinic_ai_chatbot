@@ -771,14 +771,16 @@ async function getNextCandidateDueAt({
  * Returns when the earliest unconfirmed follow-up claim becomes stale enough
  * to surface to staff.
  */
-async function getNextStaleClaimDueAt({ olderThanMinutes }) {
+async function getNextStaleClaimDueAt({ olderThanMinutes, contactIds }) {
+  contactIds = normalizeContactIds(contactIds);
   const result = await pool.query(
     `SELECT MIN(created_at + ($1::integer * interval '1 minute')) AS due_at
      FROM messages
      WHERE is_automated_follow_up = true
        AND whatsapp_message_id IS NULL
-       AND delivery_status IS NULL`,
-    [olderThanMinutes]
+       AND delivery_status IS NULL
+       ${contactIds ? "AND contact_id = ANY($2::int[])" : ""}`,
+    [olderThanMinutes, ...(contactIds ? [contactIds] : [])]
   );
   return result.rows[0]?.due_at || null;
 }

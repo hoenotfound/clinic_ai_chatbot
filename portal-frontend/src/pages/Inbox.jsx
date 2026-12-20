@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { createPortal } from "react-dom";
 import "./InboxWhatsApp.css";
 import { api } from "../api";
+import { createInboxFreeWindowCheck } from "../utils/inboxFreeWindowCheck";
 import { useAuth } from "../context/AuthContext";
 import { useToasts, ToastContainer } from "../components/Toast";
 import Lightbox from "../components/Lightbox";
@@ -3194,8 +3195,7 @@ function ThreadView({
   const [attentionExpanded, setAttentionExpanded] = useState(false);
   const [policyNow, setPolicyNow] = useState(Date.now());
   const [verifiedFreeTemplateWindow, setVerifiedFreeTemplateWindow] = useState(null);
-  const [freeWindowRefreshSignal, setFreeWindowRefreshSignal] = useState(0);
-  const freeWindowLastCheckedAt = useRef(0);
+  const freeWindowCheckRef = useRef(null);
   useEffect(() => {
     onMascotWork?.({ busy: sending || isRecording || isStartingRecording || !!voiceBlob || imagePreparing || actionsOpen || attachmentMenuOpen,
       modal: Boolean(lightboxSrc || forwardingMessage || attachmentMenuOpen) });
@@ -3227,12 +3227,24 @@ function ThreadView({
     whatsappTemplateAvailable && !whatsappTemplateOptInRecorded;
   const canCheckFreeTemplateWindow =
     whatsappTemplateAvailable &&
+    contact?.whatsapp_is_secondary !== true &&
     messagingPolicy.code === "outside_customer_service_window" &&
     !messagingPolicy.optedOutAt;
-  const freeWindowRefreshMinute = Math.floor(policyNow / 60000);
+  // A changed sender, message or consent snapshot invalidates the badge
+  // locally without starting a background billing read.
+  const freeWindowScope = JSON.stringify([
+    contact?.contact_id, contact?.whatsapp_sender_id, contact?.whatsapp_sender_key,
+    contact?.last_message_at, messagingPolicy.latestCustomerMessageAt,
+    contact?.whatsapp_opt_in_at, contact?.whatsappOptInAt,
+    messagingPolicy.optedOutAt, messagingPolicy.marketingOptedOut,
+  ]);
+  const freeWindowScopeRef = useRef(freeWindowScope);
+  freeWindowScopeRef.current = freeWindowScope;
   const freeTemplateWindowActive =
     canCheckFreeTemplateWindow &&
     verifiedFreeTemplateWindow?.contactId === contact?.contact_id &&
+    verifiedFreeTemplateWindow?.scope === freeWindowScope &&
+    verifiedFreeTemplateWindow?.expiresAt > Date.now() &&
     verifiedFreeTemplateWindow?.verified === true;
   const freeTemplateSendingPaused =
     freeTemplateWindowActive &&
@@ -3276,48 +3288,43 @@ function ThreadView({
     return () => clearInterval(timer);
   }, [contact?.contact_id]);
 
-  // Only the selected closed WhatsApp chat is checked. Refocus/reopen
-  // rechecks promptly without sending duplicate requests on rapid tab changes.
+  // The minute clock above updates reply countdowns only. Free-entry status
+  // is fetched once on opening, on a visible return (at most once per minute),
+  // or at a staff member's explicit request. No idle/hidden-tab polling.
   useEffect(() => {
-    if (!canCheckFreeTemplateWindow) return undefined;
+    const contactId = contact?.contact_id;
+    setVerifiedFreeTemplateWindow(null);
+    if (!canCheckFreeTemplateWindow || contactId == null) return undefined;
+    const checker = createInboxFreeWindowCheck({
+      isVisible: () => document.visibilityState === "visible",
+      publish: setVerifiedFreeTemplateWindow,
+      read: async () => {
+        const scope = freeWindowScopeRef.current;
+        const result = await api.getWhatsAppTemplateFreeWindowStatus(contactId);
+        return {
+          contactId, scope, verified: result?.verified === true,
+          sendReady: result?.sendReady === true,
+          blockedReason: result?.blockedReason || null,
+        };
+      },
+    });
+    freeWindowCheckRef.current = checker;
     const refreshOnReturn = () => {
-      if (document.visibilityState !== "visible" ||
-          Date.now() - freeWindowLastCheckedAt.current < 30 * 1000) return;
-      setFreeWindowRefreshSignal((value) => value + 1);
+      if (document.visibilityState !== "visible") return;
+      setPolicyNow(Date.now());
+      void checker.refresh();
     };
     window.addEventListener("focus", refreshOnReturn);
     document.addEventListener("visibilitychange", refreshOnReturn);
+    void checker.refresh();
     return () => {
+      checker.dispose();
+      if (freeWindowCheckRef.current === checker) freeWindowCheckRef.current = null;
       window.removeEventListener("focus", refreshOnReturn);
       document.removeEventListener("visibilitychange", refreshOnReturn);
     };
-  }, [canCheckFreeTemplateWindow, contact?.contact_id]);
-
-  useEffect(() => {
-    const contactId = contact?.contact_id;
-    let cancelled = false;
-    if (!canCheckFreeTemplateWindow || contactId == null) {
-      setVerifiedFreeTemplateWindow(null);
-      return undefined;
-    }
-    freeWindowLastCheckedAt.current = Date.now();
-    // Never keep a previous green send-ready verdict while a refresh is pending.
-    setVerifiedFreeTemplateWindow(null);
-    api.getWhatsAppTemplateFreeWindowStatus(contactId)
-      .then(({ verified, sendReady, blockedReason }) => {
-        if (!cancelled) setVerifiedFreeTemplateWindow({
-          contactId, verified: verified === true,
-          sendReady: sendReady === true,
-          blockedReason: blockedReason || null,
-        });
-      })
-      .catch(() => {
-        if (!cancelled) setVerifiedFreeTemplateWindow({
-          contactId, verified: false, sendReady: false, blockedReason: null,
-        });
-      });
-    return () => { cancelled = true; };
-  }, [contact?.contact_id, canCheckFreeTemplateWindow, freeWindowRefreshMinute, freeWindowRefreshSignal]);
+  }, [contact?.contact_id, contact?.whatsapp_sender_id,
+    contact?.whatsapp_sender_key, canCheckFreeTemplateWindow]);
 
   useEffect(() => {
     setAttentionExpanded(false);
@@ -4440,6 +4447,15 @@ function ThreadView({
                       </p>
                     )}
                   </>
+                )}
+                {canCheckFreeTemplateWindow && !freeTemplateWindowActive && (
+                  <button
+                    type="button"
+                    onClick={() => void freeWindowCheckRef.current?.refresh({ force: true })}
+                    className="mr-2 mt-2 inline-flex touch-manipulation items-center rounded-lg border border-amber-700 px-3 py-1.5 text-[10px] font-semibold text-amber-900"
+                  >
+                    Check free-entry status
+                  </button>
                 )}
                 {whatsappTemplateAvailable && (
                   <button
