@@ -98,7 +98,10 @@ function isVerifiedSameServiceStaffBridge(turn,treatment,candidates){
   if(!isVerifiedStaffTurn(turn)||turn.pricingVerifiedStaffText!==true||
     turn.pricingBusinessAppPlaceholder===true||turn.verifiedOutboundImageUrl)return false;
   const copy=pricingMessageText(turn).replace(STAFF_MESSAGE,"").trim();
-  if(!copy||hasClinicalMediaRisk(copy)||TOPIC_RESET.test(copy)||
+  // A staff question deferring suitability to assessment is not a newly
+  // disclosed contraindication or a claim that treatment is safe.
+  const safetyCopy=copy.replace(/(?:再|先)?评估[^。！？!?\n]{0,24}是否(?:适合|適合)(?:您|你)(?=[～~。！？!?\s]*$)/u," ");
+  if(!copy||hasClinicalMediaRisk(safetyCopy)||TOPIC_RESET.test(copy)||
     /\[unsupported|message deleted|\b(?:RM|MYR)\s*\d|[价價][钱錢格位]|收费|收費|优惠|優惠|配套|套餐|\b(?:price|cost|harga|package|offer|free)\b/iu.test(copy))return false;
   const names=findServicesInText(copy,candidates);
   return names.includes(treatment)&&!assistantIntroducesCompetingPaidService(turn,treatment,candidates);
