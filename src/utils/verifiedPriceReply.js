@@ -1552,6 +1552,19 @@ function guardUnfulfilledPriceQuote(reply,language="zh",{validateMediaPromise=fa
 // Permit model-written reflection of the customer's own words and neutral
 // questions about their needs; other factual answers use the existing
 // independently verified price/business/guidance contracts.
+// A simple self-reported waist/back discomfort statement can receive a
+// neutral frequency question after commercial wording is rejected. This
+// supplies no diagnosis, suitability, price, appointment or media authority.
+// Do not match mixed concerns or questions. The caller must still verify
+// clinical review, history, ownership and all action vetoes.
+function routineDiscomfortClarification(customerText,language="zh"){
+  if (!String(language).toLowerCase().startsWith("zh")) return null;
+  const value=String(customerText||"").normalize("NFKC").trim();
+  if(hasClinicalMediaRisk(value))return null;
+  return /^(?:我(?:的)?\s*)?(?:腰(?:部)?(?:会|會|有点|有點|有时|有時|偶尔|偶爾|常常)?(?:腰酸背痛|腰痠背痛|酸痛|痠痛|酸|痠|痛|紧|緊)|腰酸背痛|腰痠背痛|背(?:部)?(?:会|會|有点|有點|有时|有時|偶尔|偶爾)?(?:酸痛|痠痛|酸|痠|痛))[\s。.!！～~]*$/u.test(value)
+    ? "明白哦，请问这种情况是偶尔出现，还是经常出现呢？" : null;
+}
+
 function validateRoutineConversationalRepair(reply,customerText,language="zh"){
   const text=String(reply||"").normalize("NFKC").trim();
   const current=String(customerText||"").normalize("NFKC").toLowerCase();
@@ -1601,9 +1614,12 @@ function validateRoutineConversationalRepair(reply,customerText,language="zh"){
     const actual=clean(value),given=clean(current);
     return actual.length>=2&&(zh?given.includes(actual):(" "+given+" ").includes(" "+actual+" "));
   };
+  const discomfortQuestion=routineDiscomfortClarification(customerText,language)
+    ? /^(?:(?:明白了?|了解了?|好的?)[哦呀呢～\s]*[，,]\s*)?(?:请问|請問|想问下|想問下)?[，,\s]*(?:您|你)?(?:这种|這種|这个|這個)?(?:情况|情況|不适|不適)?(?:是)?(?:偶尔|偶爾|有时|有時)(?:出现|出現|发生|發生|才会|才會)?[，,\s]*(?:还是|還是)(?:经常|經常|长期|長期)(?:出现|出現|发生|發生|都会|都會)?(?:吗|嗎|呢)?[?？]$/u : null;
   let meaningful=false;
   for(const clause of clauses){
     if(courtesy.test(clause))continue;
+    if(discomfortQuestion?.test(clause)){meaningful=true;continue;}
     const match=reflect.exec(clause);
     if(match&&grounded(match[1])){meaningful=true;continue;}
     const personal=personalReflection.exec(clause);
@@ -1614,4 +1630,4 @@ function validateRoutineConversationalRepair(reply,customerText,language="zh"){
   return meaningful;
 }
 
-module.exports = { validateRoutineConversationalRepair, verifiedPendingPriceAcknowledgment, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, splitVerifiedAssessmentPriceClauses, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, hasAdditionalPriceFallbackQuestion, verifiedPriceDurationContext, normalizeVerifiedDurationDraft, verifiedPriceGuidanceContext, verifiedPriceMediaProcessContext, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, preserveVerifiedPackageQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
+module.exports = { routineDiscomfortClarification, validateRoutineConversationalRepair, verifiedPendingPriceAcknowledgment, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, splitVerifiedAssessmentPriceClauses, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, hasAdditionalPriceFallbackQuestion, verifiedPriceDurationContext, normalizeVerifiedDurationDraft, verifiedPriceGuidanceContext, verifiedPriceMediaProcessContext, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, preserveVerifiedPackageQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
