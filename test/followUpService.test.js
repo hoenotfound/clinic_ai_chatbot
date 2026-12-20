@@ -4409,12 +4409,12 @@ test('a targeted sweep passes the contact scope to every reminder lane and retai
   stub(followUpRepo,'findCandidates',async options=>{captured.push(options.contactIds);return [];});
   stub(followUpRepo,'getNextCandidateDueAt',async options=>{captured.push(options.contactIds);return null;});
   stub(followUpRepo,'markStaleClaimsUnconfirmed',async()=>assert.fail('event must not sweep unrelated stale claims'));
-  stub(followUpRepo,'getNextStaleClaimDueAt',async()=> '2030-01-01T00:00:00Z');
+  stub(followUpRepo,'getNextStaleClaimDueAt',async options=>{captured.push(options.contactIds);return '2030-01-01T00:00:00Z';});
   stub(pricing,'runPricingReminders',async(_,__,scope)=>{captured.push(scope.contactIds);return null;});
   stub(consent,'runFinalConsentPrompts',async(_,__,scope)=>{captured.push(scope.contactIds);return null;});
   stub(standalone,'runOnce',async(_,scope)=>{captured.push(scope.contactIds);return null;});
   const result=await runAutomatedFollowUps({contactIds:[21,22]});
-  assert.deepEqual(captured,Array.from({length:5},()=>[21,22]));
+  assert.deepEqual(captured,Array.from({length:6},()=>[21,22]));
   assert.equal(result.nextRecoveryAt,'2030-01-01T00:00:00Z');
   standalone.runOnce=async()=>{throw Error('temporary pricing read failure');};
   const beforeRetry=Date.now();

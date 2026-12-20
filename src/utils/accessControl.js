@@ -1,6 +1,9 @@
 const { pool } = require("../db/db");
 const { hasCapability } = require("./permissions");
 
+// Request-local proof only, never a cross-request authorization cache.
+const CONVERSATION_ACCESS = Symbol("conversationAccess");
+
 function canViewAssigned(user) {
   return hasCapability(user, "view_assigned_leads");
 }
@@ -80,6 +83,7 @@ function filterLeadsForUser(leads, user) {
 }
 
 module.exports = {
+  CONVERSATION_ACCESS,
   canAccessContact,
   canAccessLead,
   canViewAll,

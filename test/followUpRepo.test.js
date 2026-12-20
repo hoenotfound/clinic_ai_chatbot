@@ -499,3 +499,23 @@ test("confirmed-undelivered social audio can atomically become one text fallback
   }), /Invalid social voice text fallback/);
   assert.equal(paramsSeen.length, 1);
 });
+
+test("scoped recovery deadlines read only affected contacts; global recovery is unchanged", async t => {
+  const calls = [];
+  t.mock.method(pool, "query", async (sql, args) => {
+    calls.push({ sql, args });
+    return { rows: [{ due_at: "2030-01-01T00:00:00Z" }] };
+  });
+  assert.equal(await followUpRepo.getNextStaleClaimDueAt({
+    olderThanMinutes: 10, contactIds: [22, 21, 22],
+  }), "2030-01-01T00:00:00Z");
+  assert.match(calls[0].sql, /contact_id = ANY\(\$2::int\[\]\)/);
+  assert.deepEqual(calls[0].args, [10, [22, 21]]);
+  await followUpRepo.getNextStaleClaimDueAt({ olderThanMinutes: 10 });
+  assert.doesNotMatch(calls[1].sql, /contact_id = ANY/);
+  assert.deepEqual(calls[1].args, [10]);
+  await assert.rejects(followUpRepo.getNextStaleClaimDueAt({
+    olderThanMinutes: 10, contactIds: ["invalid"],
+  }), /positive integer IDs/);
+  assert.equal(calls.length, 2);
+});

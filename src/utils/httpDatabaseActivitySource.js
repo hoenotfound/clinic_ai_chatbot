@@ -22,6 +22,7 @@ function httpDatabaseActivitySource(req = {}) {
   if (/^\/api\/conversations\/\d+\/messages(?:\/updates)?\/?$/.test(path) &&
       (req.method === "GET" || req.method === "HEAD")) return "HTTP Inbox thread";
   if (/^\/api\/conversations\/\d+\/messages\/\d+\/media\/?$/.test(path)) return "HTTP Inbox media";
+  if (/^\/api\/conversations\/\d+\/whatsapp-template-free-window\/?$/.test(path)) return "HTTP Inbox free-window";
   if (path.startsWith("/api/conversations/")) return "HTTP Inbox detail";
   if (path === "/api/pipeline" || path.startsWith("/api/pipeline/") ||
       path === "/api/sales-follow-up" || path.startsWith("/api/sales-follow-up/")) {

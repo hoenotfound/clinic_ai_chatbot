@@ -2310,10 +2310,14 @@ async function recoverInterruptedFollowUps() {
   return recovered.length;
 }
 
-async function nextInterruptedRecoveryAt() {
+// Contact-scoped events need only that contact's stale-claim deadline.
+// createContactScopedWorker retains the earliest previous global deadline;
+// startup, scheduled recovery, unknown events and failures still sweep all.
+async function nextInterruptedRecoveryAt(contactIds) {
   if (typeof followUpRepo.getNextStaleClaimDueAt !== "function") return null;
   return followUpRepo.getNextStaleClaimDueAt({
     olderThanMinutes: STALE_CLAIM_GRACE_MINUTES,
+    ...(contactIds === undefined ? {} : { contactIds }),
   });
 }
 
@@ -2342,7 +2346,7 @@ async function runAutomatedFollowUps({ now = new Date(), contactIds } = {}) {
         candidateCount: 0,
         recoveredCount,
         nextDueAt: null,
-        nextRecoveryAt: await nextInterruptedRecoveryAt(),
+        nextRecoveryAt: await nextInterruptedRecoveryAt(contactIds),
       };
     }
 
@@ -2353,7 +2357,7 @@ async function runAutomatedFollowUps({ now = new Date(), contactIds } = {}) {
         candidateCount: 0,
         recoveredCount,
         nextDueAt: quiet.endsAt,
-        nextRecoveryAt: await nextInterruptedRecoveryAt(),
+        nextRecoveryAt: await nextInterruptedRecoveryAt(contactIds),
       };
     }
 
@@ -2410,7 +2414,7 @@ async function runAutomatedFollowUps({ now = new Date(), contactIds } = {}) {
           activatedAt: liveSettings.activatedAt,
         })
       : null;
-    const nextRecoveryAt = await nextInterruptedRecoveryAt();
+    const nextRecoveryAt = await nextInterruptedRecoveryAt(contactIds);
 
     return {
       enabled: Boolean(liveSettings),

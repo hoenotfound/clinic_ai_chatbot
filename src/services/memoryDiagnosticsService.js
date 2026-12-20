@@ -21,6 +21,7 @@ const SAFE_POOL_SOURCES = new Set([
   "HTTP Meta webhook",
   "HTTP Inbox list",
   "HTTP Inbox detail",
+  "HTTP Inbox free-window",
   "HTTP Inbox realtime",
   "HTTP Inbox summary",
   "HTTP Inbox attribution",
