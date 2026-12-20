@@ -92,7 +92,9 @@ function confirmedBusinessHoursAnswer({customerText,hours,language="zh"}={}){
   const reply=({en:"Opening hours:",ms:"Waktu operasi:",zh:"营业时间："}[locale])+"\n"+rows.join("\n");
   return {kind:"verified_hours",reply,language:locale,rows};
 }
-function verifyBusinessHoursDraft(reply,facts,{allowNeutralCourtesy=false}={}){
+function verifyBusinessHoursDraft(reply,facts,{allowNeutralCourtesy=false,allowNeutralFollowUp=false}={}){
+  if(allowNeutralFollowUp&&facts&&require("./neutralReplyWording").verifiedFactWithQuestion(reply,facts.language,"location",
+    value=>verifyBusinessHoursDraft(value,facts,{allowNeutralCourtesy})))return true;
   if(!facts||typeof reply!=="string")return false;
   const norm=v=>String(v).normalize("NFKC").replace(/[😊☺️🙂💕]/gu,"").replace(/\s+/gu," ").trim().toLowerCase();
   let value=norm(reply), expected=norm(facts.reply);
@@ -247,7 +249,9 @@ function confirmedSingleBranchLocationAnswer({
 // Any unrecognized extra prose stays on the established safe fallback path.
 // The full configured address must occur exactly once; contradictory claims,
 // unsupported directions/landmarks, pricing and scheduling claims cannot pass.
-function verifyLocationDraft(reply, facts, {allowNeutralCourtesy=false} = {}) {
+function verifyLocationDraft(reply, facts, {allowNeutralCourtesy=false,allowNeutralFollowUp=false} = {}) {
+  if(allowNeutralFollowUp&&facts&&require("./neutralReplyWording").verifiedFactWithQuestion(reply,facts.language,"location",
+    value=>verifyLocationDraft(value,facts,{allowNeutralCourtesy})==="verified_address_only"))return "verified_address_only";
   if (typeof reply !== "string" || !reply.trim()) return "no_draft";
   if (!facts?.verifiedAddress) return "unconfigured";
   const norm = value => String(value || "").normalize("NFKC")
@@ -282,9 +286,13 @@ function verifyLocationDraft(reply, facts, {allowNeutralCourtesy=false} = {}) {
   const allowed=wrappers[facts.language]||[];
   if (allowed.includes(prefix)) return "verified_address_only";
   if (name) {
+    // The exact configured address remains mandatory. A display-name suffix
+    // such as "(PJ)" is optional, not a different branch or an extra fact.
+    const shortName=clean(norm(String(facts.verifiedName||"").replace(/\s*\([A-Z]{1,8}\)\s*$/u,"")));
+    const names=[...new Set([name,shortName].filter(Boolean))];
     const labels=facts.language==="zh"?["","地址","哦 地址","哦"]:facts.language==="ms"?["","alamat","ya alamat"]:["","address"];
-    for (const start of allowed) for (const label of labels) {
-      const joined=[start,name,label].filter(Boolean).join(" ");
+    for (const actualName of names) for (const start of allowed) for (const label of labels) {
+      const joined=[start,actualName,label].filter(Boolean).join(" ");
       if (prefix===joined || (facts.language==="zh" && prefix.replace(/ /gu,"")===joined.replace(/ /gu,"")))
         return "verified_address_only";
     }

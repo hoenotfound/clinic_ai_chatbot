@@ -133,34 +133,60 @@ function verifiedRoutineAssessmentPriceService({customerText,conversationHistory
      !ASSESSMENT.test(pricingMessageText(preceding))||!INTRO_EXPERIENCE.test(pricingMessageText(preceding)))return null;
   const namedStep=isNamedRoutineAssessmentStep(preceding,candidates,turns.at(-3),services,serviceAliases);
   if(namedStep&&isRecentPricingThread(turns,turns.length-3,now))return namedStep;
-  if(!isVerifiedRoutineAssessmentStep(preceding,candidates))return null;
-  const {resolveEstablishedTreatmentPrice}=require("./priceConversationRecovery");
-  // Use the original inbound for the history identity check. NFKC is only
-  // for lexical comparison (e.g. Chinese full-width question marks).
-  const selected=resolveEstablishedTreatmentPrice({customerText:pricingMessageText(last),session:turns,services,serviceAliases,now,allowVerifiedStaffBridge:true});
-  if(!selected||selected.name==="1对1体态评估")return null;
-  const prior=turns.slice(0,-2);
-  const {safeServiceFromCustomer}=require("./initialOfferReplyGuard");
-  // Repeated customer mentions during a concern discussion do not erase
-  // the earlier delivered explanation of that same selected treatment.
-  // Search for the latest customer anchor with actual delivered bot proof,
-  // without crossing a conflicting selection, unsafe or unreadable turn.
-  const {isVerifiedSameServiceStaffBridge}=require("./priceFollowUpContext");
-  const anchor=prior.findLastIndex((t,i)=>t.role==="user"&&
-    safeServiceFromCustomer(pricingMessageText(t),services,serviceAliases)?.name===selected.name&&
-    prior.slice(i+1).some(a=>a.role==="assistant"&&a.pricingDeliveredBotMessage===true&&
-      !a.verifiedOutboundImageUrl&&!isVerifiedStaffTurn(a)&&
-      findServicesInText(pricingMessageText(a),candidates).includes(selected.name)&&
-      !assistantIntroducesCompetingPaidService(a,selected.name,candidates)));
-  if(anchor<0||!isRecentPricingThread(turns,anchor,now)||
-    prior.slice(anchor+1).some(t=>t.role==="user"?
-      require("./aiReviewPolicy").hasClinicalMediaRisk(pricingMessageText(t))||
-      findServicesInText(pricingMessageText(t),candidates).some(name=>name!==selected.name)||
-      /(?:不要|不想做|换个|換個|改做|退订|退訂|\b(?:switch|instead|stop|unsubscribe)\b)/iu.test(pricingMessageText(t)):
-      isVerifiedStaffTurn(t)?!isVerifiedSameServiceStaffBridge(t,selected.name,candidates):
-      t.role!=="assistant"||t.pricingDeliveredBotMessage!==true||
-      assistantIntroducesCompetingPaidService(t,selected.name,candidates)))return null;
-  return selected.name;
+  // A preliminary assessment may mention the chosen treatment again, or
+  // refer to the customer's postpartum interval. Neither is a new offer.
+  // Verify the customer-selected service and today's delivered discussion
+  // directly, including readable same-service staff assistance.
+  if(preceding?.role!=="assistant"||preceding.pricingDeliveredBotMessage!==true||
+    preceding.verifiedOutboundImageUrl||isVerifiedStaffTurn(preceding))return null;
+  const answer=pricingMessageText(preceding);
+  const {isSeparateAssessmentOffer,isVerifiedSameServiceStaffBridge}=require("./priceFollowUpContext");
+  const {safeServiceFromCustomer,hasTreatmentPriceContent}=require("./initialOfferReplyGuard");
+  const {hasClinicalMediaRisk}=require("./aiReviewPolicy");
+  if(isSeparateAssessmentOffer(answer)||hasTreatmentPriceContent(answer)||
+    /(?:免费|免費|另(?:外)?收[费費]|正式(?:疗程|療程)|\b(?:free|complimentary|separately|standalone)\b)/iu.test(answer))return null;
+  const preliminary=/(?:中医师|中醫師|治疗师|治療師).{0,20}先.{0,35}(?:体态|體態|身体|身體)(?:评估|評估).{0,12}(?:体验|體驗)/iu.test(answer)&&
+    /(?:了解|看看|再看|再根据|再根據).{0,45}(?:情况|情況|状态|狀態|体态|體態|调理|調理|适合|適合)/u.test(answer);
+  if(!isVerifiedRoutineAssessmentStep(preceding,candidates)&&!preliminary)return null;
+  // Only a bare time-since-childbirth statement, not "产后调理", is a concern.
+  const elapsedPostpartum=/^(?:产后|產後)\s*(?:[一二两兩三四五六七八九十\d]+)\s*(?:年|个月|個月)(?:多|半|左右)?(?=$|[\s，,。.!！?？是])/u;
+  const withoutElapsed=copy=>copy.replace(elapsedPostpartum," ");
+  const floor=Math.max(0,turns.length-30);
+  for(let i=turns.length-3;i>=floor;i--){
+    const t=turns[i],copy=pricingMessageText(t).trim();
+    if(!Number.isFinite(t?.pricingCreatedAtMs)||t.pricingCreatedAtMs<now-3*3600000||!copy)return null;
+    if(t.role!=="user")continue;
+    if(typeof t.content!=="string"||hasClinicalMediaRisk(copy)||
+      /(?:不要|不想做|换个|換個|改做|退订|退訂|其他疗程|其他療程|\b(?:switch|instead|stop|unsubscribe)\b)/iu.test(copy))return null;
+    // A timing statement may be interpreted as such only if an earlier
+    // customer choice and delivered matching treatment establish the topic.
+    if(elapsedPostpartum.test(copy)&&!findServicesInText(withoutElapsed(copy),candidates).length)continue;
+    const names=findServicesInText(copy,candidates);
+    if(!names.length)continue;
+    const selected=safeServiceFromCustomer(copy,services,serviceAliases)?.name;
+    if(!selected||selected==="1对1体态评估"||names.some(n=>n!==selected)||
+      !isRecentPricingThread(turns,i,now))return null;
+    const after=turns.slice(i+1,-1);
+    const namesFor=copy=>findServicesInText(selected==="骨盆调理"?withoutElapsed(copy):copy,candidates);
+    const lastNames=namesFor(answer);
+    if(lastNames.some(n=>n!==selected&&n!=="1对1体态评估"))return null;
+    if(!after.some((a,index)=>index<after.length-1&&a.role==="assistant"&&a.pricingDeliveredBotMessage===true&&
+      !a.verifiedOutboundImageUrl&&!isVerifiedStaffTurn(a)&&namesFor(pricingMessageText(a)).includes(selected)))continue;
+    if(after.some((a,index)=>{
+      const copy=pricingMessageText(a);
+      if(a.role==="user")return typeof a.content!=="string"||hasClinicalMediaRisk(copy)||
+        namesFor(copy).some(n=>n!==selected)||
+        /(?:不要|不想做|换个|換個|改做|退订|退訂|其他疗程|其他療程|\b(?:switch|instead|stop|unsubscribe)\b)/iu.test(copy);
+      if(isVerifiedStaffTurn(a))return !isVerifiedSameServiceStaffBridge(a,selected,candidates);
+      if(a.role!=="assistant"||a.pricingDeliveredBotMessage!==true)return true;
+      // The latest verified routine assessment is part of the existing paid
+      // treatment discussion. Other competing treatments still fail closed.
+      if(index===after.length-1)return false;
+      return assistantIntroducesCompetingPaidService(a,selected,candidates);
+    }))return null;
+    return selected;
+  }
+  return null;
 }
 function complimentaryAssessmentPriceNote(language="zh"){
   const locale=String(language||"").toLowerCase();

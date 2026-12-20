@@ -238,7 +238,7 @@ function isGenericEnglishAmountQuestion(value) {
   // A repeat request is still a current amount question, not a subsequent-session quote.
   if(text.length<=115 && /^(?:what(?:['’]?s| is| are)\s+(?:(?:the|your)\s+)?(?:price|cost|fee|rate)s?|(?:the\s+)?(?:price|cost|fee|rate)s?|how much(?: is it)?)\s+again[\s?？.!！]*$/iu.test(text))return true;
   return text.length<=115 &&
-    /^(?:(?:and|so|please|may i ask)[, ]+)?(?:(?:what(?:'s| is| are)\s+(?:(?:the|your)\s+)?(?:prices?|costs?|fees?|charges?|rates?)(?:\s+like)?|(?:can|could|may)\s+i\s+(?:know|ask|find out|have|get)(?:\s+about)?\s+(?:(?:the|your)\s+)?(?:prices?|pricing|costs?|fees?|charges?|rates?)|(?:can|could|would)\s+you\s+(?:tell|show|send|share|give)\s+me\s+(?:(?:the|your)\s+)?(?:prices?|pricing|costs?|fees?|charges?|rates?)|(?:prices?|costs?|fees?|charges?|rates?)\s+please|(?:charges?|fees?|costs?|rates?)\s*[?？]|how\s+much\s+(?:is it|does it cost|do you charge)))(?:\s+please)?[\s?？.!！]*$/iu.test(text);
+    /^(?:(?:and|so|please|may i ask)[, ]+)?(?:(?:what(?:['’]?s| is| are)\s+(?:(?:the|your)\s+)?(?:prices?|costs?|fees?|charges?|rates?)(?:\s+like)?|(?:can|could|may)\s+i\s+(?:know|ask|find out|have|get)(?:\s+about)?\s+(?:(?:the|your)\s+)?(?:prices?|pricing|costs?|fees?|charges?|rates?)|(?:can|could|would)\s+you\s+(?:tell|show|send|share|give)\s+me\s+(?:(?:the|your)\s+)?(?:prices?|pricing|costs?|fees?|charges?|rates?)|(?:prices?|costs?|fees?|charges?|rates?)\s+please|(?:charges?|fees?|costs?|rates?)\s*[?？]|how\s+much\s+(?:is it|does it cost|do you charge)))(?:\s+please)?[\s?？.!！]*$/iu.test(text);
 }
 
 function isStandalonePriceQuestion(customerText) {
@@ -286,7 +286,7 @@ function hasExplicitPriceRequest(customerText, { treatment = null } = {}) {
   // A price adjective or affordability observation does not request another
   // quotation/graphic. A separate explicit question still takes precedence.
   const affordabilityOnly = /(?:价位|價位|价格|價格|价钱|價錢|\b(?:price|pricing|harga)\b).{0,30}(?:太高|偏高|太贵|太貴|好贵|好貴|有点贵|有點貴|很贵|很貴|贵了|貴了|超出预算|超出預算|too\s+(?:high|expensive)|expensive|mahal)|(?:超出预算|超出預算|负担不起|負擔不起|cannot\s+afford|can't\s+afford).{0,28}(?:价位|價位|价格|價格|价钱|價錢|\b(?:price|pricing|harga)\b)/iu.test(current);
-  const clearRequest = LOCAL_MONETARY_QUESTION.test(current) ||
+  const clearRequest = isGenericEnglishAmountQuestion(current) || LOCAL_MONETARY_QUESTION.test(current) ||
     MALAY_MONEY_QUESTION.test(current) || LOCAL_WHATSAPP_PRICE.test(current) || /(?:多少钱|多少錢|几多钱|幾多錢|\bhow\s+much\b|\bberapa\s+(?:harga|nak\s+bayar|bayar|untuk)\b|(?:请问|請問|想知道|想了解|告诉我|告訴我|可以告诉|可以告訴|\b(?:what|tell|send|share|show|could|can|may|please|nak\s+tahu|boleh\s+tahu)\b).{0,45}(?:价格|價錢|价钱|費用|费用|\b(?:price|pricing|cost|fees?|harga|rates?)\b))/iu.test(current);
   if ((nonRequest || affordabilityOnly) && !clearRequest) return false;
   // A money amount given as the customer's own budget does not ask what our
@@ -330,21 +330,33 @@ function isTreatmentScopeQuestion(value) {
 // A reply to a question can be substantive without containing standalone
 // enquiry keywords. This is recovery eligibility only: never authorize a
 // price, treatment, booking or media from this signal.
-function hasContextualReplyRecoveryTurn(customerText, history) {
+function contextualReplyRecoveryPrompt(customerText, history) {
   const current=String(customerText||"").normalize("NFKC").trim();
-  if(!current||current.length>600||!/[\p{L}\p{N}]/u.test(current)||isGreetingOrLanguageOnly(current))return false;
+  if(!current||current.length>600||!/[\p{L}\p{N}]/u.test(current)||isGreetingOrLanguageOnly(current))return null;
   const turns=(Array.isArray(history)?history:[]).filter(t=>["user","assistant"].includes(t?.role)).slice(-12);
   if(turns.at(-1)?.role==="user"&&String(turns.at(-1).content||"").normalize("NFKC").trim()===current)turns.pop();
   // Only skip an independently delivered image, never a later ordinary
   // statement or a staff question that has not been verified as delivered.
   for(let i=turns.length-1;i>=0;i--){
     const turn=turns[i];
-    if(turn.role!=="assistant")return false;
+    if(turn.role!=="assistant")return null;
     const delivered=turn.pricingDeliveredBotMessage===true||turn.pricingVerifiedStaffText===true;
     if(delivered&&turn.verifiedOutboundImageUrl)continue;
-    if(!delivered)return false;
-    return /[?？]\s*[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D\s]*$/u.test(String(turn.content||"").trim());
+    if(!delivered)return null;
+    const prompt=String(turn.content||"").trim();
+    return /[?？]\s*[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D\s]*$/u.test(prompt)?prompt:null;
   }
-  return false;
+  return null;
 }
-module.exports = { hasContextualReplyRecoveryTurn, isTreatmentScopeAnswer, isTreatmentScopeQuestion, isGenericEnglishAmountQuestion, isGenericChineseFeeQuestion, isFirstTrialAmountQuestion, LOCAL_MONETARY_QUESTION, LOCAL_WHATSAPP_PRICE, isStandalonePriceQuestion, isContextualBarePriceQuestion, hasExplicitPriceRequest, hasCustomerPriceEnquiry, hasExplicitPackageOptionsRequest, hasCustomerServiceEnquiry, isContextualAdServiceEnquiry, isFollowUpConsentEnquiry, hasFuturePromotionPermissionWithoutPrice, stripFutureFollowUpPermission };
+function hasContextualReplyRecoveryTurn(customerText,history){
+  return Boolean(contextualReplyRecoveryPrompt(customerText,history));
+}
+// A price-and-general-details request has a clear commercial question but
+// may not identify which service. This is TEXT clarification evidence only;
+// never use it to approve a treatment, price or media.
+function isUnscopedPriceDetailsQuestion(value){
+  const text=String(value||"").normalize("NFKC").trim();
+  return /^(?:(?:hi|hello|hey)[, ]+)?(?:(?:can|could|may)\s+(?:you\s+)?|(?:please|pls|plz)\s+)?(?:(?:pm|dm|send|share|give|tell)\s+(?:me\s+)?)?(?:the\s+)?(?:price|pricing|cost|fees?)(?:\s*(?:and|n|&|\+)\s*(?:the\s+)?(?:details?|info(?:rmation)?))?(?:\s+(?:in\s+(?:english|chinese|malay)|please|pls|plz))*[\s?？.!！]*$/iu.test(text) &&
+    /\b(?:pm|dm|send|share|give|tell|details?|info(?:rmation)?)\b/iu.test(text);
+}
+module.exports = { contextualReplyRecoveryPrompt, isUnscopedPriceDetailsQuestion, hasContextualReplyRecoveryTurn, isTreatmentScopeAnswer, isTreatmentScopeQuestion, isGenericEnglishAmountQuestion, isGenericChineseFeeQuestion, isFirstTrialAmountQuestion, LOCAL_MONETARY_QUESTION, LOCAL_WHATSAPP_PRICE, isStandalonePriceQuestion, isContextualBarePriceQuestion, hasExplicitPriceRequest, hasCustomerPriceEnquiry, hasExplicitPackageOptionsRequest, hasCustomerServiceEnquiry, isContextualAdServiceEnquiry, isFollowUpConsentEnquiry, hasFuturePromotionPermissionWithoutPrice, stripFutureFollowUpPermission };

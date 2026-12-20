@@ -598,8 +598,8 @@ function selectVerifiedRoutineReply({config,answer,draft,language}={}){
   const fallback=answer?.reply;
   if(resolveAiReplyAuthorityMode(config)==="legacy" || !fallback || typeof draft!=="string" || !draft.trim())return fallback;
   const {verifyLocationDraft,verifyBusinessHoursDraft}=require("./verifiedPricingBusinessFacts");
-  if(answer.kind==="verified_location")return verifyLocationDraft(draft,answer,{allowNeutralCourtesy:true})==="verified_address_only"?draft:fallback;
-  if(answer.kind==="verified_hours")return verifyBusinessHoursDraft(draft,answer,{allowNeutralCourtesy:true})?draft:fallback;
+  if(answer.kind==="verified_location")return verifyLocationDraft(draft,answer,{allowNeutralCourtesy:true,allowNeutralFollowUp:true})==="verified_address_only"?draft:fallback;
+  if(answer.kind==="verified_hours")return verifyBusinessHoursDraft(draft,answer,{allowNeutralCourtesy:true,allowNeutralFollowUp:true})?draft:fallback;
   if(require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language))return fallback;
   return require("./verifiedSpecialReply").verifiedRoutineEquivalent(draft,fallback,language)?draft:fallback;
 }
@@ -769,8 +769,109 @@ function validWordingCorrection(parsed,authorized){
   }
   return true;
 }
+// Recovery is a TEXT contract, never a commercial/action authority. Prefer
+// the already-authored answer or a validated model correction. If neither
+// is usable, these narrow factual/clarification replies still answer the
+// customer instead of silently turning a routine turn into staff work.
+function routineTextRecoveryContract({customerText,history,language="zh",locationFacts,hoursFacts,
+  allowScope=false,allowPriceClarification=false,services=[],serviceAliases=[]}={}){
+  const evidence=require("./customerEnquiryEvidence");
+  const price=require("./verifiedPriceReply");
+  const business=require("./verifiedPricingBusinessFacts");
+  const locale=String(language).slice(0,2);
+  const neutral=require("./neutralReplyWording");
+  if(isActiveSafetyConcern(customerText)||hasClinicalMediaRisk(customerText)||isExplicitStaffRequest(customerText))return null;
+  if(locationFacts&&!hoursFacts){
+    return {kind:"location",fallback:locationFacts.reply,validate:value=>
+      business.verifyLocationDraft(value,locationFacts,{allowNeutralCourtesy:true,allowNeutralFollowUp:true})==="verified_address_only"};
+  }
+  if(hoursFacts&&!locationFacts){
+    return {kind:"hours",fallback:hoursFacts.reply,validate:value=>
+      business.verifyBusinessHoursDraft(value,hoursFacts,{allowNeutralCourtesy:true,allowNeutralFollowUp:true})};
+  }
+  if(allowPriceClarification&&!locationFacts&&!hoursFacts&&
+      !evidence.hasFuturePromotionPermissionWithoutPrice(customerText)&&
+      (evidence.isStandalonePriceQuestion(customerText)||evidence.isUnscopedPriceDetailsQuestion(customerText)||
+       /^(?:berapa (?:harga|kos|caj)|(?:harga|kos|caj) berapa)(?: rawatan)?[\s?!.]*$/iu.test(String(customerText||"").normalize("NFKC").trim()))&&
+      evidence.hasExplicitPriceRequest(customerText)){
+    const details=evidence.isUnscopedPriceDetailsQuestion(customerText)&&/\b(?:details?|info(?:rmation)?)\b/iu.test(customerText);
+    const fallback=locale==="en"?(details?"Which treatment would you like the price and details for?":"Which treatment would you like the price for?"):
+      locale==="ms"?"Harga untuk rawatan yang mana satu ya?":"请问你想了解哪项疗程的价格呢？";
+    const labels=neutral.verifiedServiceLabels(services,serviceAliases,language,price.localizedPriceServiceName);
+    return {kind:"price_clarification",fallback,validate:value=>
+      (price.isSafeUnquotedReply(value)&&(value===fallback||require("./repeatedPriceClarification").isPriceClarification(value,true)))||
+      neutral.treatmentClarification(value,language,labels,price.isSafeUnquotedReply)};
+  }
+  if(!allowScope||!evidence.isTreatmentScopeAnswer(customerText)||locationFacts||hoursFacts||
+      /^(?:whole body|full body|全身|整体|整體|seluruh badan)[\s.!！。]*$/iu.test(String(customerText||"").normalize("NFKC").trim()))return null;
+  const prompt=evidence.contextualReplyRecoveryPrompt(customerText,history);
+  // This must be a delivered question about concerns/goals with alternatives,
+  // not "do you want both prices", a booking question, or a clinical screen.
+  if(!prompt||!/(?:困扰|困擾|在意|希望|想改善|concern(?:ed|s)?|focus on|interested in|bahagian|kawasan|ingin)/iu.test(prompt)||
+      !/(?:、|还是|還是|或者|\bor\b|\batau\b)/iu.test(prompt)||
+      evidence.hasCustomerPriceEnquiry(prompt)||hasClinicalMediaRisk(prompt)||isActiveSafetyConcern(prompt)||
+      /(?:预约|預約|付款|付费|付費|\b(?:appointment|booking|payment|pay|temujanji|bayar)\b)/iu.test(prompt))return null;
+  const fallback=locale==="en"?"Understood, all of those are concerns for you. How long have you been noticing them?":
+    locale==="ms"?"Faham, semua perkara itu menjadi kebimbangan anda. Sudah berapa lama anda mengalaminya?":
+    "明白了，这几方面你都有困扰。请问这些情况大概持续多久了呢？";
+  // Keep the AI's own safe reflection and relevant question, grounded in
+  // the customer's selection plus the actual delivered alternatives.
+  return {kind:"scope_answer",fallback,validate:value=>{
+    if(!price.isSafeUnquotedReply(value))return false;
+    if(value===fallback)return true;
+    const groundedText=customerText+" "+prompt;
+    // Separate the acknowledgement from the question. A neutral follow-up
+    // does not need to be a paraphrase of a backend-written sentence.
+    const parts=neutral.clauses(value).flatMap(part=>part.split(/[，,]\s*(?=(?:请问|請問|想问下|想問下|你平时|您平时|how long|do you|sudah berapa lama))/iu));
+    if(!parts.length||parts.length>5)return false;
+    let reflected=false,asked=false;
+    for(const part of parts){
+      const normalized=neutral.normalize(part);
+      if(neutral.courtesy[locale]?.test(normalized))continue;
+      // "all of them" is already an answer, never ask the same selection again.
+      if(normalized.endsWith("?")){
+        if(asked||!neutral.neutralQuestion(part,language,"concern"))return false;
+        asked=true;continue;
+      }
+      if(neutral.allConcernsAcknowledged(part,language)||
+        price.validateRoutineConversationalRepair(part,groundedText,language)){
+        reflected=true;continue;
+      }
+      return false;
+    }
+    return reflected||asked;
+  }};
+}
+// Only remove whole, explicitly rejected commercial clauses; no rephrasing,
+// partial sentence removal, or deletion of clinical qualifications.
+function minimalRoutineModelExcerpt(value,validate){
+  const price=require("./verifiedPriceReply"), neutral=require("./neutralReplyWording");
+  if(typeof value!=="string"||typeof validate!=="function")return null;
+  // Preserve verbatim remaining text and separators by finding exact ranges.
+  const parts=neutral.clauses(value);
+  if(parts.length<2||parts.length>5)return null;
+  const rejected=part=>!/[?？]\s*$/u.test(neutral.normalize(part))&&
+    !hasClinicalMediaRisk(part)&&!isActiveSafetyConcern(part)&&!isExplicitStaffRequest(part)&&
+    !/(?:如果|若|但是|不过|不過|不适合|不適合|不建议|不建議|需要评估|需要評估|\b(?:if|unless|but|however|depends|contraindicated|not suitable|not recommended|assessment required|jika|tetapi|tidak sesuai)\b)/iu.test(part)&&
+    (price.hasComplimentaryPriceClaim(part)||require("./myrAmountClaims").scanMyrAmounts(part).length>0||require("./unconfirmedMediaPromiseGuard").guardUnconfirmedMediaPromise(part).changed||
+      require("./verifiedPriceReply").guardUnfulfilledPriceQuote(part,"en",{validateMediaPromise:true}).changed);
+  // Select a contiguous unchanged portion, not composed replacement copy.
+  for(let length=parts.length-1;length>0;length--)for(let start=0;start+length<=parts.length;start++){
+    if(!parts.slice(0,start).concat(parts.slice(start+length)).every(rejected))continue;
+    let offset=0,first=-1,last=-1;
+    for(let i=0;i<parts.length;i++){
+      const index=value.indexOf(parts[i],offset);if(index<0)break;
+      if(i===start)first=index;
+      if(i===start+length-1){last=index+parts[i].length;break;}
+      offset=index+parts[i].length;
+    }
+    const excerpt=first>=0&&last>first?value.slice(first,last):null;
+    if(excerpt&&validate(excerpt))return excerpt;
+  }
+  return null;
+}
 async function finalizeModelOwnedWording({config,audit,reply,language,exception=false,
-  candidate,canSend,getReply,parseReply,customerText,contactId,channel,validate,history,replyOptions,correctionContext,authorizedActions,verifiedFallback,verifiedModelExcerpt,optionalReply=false}={}){
+  candidate,canSend,getReply,parseReply,customerText,contactId,channel,validate,history,replyOptions,correctionContext,authorizedActions,verifiedFallback,verifiedModelExcerpt,optionalReply=false,textOnlyCorrection=false}={}){
   const source=modelOwnedOutgoingDecision({config,audit,reply,language,exception});
   if(source==="legacy")return {reply,source};
   if(resolveAiReplyAuthorityMode(config)==="observe")audit?.note?.("final_model_authority_observed_"+source);
@@ -796,6 +897,13 @@ async function finalizeModelOwnedWording({config,audit,reply,language,exception=
     !isActiveSafetyConcern(customerText)&&!hasClinicalMediaRisk(customerText)&&!isExplicitStaffRequest(customerText)&&
     valid(candidate))
     return {reply:candidate,source:"model_equivalent"};
+  if(textOnlyCorrection&&!isActiveSafetyConcern(customerText)&&!hasClinicalMediaRisk(customerText)&&
+    !isExplicitStaffRequest(customerText)){
+    const authored=[candidate,reply].find(value=>audit?.modelAuthored?.(value)===true);
+    const excerpt=minimalRoutineModelExcerpt(authored,value=>
+      !require("./replyLanguageGuard").clearReplyLanguageMismatch(value,language)&&valid(value));
+    if(excerpt)return {reply:excerpt,source:"model_excerpt"};
+  }
   // Only the caller may supply independently verified, configured facts.
   // Prefer authored wording; never release a rejected or unchecked draft.
   const noSafeModel=()=>{
@@ -825,9 +933,16 @@ async function finalizeModelOwnedWording({config,audit,reply,language,exception=
     }));
     const draft=String(parsed?.text||"").trim();
     if(!canSend||canSend()===true){
-      if(!validWordingCorrection(parsed,authorizedActions)||
-        (correctionContext?.reasons?.includes("noncommercial_contextual_correction")&&
-          !require("./verifiedCopyPersonalization").validTextOnlyCopy(parsed))){
+      // Ordinary text contracts independently clear pricing/service actions.
+      // A stale price/service flag must not invalidate a safe clarification.
+      // Never reinterpret an explicit handoff or booking-ready result as normal.
+      const ordinaryCopy=textOnlyCorrection&&parsed?.structured===true&&parsed.outcome==="normal"&&
+        !parsed.flagged&&!parsed.reviewRequired&&!parsed.bookingReady;
+      const validCorrection=textOnlyCorrection?ordinaryCopy:
+        validWordingCorrection(parsed,authorizedActions)&&
+          (!correctionContext?.reasons?.includes("noncommercial_contextual_correction")||
+            require("./verifiedCopyPersonalization").validTextOnlyCopy(parsed));
+      if(!validCorrection){
         if(correctionContext?.pricing)audit?.note?.("final_price_correction_action_mismatch");
         else if(correctionContext?.reasons?.includes("noncommercial_contextual_correction"))audit?.note?.("contextual_correction_action_mismatch");
       }else if(require("./replyLanguageGuard").clearReplyLanguageMismatch(draft,language)){
@@ -929,4 +1044,4 @@ async function persistSalesFollowUpIntent({contactId,inboundId,customerText,inte
     throw error;
   }finally{client.release();}
 }
-module.exports = {normalizeReplyCorrectionContext,modelOwnedOutgoingDecision,finalizeModelOwnedWording,recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,routineUnknownReview,selectReviewDraft,resolveReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};
+module.exports = {routineTextRecoveryContract,normalizeReplyCorrectionContext,modelOwnedOutgoingDecision,finalizeModelOwnedWording,recoverVerifiedRoutineLanguageReply,selectVerifiedRoutineReply,resolveAiReplyAuthorityMode,suppressConversationalRewrite,deferAssessmentPricingRewrite,salesFollowUpIntent,persistSalesFollowUpIntent,SALES_STATE_INSERT_SQL,routineReviewTextOnlyState,routineReviewRecoveryEligible,usesNaturalReplyAuthority,recordedReviewAcknowledgement,safeReviewFailureReply,routineUnknownReview,selectReviewDraft,resolveReviewAcknowledgement,canHonorNoReply,createReplyOverrideAudit,createClinicalReviewEvidenceReader};

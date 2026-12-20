@@ -1099,7 +1099,7 @@ function ensureVerifiedPriceReply({
     const unsolicitedAmount = hasTreatmentPriceContent(original) && !(aiFirstReplyAuthority && isSafeUnquotedReply(original));
     const verifiedFreeInvitation = aiFirstReplyAuthority &&
       hasOnlyVerifiedComplimentaryAssessmentClaims(original,language,
-        clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true);
+        complimentaryAssessmentExperienceEnabled===true);
     const unverifiedFree = aiFirstReplyAuthority && hasComplimentaryPriceClaim(original) && !verifiedFreeInvitation;
     if (!priceRequested && !mediaPromise && !unsolicitedAmount && !unverifiedFree) {
       return { reply: original, restored: false };

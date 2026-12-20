@@ -23,6 +23,10 @@ function isRelatedTreatment(primary, related, resultMedia = []) {
 }
 
 function configuredServiceMention(text, services, aliases) {
+  // A bare postpartum interval describes the customer's situation, not
+  // a selection of the separate postpartum treatment. Safety classifiers
+  // still receive the original message, including recent childbirth.
+  if(/^(?:产后|產後)\s*[一二两兩三四五六七八九十\d]+\s*(?:年|个月|個月)(?:多|半|左右)?[\s。.!！?？]*$/u.test(String(text||"").normalize("NFKC").trim()))return null;
   return inferConfiguredServiceFromText(text, {
     services: Array.isArray(services) ? services : [],
     serviceAliases: Array.isArray(aliases) ? aliases : [],
