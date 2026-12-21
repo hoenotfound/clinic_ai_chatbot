@@ -1,4 +1,5 @@
 import { withInboxReadTimeout } from "./utils/inboxRefreshPolicy.js";
+import { portalReloadGuards } from "./utils/portalRefreshPolicy.js";
 
 const BASE = "/api";
 
@@ -14,27 +15,31 @@ function clearInboxSnapshotCache() {
 }
 
 async function request(path, options = {}) {
-  const res = await fetch(`${BASE}${path}`, {
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
+  const finish = options.method && !["GET", "HEAD"].includes(options.method.toUpperCase())
+    ? portalReloadGuards.beginWrite() : () => {};
+  try {
+    const res = await fetch(`${BASE}${path}`, {
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      ...options,
+    });
 
-  if (!res.ok) {
-    if (res.status === 401) clearInboxSnapshotCache();
-    const body = await res.json().catch(() => ({}));
-    const error = new Error(body.error || `Request failed (${res.status})`);
-    error.status = res.status;
-    error.code = body.code || null;
-    error.policyBlocked = body.policyBlocked === true;
-    error.diagnosticStatus = body.diagnosticStatus || null;
-    // A changed WhatsApp billing review must reach the template picker without
-    // destroying the selected media, template variables, or user draft.
-    error.billingAdvisory = body.billingAdvisory || null;
-    throw error;
-  }
+    if (!res.ok) {
+      if (res.status === 401) clearInboxSnapshotCache();
+      const body = await res.json().catch(() => ({}));
+      const error = new Error(body.error || `Request failed (${res.status})`);
+      error.status = res.status;
+      error.code = body.code || null;
+      error.policyBlocked = body.policyBlocked === true;
+      error.diagnosticStatus = body.diagnosticStatus || null;
+      // A changed WhatsApp billing review must reach the template picker without
+      // destroying the selected media, template variables, or user draft.
+      error.billingAdvisory = body.billingAdvisory || null;
+      throw error;
+    }
 
-  return res.json();
+    return await res.json();
+  } finally { finish(); }
 }
 
 function inboxRead(path, options = {}) {
@@ -214,7 +219,9 @@ export const api = {
   claimPromotionalBlastRecipient: (payload) =>
     request("/promotional-blast/claim", { method: "POST", body: JSON.stringify(payload) }),
   getWhatsAppTemplateFreeWindowStatus: (contactId) =>
-    inboxRead(`/conversations/${contactId}/whatsapp-template-free-window`, { cache: "no-store" }),
+    inboxRead(`/conversations/${contactId}/whatsapp-template-free-window`, {
+      cache: "no-store", headers: { "Content-Type": "application/json", "X-Portal-Free-Window-Preview": "idle-safe-v1" },
+    }),
   listWhatsAppTemplates: (contactId, { force = false } = {}) =>
     request(
       `/conversations/${contactId}/whatsapp-templates${force ? "?refresh=true" : ""}`

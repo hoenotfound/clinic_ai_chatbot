@@ -3,6 +3,7 @@ const express = require("express");
 const { recordHttp503, recordHttpResponse, instrumentHttpBodyWrites } = require("./utils/outboundPayloadDiagnostics");
 const ingressDiagnostics = require("./services/whatsappWebhookIngressDiagnostics");
 const { createPortalFallback } = require("./utils/portalFallbackGuard");
+const { readPortalBuildVersion, createPortalRefreshController, rejectLegacyFreeWindowPreview } = require("./utils/portalRefresh");
 const cookieSession = require("cookie-session");
 
 const whatsapp = require("./services/whatsappService");
@@ -99,6 +100,8 @@ function createApp({
   assertSenderIngressSafety(process.env);
   const app = express();
   app.disable("x-powered-by");
+  const portalBuildPath = path.join(__dirname, "../portal-frontend/dist");
+  const portalRefresh = createPortalRefreshController({ buildVersion: readPortalBuildVersion(portalBuildPath) });
 
   // Trust only the known proxy hop count. On Render this defaults to one hop,
   // which keeps req.protocol/req.ip correct without trusting arbitrary
@@ -992,9 +995,13 @@ function createApp({
   // bypasses portal sessions and has its own bearer-token guard.
   app.use("/api/ops/readiness", opsReadinessRoutes);
 
+  // Only the explicit administrator action needs a fresh database-backed login check.
+  app.get("/api/portal-version", portalRefresh.status);
+  app.post("/api/portal-version/refresh", requireAuth, portalRefresh.request);
   app.use("/api/auth", authRoutes);
   app.use("/api/promotional-blast", requireAuth,
     require("./routes/promotionalBlast"));
+  app.use("/api/conversations", rejectLegacyFreeWindowPreview);
   app.use("/api/conversations", requireAuth, conversationsRoutes);
   app.use("/api/config", requireAuth, configRoutes);
   app.use("/api/follow-up-activity", requireAuth, followUpActivityRoutes);
@@ -1020,7 +1027,8 @@ function createApp({
   // Keep oversized JSON failures predictable for Meta retries and portal callers.
   app.use(payloadTooLargeErrorHandler);
 
-  const portalBuildPath = path.join(__dirname, "../portal-frontend/dist");
+  // Explicit index requests must not retain the previous bundle across a reload.
+  app.use("/index.html", (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
   app.use(express.static(portalBuildPath));
   // Serve the SPA shell only for known staff routes. Invalid public URLs
   // receive tiny 404/429 responses rather than sending index.html repeatedly.

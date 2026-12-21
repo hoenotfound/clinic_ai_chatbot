@@ -5,6 +5,7 @@ import { AuthProvider, useAuth } from "./context/AuthContext";
 import { BusinessConfigProvider } from "./context/BusinessConfigContext";
 import Layout from "./components/Layout";
 import ScheduledInboxMessages from "./components/ScheduledInboxMessages";
+import PortalRefreshMonitor from "./components/PortalRefreshMonitor";
 import SettingsSectionLayout from "./components/SettingsSectionLayout";
 import Login from "./pages/Login";
 import Inbox from "./pages/Inbox";
@@ -198,6 +199,7 @@ export default function App() {
 
             <Route path="*" element={<DefaultRoute />} />
           </Routes>
+          <PortalRefreshMonitor />
         </BusinessConfigProvider>
       </AuthProvider>
     </BrowserRouter>
