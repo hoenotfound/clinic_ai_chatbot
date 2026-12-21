@@ -2,16 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { usePortalReloadGuard } from "../utils/usePortalReloadGuard.js";
+import { portalReloadGuards } from "../utils/portalRefreshPolicy.js";
 
 async function request(path, options = {}) {
-  const res = await fetch(`/api${path}`, {
-    credentials: "include",
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    ...options,
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
-  return body;
+  const finish = options.method && options.method !== "GET" ? portalReloadGuards.beginWrite() : () => {};
+  try {
+    const res = await fetch(`/api${path}`, {
+      credentials: "include",
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+      ...options,
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
+    return body;
+  } finally { finish(); }
 }
 
 function toLocalInputValue(value) {
@@ -103,6 +108,7 @@ export default function ScheduledInboxMessages() {
   const [editingId, setEditingId] = useState(null);
   const [content, setContent] = useState("");
   const [scheduledFor, setScheduledFor] = useState("");
+  usePortalReloadGuard("scheduled", () => !open && !saving);
 
   const activeItems = useMemo(
     () => items.filter((item) => ["scheduled", "processing"].includes(item.status)),

@@ -63,6 +63,7 @@ function createPortalFallback(portalBuildPath, {
   const indexHtml = path.join(portalBuildPath, "index.html");
   return (req, res) => {
     if (isKnownPortalRoute(req.path)) {
+      res.set("Cache-Control", "no-store");
       return res.sendFile(indexHtml, (err) => {
         if (err && !res.headersSent) {
           res.status(404).type("text/plain").send("Portal not built yet.");
