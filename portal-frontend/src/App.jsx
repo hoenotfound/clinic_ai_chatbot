@@ -131,7 +131,6 @@ export default function App() {
     <BrowserRouter>
       <AuthProvider>
         <BusinessConfigProvider>
-          <PortalRefreshMonitor />
           <Routes>
             <Route path="/login" element={<Login />} />
 
@@ -200,6 +199,7 @@ export default function App() {
 
             <Route path="*" element={<DefaultRoute />} />
           </Routes>
+          <PortalRefreshMonitor />
         </BusinessConfigProvider>
       </AuthProvider>
     </BrowserRouter>
