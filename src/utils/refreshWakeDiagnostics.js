@@ -7,6 +7,7 @@ const nowMinute = () => Math.floor(Date.now() / 60000);
 const rows = new Map();
 const secondaryDueRows = new Map();
 const secondaryReceiptRows = new Map();
+const primaryDiscoveryRows = new Map();
 const STARTED_AT = new Date().toISOString();
 const MAX_KEYS = 512;
 
@@ -151,6 +152,18 @@ function recordSecondaryReceiptDecision(decision, outcome) {
     count("secondary_receipt|"+decision+"|"+outcome,secondaryReceiptRows);
 }
 
+// Track proof-based ordinary scan savings separately from actual sends and
+// secondary hint counters. No per-contact details or new diagnostic reads.
+const PRIMARY_DISCOVERY_DECISIONS = new Set([
+  "scope_probe", "secondary_only_skipped", "mixed_scope_narrowed",
+  "scope_unchanged", "scope_fallback", "global_scan", "scoped_scan",
+]);
+function recordPrimaryDiscoveryDecision(decision) {
+  if (PRIMARY_DISCOVERY_DECISIONS.has(decision)) {
+    try { count("primary_discovery|" + decision, primaryDiscoveryRows); } catch (_) {}
+  }
+}
+
 function snapshotRows(store) {
   const minute = nowMinute();
   const buckets = [...store].map(([key, row]) => {
@@ -171,8 +184,10 @@ function snapshotRows(store) {
 const snapshot = () => snapshotRows(rows);
 const snapshotSecondaryDue = () => ({...snapshotRows(secondaryDueRows),
   receiptDecisions:snapshotRows(secondaryReceiptRows)});
+const snapshotPrimaryDiscovery = () => snapshotRows(primaryDiscoveryRows);
 
 module.exports = { recordWorkerWake, recordPresentationWakeSkip, recordInboxFullList,
   recordInboxRevisionCheck, recordInboxRevisionFallback, recordSseLifecycle,
   recordSecondaryDueDecision, snapshotSecondaryDue, recordSecondaryReceiptDecision,
+  recordPrimaryDiscoveryDecision, snapshotPrimaryDiscovery,
   snapshot, classifyChannel, INBOX_REASONS };
