@@ -10,7 +10,7 @@ const contactsRepo = require("../db/contactsRepo");
 const pipelineRepo = require("../db/pipelineRepo");
 const realtimeEvents = require("../utils/realtimeEvents");
 const { createContactScopedWorker } = require("../utils/contactScopedWorker");
-const { recordWorkerWake, recordPresentationWakeSkip } = require("../utils/refreshWakeDiagnostics");
+const { recordWorkerWake, recordPresentationWakeSkip, recordPrimaryDiscoveryDecision } = require("../utils/refreshWakeDiagnostics");
 const { followUpChangeRequiresWake,
   primaryPipelineChangeRequiresWake } =
   require("../utils/followUpWakePolicy");
@@ -2361,8 +2361,33 @@ async function runAutomatedFollowUps({ now = new Date(), contactIds } = {}) {
       };
     }
 
-    const candidates = await followUpRepo.findCandidates({
-      contactIds,
+    // The ordinary worker handles primary WhatsApp and social channels only.
+    // A secondary-only contact event still needs the independent pricing,
+    // consent and stale-claim lanes below. Never narrow those lanes, nor the
+    // timer's global recovery/actual due sweeps. The persisted sender proof is
+    // fresh for this run only; it cannot authorize a send or change a timer.
+    let ordinaryContactIds = contactIds;
+    if (Array.isArray(contactIds) && contactIds.length &&
+        followUpRepo.primaryDiscoveryScopeEnabled()) {
+      recordPrimaryDiscoveryDecision("scope_probe");
+      try {
+        const scope = await followUpRepo.getOrdinaryFollowUpContactScope(contactIds);
+        const original = new Set(contactIds.map(Number));
+        if (!Array.isArray(scope) || scope.some(id => !original.has(id))) {
+          throw new Error("Ordinary follow-up scope incomplete.");
+        }
+        ordinaryContactIds = scope;
+        recordPrimaryDiscoveryDecision(scope.length === 0 ? "secondary_only_skipped"
+          : scope.length < original.size ? "mixed_scope_narrowed" : "scope_unchanged");
+      } catch {
+        // Missing/uncertain proof must not postpone an ordinary follow-up.
+        recordPrimaryDiscoveryDecision("scope_fallback");
+      }
+    }
+    const skipOrdinaryDiscovery = Array.isArray(ordinaryContactIds) && ordinaryContactIds.length === 0;
+    if (!skipOrdinaryDiscovery) recordPrimaryDiscoveryDecision(contactIds === undefined ? "global_scan" : "scoped_scan");
+    const candidates = skipOrdinaryDiscovery ? [] : await followUpRepo.findCandidates({
+      contactIds: ordinaryContactIds,
       delayMinutes: settings.steps.map((step) => step.delayMinutes),
       timingModes: settings.steps.map((step) => step.timingMode),
       beforeWindowExpiryMinutes: settings.steps.map(
@@ -2401,9 +2426,9 @@ async function runAutomatedFollowUps({ now = new Date(), contactIds } = {}) {
     const consentNextDueAt = await whatsappConsentPromptService.runFinalConsentPrompts(settings, now, {contactIds,pricingPriorityContacts});
 
     const liveSettings = getActiveSettings();
-    const nextDueAt = liveSettings && typeof followUpRepo.getNextCandidateDueAt === "function"
+    const nextDueAt = liveSettings && !skipOrdinaryDiscovery && typeof followUpRepo.getNextCandidateDueAt === "function"
       ? await followUpRepo.getNextCandidateDueAt({
-          contactIds,
+          contactIds: ordinaryContactIds,
           delayMinutes: liveSettings.steps.map((step) => step.delayMinutes),
           timingModes: liveSettings.steps.map((step) => step.timingMode),
           beforeWindowExpiryMinutes: liveSettings.steps.map(

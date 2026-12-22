@@ -156,13 +156,79 @@ function automatedFollowUpConsentSql(alias = "c") {
       AND ${alias}.social_marketing_opt_out_at IS NULL))`;
 }
 
-function primaryFollowUpSenderSql(phoneParam, accountParam) {
-  return `(c.channel <> 'whatsapp' OR c.whatsapp_sender_id IS NULL OR EXISTS (
+function primaryFollowUpSenderSql(phoneParam, accountParam, contactAlias = "c") {
+  if (!/^[a-z][a-z0-9_]*$/i.test(contactAlias)) throw new Error("Invalid follow-up contact alias.");
+  return `(${contactAlias}.channel <> 'whatsapp' OR ${contactAlias}.whatsapp_sender_id IS NULL OR EXISTS (
     SELECT 1 FROM whatsapp_sender_accounts primary_sender
-    WHERE primary_sender.id=c.whatsapp_sender_id
+    WHERE primary_sender.id=${contactAlias}.whatsapp_sender_id
       AND primary_sender.meta_phone_number_id=${phoneParam}::text
       AND primary_sender.meta_account_id=${accountParam}::text
   ))`;
+}
+
+// Use the existing Neutro savings switch, and only when both receiving
+// numbers and accounts are unambiguous. No change to single-number clinics.
+function primaryDiscoveryScopeEnabled(env = process.env) {
+  const ids = [env.WHATSAPP_PHONE_NUMBER_ID, env.WHATSAPP_WABA_ID,
+    env.WHATSAPP_SECONDARY_PHONE_NUMBER_ID, env.WHATSAPP_SECONDARY_WABA_ID];
+  return env.NEUTRO_IDLE_MAINTENANCE_ALIGN_ENABLED === "true" &&
+    env.WHATSAPP_MULTI_NUMBER_READ_ENABLED === "true" &&
+    ids.every(id => typeof id === "string" && /^[0-9]+$/.test(id)) && ids[0] !== ids[2];
+}
+
+// Move the existing ordinary-sender and channel restrictions into the
+// materialized recent-inbound seed too. The original outer restrictions and
+// all eligibility, claim and dispatch checks remain exactly as before.
+function ordinaryFollowUpSeedGuard(phoneParam, accountParam, env = process.env) {
+  if (!primaryDiscoveryScopeEnabled(env)) return "";
+  return `AND EXISTS (
+           SELECT 1 FROM contacts ordinary_seed
+           WHERE ordinary_seed.id=recent.contact_id
+             AND ordinary_seed.channel IN ('whatsapp', 'facebook', 'instagram')
+             AND ${primaryFollowUpSenderSql(phoneParam, accountParam, "ordinary_seed")}
+         )`;
+}
+
+// A contact-scoped wake often belongs to the secondary number. The ordinary
+// primary/social selector cannot send to its separately bound conversation.
+// Establish that fact from existing persisted ownership, not from the event
+// label, recipient number or a cached eligibility decision. Unbound, legacy,
+// missing or ambiguous contacts stay in the original discovery scope.
+async function getOrdinaryFollowUpContactScope(contactIds, { env = process.env, database = pool } = {}) {
+  const original = normalizeContactIds(contactIds);
+  if (original === undefined || !original.length || !primaryDiscoveryScopeEnabled(env)) return original;
+  const result = await database.query(
+    `SELECT DISTINCT c.id AS contact_id
+     FROM contacts c
+     JOIN whatsapp_sender_accounts secondary_sender ON secondary_sender.id=c.whatsapp_sender_id
+     JOIN whatsapp_sender_conversations sc ON sc.contact_id=c.id
+       AND sc.sender_id=secondary_sender.id AND sc.state='bound'
+     WHERE c.id = ANY($1::int[])
+       AND c.channel='whatsapp'
+       AND secondary_sender.state='active'
+       AND secondary_sender.meta_phone_number_id=$2::text
+       AND secondary_sender.meta_account_id=$3::text
+       AND NOT ${primaryFollowUpSenderSql('$4', '$5')}`,
+    [original, env.WHATSAPP_SECONDARY_PHONE_NUMBER_ID, env.WHATSAPP_SECONDARY_WABA_ID,
+      env.WHATSAPP_PHONE_NUMBER_ID, env.WHATSAPP_WABA_ID]
+  );
+  // Only explicit valid matching rows are proof. Invalid results fail back to
+  // the full requested scope, never an empty scope or a broader global scan.
+  if (!Array.isArray(result?.rows)) throw new Error("Ordinary follow-up sender proof unavailable.");
+  const excluded = new Set();
+  const requested = new Set(original);
+  for (const row of result.rows) {
+    const value = row?.contact_id;
+    if (typeof value !== "number" && !(typeof value === "string" && /^[1-9][0-9]*$/.test(value))) {
+      throw new Error("Ordinary follow-up sender proof invalid.");
+    }
+    const id = Number(value);
+    if (!Number.isSafeInteger(id) || !requested.has(id)) {
+      throw new Error("Ordinary follow-up sender proof invalid.");
+    }
+    excluded.add(id);
+  }
+  return original.filter(id => !excluded.has(id));
 }
 
 const MAX_FOLLOW_UP_STEPS = 3;
@@ -280,6 +346,7 @@ async function findCandidates({
        WHERE recent.role = 'user'
          ${contactIds ? 'AND recent.contact_id = ANY($9::int[])' : ''}
          AND recent.created_at > now() - interval '23 hours 50 minutes'
+         ${ordinaryFollowUpSeedGuard('$7', '$8')}
      ), conversation_state AS (
        SELECT
          c.id AS contact_id,
@@ -597,6 +664,7 @@ async function getNextCandidateDueAt({
        WHERE recent.role = 'user'
          ${contactIds ? 'AND recent.contact_id = ANY($8::int[])' : ''}
          AND recent.created_at > now() - interval '23 hours 50 minutes'
+         ${ordinaryFollowUpSeedGuard('$6', '$7')}
      ), conversation_state AS (
        SELECT
          c.id AS contact_id,
@@ -1677,6 +1745,8 @@ async function markStaleClaimsUnconfirmed({ olderThanMinutes, limit = 25 }) {
 module.exports = {
   MAX_FOLLOW_UP_STEPS,
   primaryFollowUpSenderSql,
+  primaryDiscoveryScopeEnabled,
+  getOrdinaryFollowUpContactScope,
   customerFollowUpIntentGuardSql,
   findCandidates,
   getNextCandidateDueAt,
