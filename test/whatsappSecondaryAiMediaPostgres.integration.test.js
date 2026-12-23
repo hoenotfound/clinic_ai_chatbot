@@ -54,6 +54,33 @@ test("migration 095 sender AI image queue enforces business identity and privacy
   // correlated sender-policy projection. This never uses production credentials.
   const media=require('../src/services/whatsappSecondaryAiMediaQueue');
   const policy=require('../src/services/whatsappSecondaryPolicyService');
+  // Validate the scheduler's actual SQL against isolated CI PostgreSQL. A
+  // preparation hold supersedes the older retry, but an ordinary due job
+  // must not conceal a different job's future effective retry or expiry.
+  const deadlineArgs=['neutro_secondary','100000000000002','200000000000002'];
+  const future=(await db.query(`UPDATE whatsapp_sender_ai_media_jobs
+   SET next_attempt_at=NOW()-INTERVAL '1 minute',
+       preparation_retry_not_before=NOW()+INTERVAL '8 minutes',
+       expires_at=NOW()+INTERVAL '30 minutes',media_kind='promotion',solicited_pricing=TRUE
+   WHERE contact_id=$1 RETURNING id,preparation_retry_not_before,expires_at`,[contact])).rows[0];
+  const timestamp=value=>new Date(value).getTime();
+  let deadline=(await db.query(media.RECOVERY_DEADLINE_SQL,deadlineArgs)).rows[0];
+  assert.equal(timestamp(deadline.next_pending_at),timestamp(future.preparation_retry_not_before));
+  assert.equal(timestamp(deadline.next_solicited_at),timestamp(future.preparation_retry_not_before));
+  assert.equal(timestamp(deadline.next_future_pending_at),timestamp(future.preparation_retry_not_before));
+  assert.equal(timestamp(deadline.next_pending_expiry_at),timestamp(future.expires_at));
+  const ordinary=(await db.query(`INSERT INTO whatsapp_sender_ai_media_jobs
+    (sender_id,contact_id,inbound_message_id,sequence_no,media_kind,image_url,next_attempt_at,expires_at)
+    VALUES($1,$2,$3,1,'result','https://example.com/ordinary.jpg',NOW()-INTERVAL '2 minutes',NOW()+INTERVAL '4 minutes')
+    RETURNING id,next_attempt_at,expires_at`,[sender,contact,inbound])).rows[0];
+  deadline=(await db.query(media.RECOVERY_DEADLINE_SQL,deadlineArgs)).rows[0];
+  assert.equal(timestamp(deadline.next_pending_at),timestamp(ordinary.next_attempt_at));
+  assert.equal(timestamp(deadline.next_future_pending_at),timestamp(future.preparation_retry_not_before));
+  assert.equal(timestamp(deadline.next_pending_expiry_at),timestamp(ordinary.expires_at));
+  await db.query('DELETE FROM whatsapp_sender_ai_media_jobs WHERE id=$1',[ordinary.id]);
+  await db.query(`UPDATE whatsapp_sender_ai_media_jobs SET preparation_retry_not_before=NULL,
+   next_attempt_at=NOW(),expires_at=NOW()+INTERVAL '1 hour' WHERE id=$1`,[future.id]);
+
   await db.query('EXPLAIN '+media.stillValidSql({},'TRUE',true),[
    1,'neutro_secondary','100000000000002','200000000000002',new Date(0),'ads_only',new Date(0),
   ]);

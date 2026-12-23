@@ -861,6 +861,10 @@ async function hasPendingWork({database=pool,env=process.env}={}){
 // time (and no later than the hourly orphan-job safety sweep).
 const MEDIA_ACTIVE_CHECK_MS=60*1000;
 const MEDIA_IDLE_CHECK_MS=60*60*1000;
+const MEDIA_BLOCKED_CHECK_MAX_MS=10*60*1000;
+// A preparation hold is a second durable retry deadline in READY/claim SQL.
+// PostgreSQL GREATEST ignores NULL, so ordinary retries keep their original time.
+const EFFECTIVE_RETRY_AT_SQL=`GREATEST(job.next_attempt_at,job.preparation_retry_not_before)`;
 const MALAYSIA_UTC_OFFSET_MS=8*60*60*1000;
 const RECOVERY_DEADLINE_SQL=`
  SELECT COALESCE(BOOL_OR(job.state='claimed'),FALSE) AS has_claimed,
@@ -870,7 +874,7 @@ const RECOVERY_DEADLINE_SQL=`
         COALESCE(BOOL_OR(job.state='pending' AND job.expires_at>NOW()
           AND job.media_kind='promotion' AND job.solicited_pricing=TRUE),FALSE)
           AS has_solicited_pending,
-        MIN(job.next_attempt_at) FILTER(
+        MIN(${EFFECTIVE_RETRY_AT_SQL}) FILTER(
           WHERE job.state='pending' AND job.expires_at>NOW()
             AND job.media_kind='promotion' AND job.solicited_pricing=TRUE
         ) AS next_solicited_at,
@@ -880,16 +884,23 @@ const RECOVERY_DEADLINE_SQL=`
           AND job.created_at BETWEEN inbound.created_at
             AND inbound.created_at+INTERVAL '5 minutes'),FALSE)
           AS has_direct_result_pending,
-        MIN(job.next_attempt_at) FILTER(
+        MIN(${EFFECTIVE_RETRY_AT_SQL}) FILTER(
           WHERE job.state='pending' AND job.expires_at>NOW()
             AND job.media_kind='result' AND inbound.whatsapp_message_id IS NOT NULL
             AND inbound.created_at BETWEEN NOW()-INTERVAL '2 hours' AND NOW()
             AND job.created_at BETWEEN inbound.created_at
               AND inbound.created_at+INTERVAL '5 minutes'
         ) AS next_direct_result_at,
-        MIN(job.next_attempt_at) FILTER(
+        MIN(${EFFECTIVE_RETRY_AT_SQL}) FILTER(
           WHERE job.state='pending' AND job.expires_at>NOW()
-        ) AS next_pending_at
+        ) AS next_pending_at,
+        MIN(${EFFECTIVE_RETRY_AT_SQL}) FILTER(
+          WHERE job.state='pending' AND job.expires_at>NOW()
+            AND ${EFFECTIVE_RETRY_AT_SQL}>NOW()
+        ) AS next_future_pending_at,
+        MIN(job.expires_at) FILTER(
+          WHERE job.state='pending' AND job.expires_at>NOW()
+        ) AS next_pending_expiry_at
  FROM whatsapp_sender_ai_media_jobs job
  JOIN whatsapp_sender_accounts sender ON sender.id=job.sender_id
  LEFT JOIN messages inbound ON inbound.id=job.inbound_message_id
@@ -935,10 +946,12 @@ function nextMediaRecoveryDelay(state,nowMs=Date.now(),env=process.env){
    // or for the existing hourly orphan recovery, whichever comes first.
    return Math.max(1000,Math.min(MEDIA_IDLE_CHECK_MS,opening-nowMs));
  }
- // Preserve immediate enqueue/receipt wakes and due retries during allowed
- // hours. When a job is blocked despite being due, retain the minute backstop.
+ // Due work defaults to the minute backstop. Only the worker, after a
+ // successful empty selection, may lengthen that check.
+ const expiryAt=state.next_pending_expiry_at==null?Infinity:new Date(state.next_pending_expiry_at).getTime();
+ if(Number.isNaN(expiryAt))throw Error("Pending media expiry deadline unavailable; retry shortly");
  return Math.min(MEDIA_IDLE_CHECK_MS,
-   Math.max(MEDIA_ACTIVE_CHECK_MS,nextAt-nowMs));
+   Math.max(MEDIA_ACTIVE_CHECK_MS,Math.min(nextAt,expiryAt)-nowMs));
 }
 async function readMediaRecoveryDelay({database=pool,env=process.env,nowMs=Date.now()}={}){
  if(!enabled(env))return MEDIA_IDLE_CHECK_MS;
@@ -953,6 +966,35 @@ async function readMediaRecoveryState({database=pool,env=process.env}={}){
  return result.rows?.[0];
 }
 
+function pendingDeadlineIsDue(state,nowMs){
+ return state?.has_pending===true && state.next_pending_at!=null &&
+   new Date(state.next_pending_at).getTime()<=nowMs;
+}
+
+// A broad pending deadline is not proof that READY can select a send (e.g.
+// sequence, attention or sender-binding gates). Back off only repeated
+// successful scheduled sweeps that actually selected zero ready jobs.
+// Look at both snapshots: a future retry or expiry crossing the sweep must
+// not disappear from the scheduling bound. Unknown snapshots fail safe.
+function blockedMediaRecoveryDelay(before,after,nowMs,streak,normalDelay){
+ if(!streak || normalDelay!==MEDIA_ACTIVE_CHECK_MS ||
+    new Date(nowMs+MALAYSIA_UTC_OFFSET_MS).getUTCHours()<7 ||
+    ![before,after].every(state=>state?.has_claimed===false &&
+      state.has_pending_jobs===true && pendingDeadlineIsDue(state,nowMs)))
+   return normalDelay;
+ let delay=Math.min(MEDIA_BLOCKED_CHECK_MAX_MS,MEDIA_ACTIVE_CHECK_MS*2**streak);
+ for(const state of [before,after]){
+   for(const field of ["next_future_pending_at","next_pending_expiry_at"]){
+     const value=state[field];
+     if(value===null)continue;
+     const deadline=new Date(value).getTime();
+     if(value===undefined || !Number.isFinite(deadline))return normalDelay;
+     delay=Math.min(delay,Math.max(MEDIA_ACTIVE_CHECK_MS,deadline-nowMs));
+   }
+ }
+ return delay;
+}
+
 function wake(trigger){
  const reason=trigger==="enqueue"||trigger==="receipt"?trigger:"wake";
  return worker?.wake(0,reason)===true;
@@ -960,20 +1002,23 @@ function wake(trigger){
 function start({env=process.env,run=runOnce,database=pool,...clock}={}){
  if(!enabled(env)||worker)return false;
  let historicalAuditPending=true;
+ let blockedEmptyStreak=0;
  worker=createAdaptiveWorkerTimer({
    ...clock,
    label:"Secondary WhatsApp AI media recovery",
    includeRunTrigger:true,
    errorRetryDelayMs:MEDIA_ACTIVE_CHECK_MS,
    run:async({trigger})=>{
+     // Explicit enqueue/receipt wakes and retries after errors restart the
+     // normal cadence, even if the previous sweep had been backed off.
+     if(trigger!=="scheduled")blockedEmptyStreak=0;
      const recoveryState=await readMediaRecoveryState({env,database});
      // Missing state is a failed read, never proof that the queue is empty.
      if(typeof recoveryState?.has_claimed!=="boolean" ||
         typeof recoveryState?.has_pending_jobs!=="boolean")
        throw Error("Media recovery queue state unavailable; retry shortly");
      const hasJobs=recoveryState.has_claimed||recoveryState.has_pending_jobs;
-     const pendingDeadlineDue=recoveryState.has_pending && recoveryState.next_pending_at!=null
-       && new Date(recoveryState.next_pending_at).getTime()<=(clock.now||Date.now)();
+     const pendingDeadlineDue=pendingDeadlineIsDue(recoveryState,(clock.now||Date.now)());
      let readyJobs=recoveryState.has_pending_jobs?null:0;
      const outcome=hasJobs?await run({env,database,recoveryState,
        onReadyJobs:count=>{readyJobs=count;},
@@ -990,9 +1035,19 @@ function start({env=process.env,run=runOnce,database=pool,...clock}={}){
      // An empty queue needs one read instead of cleanup, selection and another
      // deadline read. Enqueues/receipts during this await retain their wake in
      // the adaptive timer; the hourly orphan sweep remains as a backstop.
-     const nextDelayMs=hasJobs?await readMediaRecoveryDelay({
-       env,database,nowMs:(clock.now||Date.now)(),
-     }):nextMediaRecoveryDelay(recoveryState,(clock.now||Date.now)(),env);
+     const nextState=hasJobs?await readMediaRecoveryState({env,database}):recoveryState;
+     const nowMs=(clock.now||Date.now)();
+     const normalDelay=nextMediaRecoveryDelay(nextState,nowMs,env);
+     const blockedEmpty=trigger==="scheduled" && pendingDeadlineDue &&
+       recoveryState.has_claimed===false && nextState.has_claimed===false &&
+       recoveryState.has_pending_jobs===true && nextState.has_pending_jobs===true &&
+       readyJobs===0 && outcome?.accepted===0 && outcome?.pending===0 &&
+       pendingDeadlineIsDue(nextState,nowMs) &&
+       normalDelay===MEDIA_ACTIVE_CHECK_MS &&
+       new Date(nowMs+MALAYSIA_UTC_OFFSET_MS).getUTCHours()>=7;
+     blockedEmptyStreak=blockedEmpty?Math.min(4,blockedEmptyStreak+1):0;
+     const nextDelayMs=blockedMediaRecoveryDelay(recoveryState,nextState,nowMs,
+       blockedEmptyStreak,normalDelay);
      try{
        (clock.logger||console).info?.("[Secondary media recovery run]",JSON.stringify({
          trigger,
@@ -1002,6 +1057,8 @@ function start({env=process.env,run=runOnce,database=pool,...clock}={}){
          pendingDeadlineDue,
          readyJobs,
          accepted:outcome?.accepted??0,
+         blockedEmptyStreak,
+         blockedEmptyBackoffMs:Math.max(0,nextDelayMs-normalDelay),
          nextDelayMs,
        }));
      }catch(_){/* Diagnostics must not change scheduling. */}
