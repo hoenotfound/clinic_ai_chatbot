@@ -17,6 +17,7 @@ const MAX_SESSION_AGE_MS = 3 * 60 * 60 * 1000;
 // model classifies the turn as pricing.
 function isExplicitNormalPriceQuestion(text) {
   const value=String(text||"").normalize("NFKC").trim();
+  if(/^(?:请问)?(?:之后|之後|后续|後續)(?:的)?(?:价格|價錢|价钱|收费)(?:是)?(?:多少|多少錢|多少钱|呢)[?？。 ]*$/u.test(value))return true;
   const normal=/(?:\b(?:normal|regular|standard|original|usual)\s+(?:session\s+)?(?:price|rate|fee)\b|(?:正常|原|正)[价價](?:格)?|\bharga\s+(?:asal|biasa|normal)\b)/iu;
   // Evaluate the clause containing the regular-rate label. A question about
   // discounts elsewhere in the message does not make a price objection a
@@ -46,9 +47,22 @@ function configuredRegularRate(service) {
 // resolver. This is text-only: a regular question never licenses trial media.
 // A missing/conflicting rate is a business-information review, not takeover.
 function resolveRegularPriceReply({customerText,conversationHistory=[],services=[],serviceAliases=[],
-  approvedDecision=null,staffPriceConflict=false,draft="",language="zh",now=Date.now()}={}) {
+  promotions=[],approvedDecision=null,staffPriceConflict=false,draft="",language="zh",now=Date.now()}={}) {
   if(!isExplicitNormalPriceQuestion(customerText)||hasClinicalMediaRisk(customerText))return null;
-  const context=resolveRepeatVisitPriceReply({customerText,conversationHistory,services,serviceAliases,
+  // The exact trial caption names a complimentary moxa gift. It does not
+  // change the customer-selected treatment into a second paid service.
+  const trial=require("./neutroPriceContinuity").pulseTrial(promotions,now);
+  const history=trial?conversationHistory.map(t=>{
+    if(t.role!=="assistant"||!t.pricingDeliveredBotMessage||isVerifiedStaffTurn(t))return t;
+    const copy=pricingMessageText(t).trim();
+    if(copy===trial.caption.trim())return {...t,pricingCreatedAtMs:t.pricingCreatedAtMs,content:"脉冲波调理 First Trial RM"+trial.pricing.offer};
+    // The clinic introduction lists postpartum posture as a concern.
+    // Preserve separate postpartum treatment offers as conflicting evidence.
+    if(copy.includes("脉冲波调理")&&copy.includes("产后体态护理及日常养生")&&!/配套|套餐|另外|RM/i.test(copy))
+      return {...t,pricingCreatedAtMs:t.pricingCreatedAtMs,content:copy.replace(/产后体态护理/gu,"体态护理")};
+    return t;
+  }):conversationHistory;
+  const context=resolveRepeatVisitPriceReply({customerText,conversationHistory:history,services,serviceAliases,
     language,now,modelPricingStage:"subsequent_session",allowDirectNamedService:true});
   const candidates=serviceCandidates(services,serviceAliases);
   const named=[...new Set(findServicesInText(customerText,candidates))].filter(name=>!NON_TREATMENT_ANCHOR_PATTERN.test(name));
@@ -61,6 +75,11 @@ function resolveRegularPriceReply({customerText,conversationHistory=[],services=
   const verifiedIdentity=Boolean(service && (approvedDecision?.treatment===treatment || context?.treatment===treatment));
   let rate=!staffPriceConflict&&!scoped&&verifiedIdentity&&approvedDecision?.pendingClinicalContinuation!==true&&
     approvedDecision?.clinicalHistory!==true?configuredRegularRate(service):null;
+  if(!rate&&!service?.priceRange&&treatment==="脉冲波调理"&&verifiedIdentity&&!staffPriceConflict&&!scoped&&
+     !approvedDecision?.pendingClinicalContinuation&&!approvedDecision?.clinicalHistory){
+    const normal=trial?.pricing.normal;
+    if(Number.isSafeInteger(normal)&&normal>trial.pricing.offer&&normal<=999999)rate="RM"+normal;
+  }
   // A recent human quote for this same treatment is authoritative evidence
   // of a potential conflict even if the model marked "subsequent_session".
   if(rate){

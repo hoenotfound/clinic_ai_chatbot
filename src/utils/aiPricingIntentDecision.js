@@ -779,7 +779,7 @@ function isolatedVerifiedAmountQuestion(text) {
 }
 function resolveEngagedSingleServiceContext({customerText,conversationHistory=[],services=[],serviceAliases=[],promotions=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}) {
   const current=String(customerText||"").trim();
-  if(!isolatedVerifiedAmountQuestion(current) || hasClinicalMediaRisk(current) ||
+  if((!isolatedVerifiedAmountQuestion(current) && !require("./neutroPriceContinuity").recoveryQuestion(current)) || hasClinicalMediaRisk(current) ||
      isPurePriceObjection(current) || REFUSAL.test(current) || RESET.test(current) ||
      SPECIFIC_ADMIN_FEE.test(current) || hasFuturePromotionPermissionWithoutPrice(current) ||
      isComplimentaryAssessmentFeeQuestion(current,complimentaryAssessmentExperienceEnabled,conversationHistory) ||
@@ -787,7 +787,6 @@ function resolveEngagedSingleServiceContext({customerText,conversationHistory=[]
   const turns=Array.isArray(conversationHistory)?conversationHistory:[];
   if(turns.at(-1)?.role!=="user" || pricingMessageText(turns.at(-1)).trim()!==current)return null;
   const candidates=serviceCandidates(services,serviceAliases);
-  if(findServicesInText(current,candidates).length)return null;
   const end=turns.length-1;
   const routineService=require("./complimentaryAssessmentExperience").verifiedRoutineAssessmentPriceService({
     customerText:current,conversationHistory:turns,services,serviceAliases,
@@ -802,6 +801,10 @@ function resolveEngagedSingleServiceContext({customerText,conversationHistory=[]
       (options.length>1&&findMentionedPromotionPackages(options,pricingMessageText(t)).length>0))))return null;
     return Object.freeze({treatment,clinicalHistory,packageCount:options.length});
   };
+  const delivered=require("./neutroPriceContinuity").deliveredPriceContext({
+    customerText:current,conversationHistory:turns,services,serviceAliases,promotions,now});
+  if(delivered)return contextFor(delivered);
+  if(!isolatedVerifiedAmountQuestion(current)||findServicesInText(current,candidates).length)return null;
   if(routineService)return contextFor(routineService);
   // At most three hours and the most recent 30 trusted messages.
   const floor=Math.max(0,end-29);
@@ -1525,6 +1528,10 @@ function hasConflictingStaffPrice({treatment,conversationHistory=[],services=[],
     if (!/\b(?:RM|MYR)\s*\d/iu.test(content.normalize("NFKC"))) continue;
     const active=getActivePromotions(promotions,new Date(now))
       .filter(p=>p.linkedService===treatment && p.sendOnPriceQuery===true);
+    if(treatment==="脉冲波调理" && names.includes(treatment)){
+      const {matchingTrialImage,pulseTrial}=require("./neutroPriceContinuity");
+      if(matchingTrialImage(turn,pulseTrial(promotions,now)))continue;
+    }
     if (!verified?.length || active.length!==1 || names.length>1) return true;
     const options=promotionPackages(active[0]);
     const matches=(copy,option)=>{
