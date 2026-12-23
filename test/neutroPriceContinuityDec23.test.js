@@ -103,11 +103,69 @@ test("price-only model handoff after an automated invitation needs live AI owner
    resolveEngagedSingleServicePrice,resolveApprovedPricingAssessment,hasConflictingStaffPrice,
    readRoutineReviewEvidence:async()=>({pendingClinicalReview:false}),replyOverrideAudit:{note(){}},
    priceQuery:false,packageQuery:false,details:null,serviceQuery:false,serviceQuerySource:null,...overrides});
- assert.equal((await run()).engagedPriceCandidate?.treatment,face);
+ for(const text of ["Price?","How much?","Price please?","价格是多少","请问多少钱？","Harga?","Berapa harga?"]){
+   const commercialHistory=[...a.conversationHistory.slice(0,-1),{...a.conversationHistory.at(-1),content:text}];
+   const result=await run({text,commercialHistory});
+   assert.equal(result.flagged,false,text);
+   assert.equal(result.engagedPriceCandidate?.treatment,face,text);
+ }
+ for(const text of ["I need staff","Stop","How much and is it safe during pregnancy?","Price too high","多少钱？我要预约"]){
+   const commercialHistory=[...a.conversationHistory.slice(0,-1),{...a.conversationHistory.at(-1),content:text}];
+   assert.equal((await run({text,commercialHistory})).flagged,true,text);
+ }
+ const risk={role:"user",content:"我怀孕了，能做吗？",pricingCreatedAtMs:now-22*3600000};
+ assert.equal((await run({commercialHistory:[risk,...a.conversationHistory]})).flagged,true);
  for(const opts of [{contact:{mode:"human"}},{keywordReason:"handoff"},{contact:{mode:"ai",needs_attention:true}},
    {readRoutineReviewEvidence:async()=>null},{readRoutineReviewEvidence:async()=>({pendingClinicalReview:true})}]){
    const result=await run(opts);
    assert.equal(result.flagged,true);
    assert.equal(result.engagedPriceCandidate,null);
+ }
+});
+
+test("a delivered treatment menu cannot clear earlier clinical evidence or authorize graphics",()=>{
+ const {finalizePricingMediaAuthority}=require("../src/utils/finalPricingMediaAuthority");
+ for(const concern of ["我怀孕了，能做吗？","我刚刚做完手术，伤口还没好"]){
+   const a=input(concern,bot("3D 小颜术 (Manual Facial Contouring) and 9D"),"manual facial contour price?");
+   const approvedDecision=check(a,face);
+   assert.equal(approvedDecision.clinicalHistory,true);
+   const plan=finalizePricingMediaAuthority({...a,approvedDecision,authorityRequired:true,
+     reply:"The current 3D + 9D combination offer is RM488 for both treatments together 😊"});
+   assert.equal(plan.reason,"clinical_history_price_text_only");
+   assert.equal(plan.solicitedPricing,false);
+ }
+});
+
+test("verified translated trial captions preserve the Pulse Wave regular rate",()=>{
+ const en="Pulse Wave First Trial RM388 with complimentary moxibustion";
+ const ms="Pulse Wave RM388 dengan moxibustion percuma";
+ const localized={...trial,mediaTranslations:{en:{caption:en},ms}};
+ for(const [caption,language,question] of [[en,"en","Normal price how much"],[ms,"ms","Berapa harga biasa?"],[trial.caption,"zh","之后的价格是多少"]]){
+   const a=input("我想了解黄金脉冲技术",bot("脉冲波调理 First Trial RM388"),bot(caption),question);
+   const reply=resolveRegularPriceReply({...a,language,promotions:[localized]});
+   assert.equal(reply?.mode,"regular_quote",language);
+   assert.match(reply.reply,/RM688/);
+   assert.doesNotMatch(reply.reply,/RM388/);
+   const conflict={...localized,mediaTranslations:{en:{caption:"Pulse Wave First Trial RM399"}}};
+   assert.equal(resolveRegularPriceReply({...a,language,promotions:[conflict]}).mode,"information_review");
+ }
+});
+
+test("joint pricing and duration recognise the same two clauses throughout recovery",()=>{
+ const {recoveryQuestion}=require("../src/utils/neutroPriceContinuity");
+ for(const [q,language,expected] of [["多少钱？大概需要多少时间？","zh",/2小时30分钟/],
+   ["多少钱呢？大概需要多少时间完成？","zh",/2小时30分钟/],
+   ["How much and how long?","en",/2 hours 30 minutes/],
+   ["Berapa harga dan berapa lama?","ms",/2 jam 30 minit/]]){
+   const a=input("是的，9D和3D都有兴趣",bot("3D 和 9D"),"可以同时进行？",bot("9D + 3D 组合限时优惠"),q);
+   const decision=check(a,combo);
+   const duration=verifiedPriceDurationContext({...a,decision,language});
+   assert.match(duration?.durationAnswer||"",expected,q);
+   const answer=ensureVerifiedPriceReply({...a,language,reply:combo,treatment:combo,pricingDecision:decision,
+     priceRequested:true,priceOnlyResponse:true,aiFirstReplyAuthority:true});
+   assert.match(answer.reply,expected,q);
+ }
+ for(const q of ["多少钱？多久见效？","多少钱？恢复需要多少时间？","How much and how long and where?","How long to recover?"]){
+   assert.equal(recoveryQuestion(q),false,q);
  }
 });

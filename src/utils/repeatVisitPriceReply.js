@@ -51,11 +51,12 @@ function resolveRegularPriceReply({customerText,conversationHistory=[],services=
   if(!isExplicitNormalPriceQuestion(customerText)||hasClinicalMediaRisk(customerText))return null;
   // The exact trial caption names a complimentary moxa gift. It does not
   // change the customer-selected treatment into a second paid service.
-  const trial=require("./neutroPriceContinuity").pulseTrial(promotions,now);
+  const {pulseTrial,matchesTrialCaption}=require("./neutroPriceContinuity");
+  const trial=pulseTrial(promotions,now);
   const history=trial?conversationHistory.map(t=>{
     if(t.role!=="assistant"||!t.pricingDeliveredBotMessage||isVerifiedStaffTurn(t))return t;
     const copy=pricingMessageText(t).trim();
-    if(copy===trial.caption.trim())return {...t,pricingCreatedAtMs:t.pricingCreatedAtMs,content:"脉冲波调理 First Trial RM"+trial.pricing.offer};
+    if(matchesTrialCaption(copy,trial))return {...t,pricingCreatedAtMs:t.pricingCreatedAtMs,content:"脉冲波调理 First Trial RM"+trial.pricing.offer};
     // The clinic introduction lists postpartum posture as a concern.
     // Preserve separate postpartum treatment offers as conflicting evidence.
     if(copy.includes("脉冲波调理")&&copy.includes("产后体态护理及日常养生")&&!/配套|套餐|另外|RM/i.test(copy))

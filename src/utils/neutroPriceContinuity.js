@@ -4,17 +4,33 @@ const {pricingMessageText,isVerifiedStaffTurn}=require("./priceFollowUpContext")
 const {serviceCandidates,findServicesInText}=require("./conversationPromptContext");
 const {hasClinicalMediaRisk}=require("./aiReviewPolicy");
 const {getActivePromotions}=require("./activePromotion");
-const {verifiedSharedFacialOffer,verifiedPricesForService}=require("./verifiedPriceReply");
+const {isGenericEnglishAmountQuestion,isGenericChineseFeeQuestion,hasExplicitPriceRequest}=require("./customerEnquiryEvidence");
+const {splitPriceDurationQuestion,verifiedSharedFacialOffer,verifiedPricesForService}=require("./verifiedPriceReply");
 
 const facial="3D 小颜术", combo="3D + 9D 组合", pelvic="骨盆调理", pulse="脉冲波调理";
 const facialSelection=/^(?:how much (?:is |for )?)?(?:3d )?manual facial contour(?:ing)?(?: price| cost)?[?!. ]*$/iu;
-const priceDuration=/^(?:请问)?多少钱(?:呢)?[？?，, ]+(?:大概)?(?:需要|要)?(?:多少时间|多久)(?:完成)?[？?。 ]*$/u;
 const treatmentAmount=/^how much per treatment[ ?.]*$/iu;
-const barePrice=/^(?:price|价格是多少|价钱是多少|多少钱|什么价格|价格|how much|harga)[ ?？。!！]*$/iu;
+function barePriceQuestion(text){
+  const value=String(text||"").normalize("NFKC").trim();
+  return hasExplicitPriceRequest(value)&&(
+    isGenericEnglishAmountQuestion(value)||isGenericChineseFeeQuestion(value)||
+    /^(?:price|how much|(?:berapa\s+)?harga(?:\s+berapa)?|(?:请问|請問)?(?:多少钱|多少錢|价格|價錢|价钱|價格)(?:是多少|呢)?)[ ?。!]*$/iu.test(value));
+}
 
 function recoveryQuestion(text){
-  return [facialSelection,priceDuration,treatmentAmount,barePrice].some(re=>re.test(text.trim())) &&
-    /(?:\b(?:how much|price|cost|harga)\b|多少钱|价格|价钱)/iu.test(text);
+  const value=String(text||"").trim();
+  return barePriceQuestion(value)||treatmentAmount.test(value)||
+    (facialSelection.test(value)&&/\b(?:how much|price|cost)\b/iu.test(value))||
+    Boolean(splitPriceDurationQuestion(value));
+}
+
+// Check the whole supplied history before a delivered menu can end the
+// backwards search. Only the exact joint-session logistics question is exempt.
+function clinicalPriceHistory(turns){
+  return turns.some(turn=>{
+    const value=pricingMessageText(turn).trim();
+    return turn.role==="user"&&hasClinicalMediaRisk(value)&&!/^可以同时进行[?？ ]*$/u.test(value);
+  });
 }
 
 // Only bridge known customer questions with delivered, same-topic replies.
@@ -60,12 +76,12 @@ function deliveredPriceContext({customerText,conversationHistory:turns,services,
     const both=onlyFace&&/(?:9D.{0,5}3D|3D.{0,5}9D)/iu.test(value)&&/都有兴趣|都想了解/u.test(value);
     const target=both?combo:topics.length===1?topics[0]:null;
     if(!(onlyFace||target===pelvic)||!target||!services.some(s=>s.name===target))return null;
-    if(priceDuration.test(q)&&(!both||!shared.durationMinutes))return null;
+    if(splitPriceDurationQuestion(q)&&(!both||!shared.durationMinutes))return null;
     if(treatmentAmount.test(q)&&target!==pelvic)return null;
     if(!both&&!/^(?:hi[~～,， ]*)?(?:我对|想了解|我想了解|我有兴趣了解)/iu.test(value))return null;
     if(followUp){
       const sameTopic=delivered.some(t=>t.pricingDeliveredAssessmentFollowUp&&names(pricingMessageText(t)).includes(target));
-      if(!sameTopic||!onlyFace||!barePrice.test(q)||history.length-i-2!==delivered.length)return null;
+      if(!sameTopic||!onlyFace||!barePriceQuestion(q)||history.length-i-2!==delivered.length)return null;
     }
     let confirmed=false;
     for(const reply of delivered){
@@ -95,10 +111,16 @@ function pulseTrial(promotions,now){
   if(prices?.length!==1||prices[0].price!=="RM"+p.pricing.offer||prices[0].sessionsIncluded>1)return null;
   return p;
 }
+function matchesTrialCaption(value,p){
+  if(!p)return false;
+  const clean=s=>String(s||"").trim().replace(/\r\n/gu,"\n");
+  const copy=clean(value);
+  return Boolean(copy)&&[p.caption,...Object.values(p.mediaTranslations||{}).map(x=>x?.caption||x)]
+    .some(caption=>typeof caption==="string"&&clean(caption)===copy);
+}
 function matchingTrialImage(turn,p){
   if(!p||!turn?.pricingDeliveredStaffImage||!isVerifiedStaffTurn(turn))return false;
-  const clean=s=>String(s||"").replace(/^\[Verified STAFF message\]\s*/u,"").replace(/\s+/gu,"");
-  return clean(pricingMessageText(turn))===clean(p.caption);
+  return matchesTrialCaption(pricingMessageText(turn).replace(/^\[Verified STAFF message\]\s*/u,""),p);
 }
 
 
@@ -129,4 +151,4 @@ function trialQuantityReply({customerText,conversationHistory=[],promotions=[],s
   }
   return null;
 }
-module.exports={deliveredPriceContext,recoveryQuestion,pulseTrial,matchingTrialImage,trialQuantityReply};
+module.exports={matchesTrialCaption,clinicalPriceHistory,barePriceQuestion,deliveredPriceContext,recoveryQuestion,pulseTrial,matchingTrialImage,trialQuantityReply};

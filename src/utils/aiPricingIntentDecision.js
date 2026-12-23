@@ -803,7 +803,7 @@ function resolveEngagedSingleServiceContext({customerText,conversationHistory=[]
   };
   const delivered=require("./neutroPriceContinuity").deliveredPriceContext({
     customerText:current,conversationHistory:turns,services,serviceAliases,promotions,now});
-  if(delivered)return contextFor(delivered);
+  if(delivered)return contextFor(delivered,require("./neutroPriceContinuity").clinicalPriceHistory(turns));
   if(!isolatedVerifiedAmountQuestion(current)||findServicesInText(current,candidates).length)return null;
   if(routineService)return contextFor(routineService);
   // At most three hours and the most recent 30 trusted messages.

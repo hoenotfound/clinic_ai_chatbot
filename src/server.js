@@ -2705,7 +2705,8 @@ async function processIncomingMessage(
     const continuity=aiPricingEnabled && require("./utils/neutroPriceContinuity");
     const modelOnlyPriceHandoff=aiPricingEnabled&&flagged&&!reviewRequired&&!clinicalAcknowledgement&&!acceptedStaffOffer&&
       !languageReviewRequired&&!contact.needs_attention&&contact.mode==="ai"&&modelPricingIntent?.structured===true&&
-      modelPricingIntent.outcome==="needs_human"&&/^price[ ?]*$/iu.test(text.trim())&&
+      modelPricingIntent.outcome==="needs_human"&&continuity.barePriceQuestion(text)&&
+      !continuity.clinicalPriceHistory(commercialHistory)&&
       commercialHistory.some(t=>t.pricingDeliveredAssessmentFollowUp===true);
     const engagedPriceEligible = aiPricingEnabled && clinicConfig.businessType === "tcm_clinic" &&
       /^neutro\s+sense\b/iu.test(String(clinicConfig.businessName || clinicConfig.clinicName || "")) &&
@@ -2741,7 +2742,7 @@ async function processIncomingMessage(
         serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,resultMedia:clinicConfig.resultMedia,
         complimentaryAssessmentExperienceEnabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true});
       if (typeof evidence?.pendingClinicalReview==="boolean" && proof.decision &&
-          (!modelOnlyPriceHandoff||(!evidence.pendingClinicalReview&&continuity.deliveredPriceContext({
+          (!modelOnlyPriceHandoff||(!evidence.pendingClinicalReview&&!proof.decision.clinicalHistory&&continuity.deliveredPriceContext({
             customerText:text,conversationHistory:engagedPriceHistory,services:clinicConfig.services,
             serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,now:Date.now()})===proof.decision.treatment)) &&
           !hasConflictingStaffPrice({treatment:proof.decision.treatment,conversationHistory:engagedPriceHistory,
