@@ -1188,7 +1188,7 @@ test("actual server final wording boundary holds backend output and never bypass
   ]:contextualGoal?[
     turn("user",contextualGoal.interest,120),
     turn("assistant",contextualGoal.question,90),
-    turn("assistant",contextualGoal.caption,80,{verifiedOutboundImageUrl:"/api/config/result-media/image/102"}),
+    turn("assistant",contextualGoal.caption,80,contextualGoal.missingMediaProof?{}:{verifiedOutboundImageUrl:"/api/config/result-media/image/102"}),
     ...(contextualGoal.caption2?[turn("assistant",contextualGoal.caption2,79,{verifiedOutboundImageUrl:"/api/config/result-media/image/103"})]:[]),
     turn("user",currentText,0)
   ]:ambiguousPriceCase?[turn("user",currentText,0)]:closedTurn?[turn("assistant","Hi, no worries at all if Melaka is a bit far for you right now 😊 If you happen to visit PJ or have any questions about 3D 小颜术 in the future, feel free to drop us a message anytime!",19),turn("user","Ok",0)]:[{role:"user",content:"How much?"}];
@@ -1510,6 +1510,27 @@ test("actual server final wording boundary holds backend output and never bypass
      const blocked=await run({...priceArgs,regenerate:{structured:true,outcome:"normal",details:{},...bad}});
      assert.match(blocked.result.reply,/Which treatment.*price and details/u);
      assert.equal(blocked.ctx.priceQuery,false);
+    }
+  }
+ // Dec 20: a customer reports back discomfort after result pictures.
+ // The production trace rejected an unverified free claim, then held text.
+ // Simulate that failure without claiming to know the private original draft.
+ const symptom={language:"zh",customerText:"我的腰会腰酸背痛",interest:"我想了解骨盆调理",
+   question:"你目前比较困扰的是小腹凸、腰髋紧，还是体态不平衡呢？",
+   caption:"再给你看一个护理后的 Before & After 😊",badDraft:"骨盆调理是免费的哦。",missingMediaProof:true};
+ const symptomArgs={contextualGoal:symptom,customerText:symptom.customerText,language:"zh",senderId:2,durableJob:true};
+ const clarification="明白哦，请问这种情况是偶尔出现，还是经常出现呢？";
+ const modelQuestion="了解了。请问您这种情况是偶尔出现还是经常出现呢？";
+ for(const mode of ["observe","enabled"]){
+   const recovered=await run({...symptomArgs,mode,regenerate:{structured:true,outcome:"normal",text:modelQuestion,details:{}}});
+   assert.equal(recovered.result.reply,modelQuestion);assert.equal(recovered.calls,1);assert.equal(recovered.reviews,0);assert.equal(recovered.ctx.serviceQuery,false);
+   for(const variant of [{},{correctionExhausted:true},{regenerate:{structured:true,outcome:"normal",text:"骨盆调理是免费的哦。",details:{}}}]){
+     const safe=await run({...symptomArgs,mode,...variant});
+     assert.equal(safe.result.reply,clarification);assert.equal(safe.reviews,0);assert.equal(safe.retryCode,undefined);assert.equal(safe.ctx.serviceQuery,false);
+   }
+   for(const veto of [{pendingClinical:true},{unsafe:true},{clinical:true},{takeover:true},{actualAppointment:true}]){
+     const held=await run({...symptomArgs,mode,...veto});
+     assert.equal(held.result.reply,undefined,JSON.stringify(veto));
    }
  }
  const unchanged=await run({authored:true});
@@ -2573,4 +2594,17 @@ test("neutral questions preserve verified facts and service options across clini
  assert.equal(scopeEnglish.validate("Got it, you're concerned about all of them. Do you usually sit for long periods?"),true);
  assert.equal(scopeEnglish.validate("Which areas would you like to improve?"),false);
  assert.equal(scopeEnglish.validate("Do you usually sit for long periods because your pelvis is misaligned?"),false);
+});
+
+test("plain discomfort clarification does not grant clinical or commercial authority",()=>{
+ const {routineDiscomfortClarification,validateRoutineConversationalRepair}=require("../src/utils/verifiedPriceReply");
+ const complaint="我的腰会腰酸背痛";
+ const prompt=routineDiscomfortClarification(complaint,"zh");
+ assert.equal(prompt,"明白哦，请问这种情况是偶尔出现，还是经常出现呢？");
+ assert.equal(validateRoutineConversationalRepair(prompt,complaint,"zh"),true);
+ assert.equal(validateRoutineConversationalRepair("了解了。请问您这种情况是偶尔出现还是经常出现呢？",complaint,"zh"),true);
+ for(const text of ["腰酸背痛，腿麻","腰酸背痛，尿不出来","我刚摔倒腰痛","腰很痛","腰酸背痛可以做吗？","腰酸背痛价格多少？","产后腰痛","背痛，想预约","I have back pain"])
+   assert.equal(routineDiscomfortClarification(text,"zh"),null,text);
+ for(const draft of ["这种情况可以治好。","骨盆调理是免费的哦。","您这种情况是偶尔出现还是经常出现呢？保证有效。","我们已经帮你预约了。","这种情况是骨盆错位。"])
+   assert.equal(validateRoutineConversationalRepair(draft,complaint,"zh"),false,draft);
 });

@@ -5084,6 +5084,7 @@ async function processIncomingMessage(
         if(ordinaryTextContract)return ordinaryTextContract.fallback;
         if(verifiedAdministrativeReply)return locationFacts?.reply||hoursFacts?.reply;
         if(verifiedRoutineGuidance)return verifiedRoutineGuidance;
+        if(verifiedRoutineDiscomfortPrompt)return verifiedRoutineDiscomfortPrompt;
         const quoted=verifiedPriceFallback();
         if(quoted)return quoted;
         if(hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isExplicitStaffRequest(text)||
@@ -5111,6 +5112,10 @@ async function processIncomingMessage(
       // only for routine turns; verified prices, protected facts and actions
       // still use their stricter contracts below.
       const contextualTurn=currentPriceEvidence.hasContextualReplyRecoveryTurn(text,commercialHistory);
+      // A plain concern is independently conversational even if image
+      // captions obscure the preceding question in recovery history.
+      // This signal is text-only, not a service or price enquiry.
+      const routineDiscomfortPrompt=require("./utils/verifiedPriceReply").routineDiscomfortClarification(text,mediaLanguage);
       // Recovery is based on whether unresolved edits are only commercial
       // cleanup, not on a single formatter being the sole writer.
       const routineCleanupOnly=excerptChanges.length>0&&excerptChanges.every(reason=>
@@ -5130,7 +5135,7 @@ async function processIncomingMessage(
         !canCloseOptionalTurn&&!contact.needs_attention&&
         !(commercialHistory||[]).filter(t=>t?.role==="user").slice(-6).some(t=>
           hasClinicalMediaRisk(t.content)||isActiveSafetyConcern(t.content)||isExplicitStaffRequest(t.content))&&
-        (contextualTurn||currentPriceEvidence.hasCustomerServiceEnquiry(text))&&
+        (contextualTurn||routineDiscomfortPrompt||currentPriceEvidence.hasCustomerServiceEnquiry(text))&&
         routineCleanupOnly
       );
       // A missing evidence read is not proof of clinical clearance. Read
@@ -5139,6 +5144,11 @@ async function processIncomingMessage(
         typeof readRoutineReviewEvidence==="function"&&
         (await readRoutineReviewEvidence())?.pendingClinicalReview===false;
       if(routineNoncommercialCorrection)replyOverrideAudit.note("noncommercial_contextual_correction");
+      // Prefer regenerated model wording. If it cannot be safely validated,
+      // ask one verified, fact-free question rather than create a review.
+      // No clinical evidence read or pending clinical veto may be bypassed.
+      const verifiedRoutineDiscomfortPrompt=routineNoncommercialCorrection&&
+        excerptChanges.includes("ensureVerifiedPriceReply")?routineDiscomfortPrompt:null;
       const chosen=await finalizeModelOwnedWording({config:clinicConfig,audit:replyOverrideAudit,
         verifiedModelExcerpt:value=>canRetainModelExcerpt&&value===verifiedPricingModelExcerpt,
         optionalReply:canCloseOptionalTurn,verifiedFallback:verifiedRoutineFallback,
@@ -5181,6 +5191,8 @@ async function processIncomingMessage(
           // candidates, against a complete independent text contract.
           if(ordinaryTextContract)return ordinaryTextContract.validate(draft);
           if(verifiedRoutineGuidance&&draft===verifiedRoutineGuidance)return true;
+          if(verifiedRoutineDiscomfortPrompt&&draft===verifiedRoutineDiscomfortPrompt)
+            return require("./utils/verifiedPriceReply").validateRoutineConversationalRepair(draft,text,mediaLanguage);
           if(priceDecision&&!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now()))
             return priceReject("offer_changed");
           const ordinary=priceDecision?configuredOrdinaryPrice():null;
@@ -5361,10 +5373,16 @@ async function processIncomingMessage(
         }
         replyOverrideAudit.note("verified_price_outstanding_information_recorded");
       }
+      // A recovered clarification is text-only; an inherited service flag
+      // must not dispatch new result pictures on this ordinary symptom turn.
+      if(verifiedRoutineDiscomfortPrompt&&["model_regenerated","verified_configured_facts"].includes(chosen.source)){
+        serviceQuery=false;serviceQuerySource=null;
+      }
       replyOverrideAudit.note("final_reply_selected_"+chosen.source);
       if(chosen.source==="model_excerpt")replyOverrideAudit.note("verified_model_excerpt_preserved");
       if(chosen.source==="verified_configured_facts"){
-        replyOverrideAudit.note(verifiedRoutineGuidance&&chosen.reply===verifiedRoutineGuidance
+        replyOverrideAudit.note(verifiedRoutineDiscomfortPrompt&&chosen.reply===verifiedRoutineDiscomfortPrompt
+          ?"verified_discomfort_clarification_after_wording_hold":verifiedRoutineGuidance&&chosen.reply===verifiedRoutineGuidance
           ?"verified_routine_guidance_preserved_after_wording_hold":priceDecision?"verified_price_preserved_after_wording_hold":"verified_routine_reply_preserved_after_wording_hold");
       }
       if(chosen.reply!==reply){
