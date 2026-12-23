@@ -22,6 +22,24 @@ export default function TeamAccess() {
   const [statusFilter, setStatusFilter] = useState("active");
   const [selectedStaffId, setSelectedStaffId] = useState(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [refreshAllPending, setRefreshAllPending] = useState(false);
+
+  async function requestAllDevicesRefresh() {
+    if (refreshAllPending || signedInUser?.role !== "admin") return;
+    if (!window.confirm("Request a dashboard refresh on staff devices? Open drafts and active work will not be interrupted.")) return;
+    setRefreshAllPending(true);
+    try {
+      const response = await fetch("/api/portal-version/refresh", {
+        method: "POST", credentials: "include", cache: "no-store",
+        headers: { "Content-Type": "application/json" }, body: "{}",
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.refreshId) throw new Error(result.error || "Refresh request could not be confirmed.");
+      showToast("Refresh requested. Supported dashboards will refresh when safe or show a prompt.", "success");
+    } catch (err) {
+      showToast(err.message || "Could not request a dashboard refresh.", "error");
+    } finally { setRefreshAllPending(false); }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -176,6 +194,13 @@ export default function TeamAccess() {
               <span className="sm:hidden">Add</span>
             </button>
           </div>
+
+          {signedInUser?.role === "admin" && (
+            <button type="button" disabled={refreshAllPending} onClick={requestAllDevicesRefresh}
+              className="mt-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-xs font-semibold disabled:opacity-50">
+              {refreshAllPending ? "Requesting refresh…" : "Refresh all devices"}
+            </button>
+          )}
 
           <div className="mt-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_9rem_10rem]">
             <label className="relative block min-w-0">

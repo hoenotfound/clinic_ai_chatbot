@@ -64,6 +64,7 @@ test("known deep links load the SPA; invalid paths never send portal HTML", () =
     const res = responseRecorder();
     handler({ path: route, ip: "client" }, res);
     assert.equal(res.file, path.join("/tmp/test-portal-dist", "index.html"));
+    assert.equal(res.headers["cache-control"], "no-store");
     assert.equal(limiterCalls, 0);
   }
   for (const route of ["/health/hidden", "/wp-admin", "/missing.js", "/unknown"]) {

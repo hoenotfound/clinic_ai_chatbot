@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import "./InboxWhatsApp.css";
 import { api } from "../api";
 import { createInboxFreeWindowCheck } from "../utils/inboxFreeWindowCheck";
+import { usePortalReloadGuard } from "../utils/usePortalReloadGuard.js";
 import { useAuth } from "../context/AuthContext";
 import { useToasts, ToastContainer } from "../components/Toast";
 import Lightbox from "../components/Lightbox";
@@ -672,6 +673,11 @@ export default function Inbox() {
   if (!requestFullInboxRefreshRef.current) {
     requestFullInboxRefreshRef.current = createSingleFlightInboxRefresh();
   }
+
+  usePortalReloadGuard("inbox", () => conversations !== null &&
+    draftsByContactRef.current.size === 0 && outboundQueueByContactRef.current.size === 0 &&
+    Object.keys(outboundPendingByContact).length === 0 && !actionPending && !conversationStatePending &&
+    !contactDetailsOpen && !whatsappTemplateOpen && !mascotWork?.busy && !mascotWork?.modal);
 
   conversationsRef.current = conversations;
   selectedIdRef.current = selectedId;
@@ -3068,6 +3074,7 @@ function SecondaryBillingReview({contactId,onToast}) {
   const [nonDelivery,setNonDelivery]=useState(false);
   const [noCharge,setNoCharge]=useState(false);
   const [reason,setReason]=useState("");
+  usePortalReloadGuard("secondary-billing-review", () => !busy && !(review?.eligible && !review.reviewed));
   async function inspect(){
     setBusy(true);
     try {
@@ -3196,6 +3203,10 @@ function ThreadView({
   const [policyNow, setPolicyNow] = useState(Date.now());
   const [verifiedFreeTemplateWindow, setVerifiedFreeTemplateWindow] = useState(null);
   const freeWindowCheckRef = useRef(null);
+  usePortalReloadGuard("thread", () => !draft && !sending && !imageFile && !imagePreparing &&
+    !attachmentFile && !attachmentMenuOpen && !isStartingRecording && !isRecording &&
+    !voiceBlob && !voicePreviewPlaying && !lightboxSrc && !replyingTo && !forwardingMessage && !actionsOpen);
+
   useEffect(() => {
     onMascotWork?.({ busy: sending || isRecording || isStartingRecording || !!voiceBlob || imagePreparing || actionsOpen || attachmentMenuOpen,
       modal: Boolean(lightboxSrc || forwardingMessage || attachmentMenuOpen) });

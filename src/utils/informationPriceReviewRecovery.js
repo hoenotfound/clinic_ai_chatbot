@@ -7,7 +7,7 @@ const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 const { hasExplicitPriceRequest } = require("./customerEnquiryEvidence");
 const { resolveVerifiedPriceFollowUpService } = require("./priceFollowUpContext");
 const { verifiedPricesForService, ensureVerifiedPriceReply } = require("./verifiedPriceReply");
-const { resolveModelLedPricingDecision, hasConflictingStaffPrice } = require("./aiPricingIntentDecision");
+const { resolveModelLedPricingDecision, resolveEngagedSingleServicePrice, hasConflictingStaffPrice } = require("./aiPricingIntentDecision");
 const { resolveApprovedPricingAssessment } = require("./approvedPricingDecision");
 
 function planInformationPriceRecovery({
@@ -26,6 +26,26 @@ function planInformationPriceRecovery({
       urgentSafety || activeSafety || explicitStaffRequest || marketingStop ||
       pendingClinicalReview !== false || hasClinicalMediaRisk(text) ||
       modelIntent?.pricingStage === "subsequent_session") return null;
+
+  // Recover an independently verified current price enquiry even if the
+  // informational review omitted the model's commercial metadata. The
+  // normal approval boundary still verifies the price and clinical state.
+  if(modelIntent?.structured===true && modelIntent.outcome==="review_required" &&
+    modelIntent.reviewType==="information" && modelIntent.promotionOption==null &&
+    modelIntent.packageQuery!==true){
+    const input={customerText:text,conversationHistory,services,serviceAliases,promotions,
+      resultMedia,allowOfferEnquiries,complimentaryAssessmentExperienceEnabled,now};
+    const candidate=resolveEngagedSingleServicePrice(input);
+    const approval=resolveApprovedPricingAssessment({...input,mode:"enabled",aiDecision:candidate});
+    if(approval.decision&&!hasConflictingStaffPrice({...input,treatment:candidate.treatment})){
+      const quoted=ensureVerifiedPriceReply({...input,reply:"好的 😊",treatment:candidate.treatment,
+        pricingDecision:approval.decision,priceRequested:true,priceOnlyResponse:true,language});
+      if(quoted.reply&&candidate.prices.every(p=>quoted.reply.includes(p.price)))
+        return Object.freeze({treatment:candidate.treatment,reply:quoted.reply,
+          modelIntent:{...modelIntent,outcome:"normal",priceQuery:true,treatment:candidate.treatment},
+          decision:approval.decision});
+    }
+  }
 
   // Reuse the same provider result and verified pricing decision. Only an
   // explicitly informational review can enter this path; the outcome is

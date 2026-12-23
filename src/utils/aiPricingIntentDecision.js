@@ -779,7 +779,7 @@ function isolatedVerifiedAmountQuestion(text) {
 }
 function resolveEngagedSingleServiceContext({customerText,conversationHistory=[],services=[],serviceAliases=[],promotions=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}) {
   const current=String(customerText||"").trim();
-  if(!isolatedVerifiedAmountQuestion(current) || hasClinicalMediaRisk(current) ||
+  if((!isolatedVerifiedAmountQuestion(current) && !require("./neutroPriceContinuity").recoveryQuestion(current)) || hasClinicalMediaRisk(current) ||
      isPurePriceObjection(current) || REFUSAL.test(current) || RESET.test(current) ||
      SPECIFIC_ADMIN_FEE.test(current) || hasFuturePromotionPermissionWithoutPrice(current) ||
      isComplimentaryAssessmentFeeQuestion(current,complimentaryAssessmentExperienceEnabled,conversationHistory) ||
@@ -787,11 +787,28 @@ function resolveEngagedSingleServiceContext({customerText,conversationHistory=[]
   const turns=Array.isArray(conversationHistory)?conversationHistory:[];
   if(turns.at(-1)?.role!=="user" || pricingMessageText(turns.at(-1)).trim()!==current)return null;
   const candidates=serviceCandidates(services,serviceAliases);
-  if(findServicesInText(current,candidates).length)return null;
   const end=turns.length-1;
+  const routineService=require("./complimentaryAssessmentExperience").verifiedRoutineAssessmentPriceService({
+    customerText:current,conversationHistory:turns,services,serviceAliases,
+    enabled:complimentaryAssessmentExperienceEnabled,now});
+  const shared=require("./verifiedPriceReply").verifiedSharedFacialOffer(promotions,now);
+  const contextFor=(treatment,clinicalHistory=false)=>{
+    const active=getActivePromotions(promotions,new Date(now)).filter(p=>p.linkedService===treatment&&p.sendOnPriceQuery===true);
+    const options=active.length===1?promotionPackages(active[0]):[];
+    const recent=turns.filter(t=>Number.isFinite(t.pricingCreatedAtMs)&&t.pricingCreatedAtMs>=now-3*3600000);
+    if(recent.some(t=>t.role==="user"&&(
+      /(?:下次|之后每次|之後每次|第二次|后续疗程|後續療程|subsequent|next session|second session|sesi seterusnya|sesi kedua)/iu.test(pricingMessageText(t))||
+      (options.length>1&&findMentionedPromotionPackages(options,pricingMessageText(t)).length>0))))return null;
+    return Object.freeze({treatment,clinicalHistory,packageCount:options.length});
+  };
+  const delivered=require("./neutroPriceContinuity").deliveredPriceContext({
+    customerText:current,conversationHistory:turns,services,serviceAliases,promotions,now});
+  if(delivered)return contextFor(delivered,require("./neutroPriceContinuity").clinicalPriceHistory(turns));
+  if(!isolatedVerifiedAmountQuestion(current)||findServicesInText(current,candidates).length)return null;
+  if(routineService)return contextFor(routineService);
   // At most three hours and the most recent 30 trusted messages.
   const floor=Math.max(0,end-29);
-  let clinicalHistory=false,engaged=false, repeatedService=null;
+  let clinicalHistory=false,engaged=false, repeatedService=null, sharedOutcomeBridgeUsed=false;
   for(let i=end-1;i>=floor;i--){
     const turn=turns[i],value=pricingMessageText(turn).trim();
     if((!value && !(turn.role==="assistant" && turn.verifiedOutboundImageUrl && turn.pricingDeliveredBotMessage===true)) || isVerifiedStaffTurn(turn) || !Number.isFinite(turn.pricingCreatedAtMs) ||
@@ -809,6 +826,7 @@ function resolveEngagedSingleServiceContext({customerText,conversationHistory=[]
     if(names.length===1){
       if(!selected || selected.name!==names[0] || (repeatedService && repeatedService!==selected.name) || !engaged ||
          hasClinicalMediaRisk(source) || !isRecentPricingThread(turns,i,now))return null;
+      if(sharedOutcomeBridgeUsed&&!shared?.services.includes(selected.name))return null;
       const between=turns.slice(i+1,end);
       const replies=between.filter(t=>t.role==="assistant");
       const confirmed=replies.filter(t=>t.pricingDeliveredBotMessage===true &&
@@ -850,7 +868,11 @@ function resolveEngagedSingleServiceContext({customerText,conversationHistory=[]
         if(complimentaryAssessmentExperienceEnabled && !hasTreatmentPriceContent(copy) && !isSeparateAssessmentOffer(copy) &&
            /(?:先|评估|評估|assessment|penilaian)/iu.test(copy))
           competing=competing.filter(n=>n!=="1对1体态评估");
-        if(competing.length && assistantIntroducesCompetingPaidService({...reply,content:descriptiveCopy},selected.name,candidates))return null;
+        const sameSharedOffer=shared?.services.includes(selected.name)&&
+          competing.length>0&&competing.every(name=>shared.services.includes(name))&&
+          reply.pricingDeliveredBotMessage===true&&!isVerifiedStaffTurn(reply)&&
+          !hasTreatmentPriceContent(copy)&&!isSeparateAssessmentOffer(copy);
+        if(competing.length && !sameSharedOffer && assistantIntroducesCompetingPaidService({...reply,content:descriptiveCopy},selected.name,candidates))return null;
       }
       const active=getActivePromotions(promotions,new Date(now)).filter(p=>p.linkedService===selected.name && p.sendOnPriceQuery===true);
       const options=active.length===1?promotionPackages(active[0]):[];
@@ -912,7 +934,10 @@ function resolveEngagedSingleServiceContext({customerText,conversationHistory=[]
       /(?:before\s*&\s*after|护理后|護理後|参考图|參考圖)/iu.test(pricingMessageText(priorPhoto)) &&
       resultAnswer?.role==="assistant" && resultAnswer.pricingDeliveredBotMessage===true &&
       /(?:照片|图片|圖片|参考|參考).{0,30}(?:单次|單次|一次)|(?:单次|單次|一次).{0,30}(?:照片|图片|圖片|参考|參考)/u.test(pricingMessageText(resultAnswer));
-    if(!ENGAGED_BRIDGE.test(value) && !isBriefLocationHoursQuestion(value) && !promptedAnswer && !verifiedResultBridge)return null;
+    if(!ENGAGED_BRIDGE.test(value) && !isBriefLocationHoursQuestion(value) && !promptedAnswer && !verifiedResultBridge){
+      if(!shared||!isTreatmentOutcomeOnly(value))return null;
+      sharedOutcomeBridgeUsed=true;
+    }
     // A bare "all" describes concerns only after a real delivered question.
     if(/^(?:全部|都有|全部都有)/u.test(value) &&
        !(matchesResultPrompt && previous?.role==="assistant" && previous.pricingDeliveredBotMessage===true &&
@@ -1503,6 +1528,10 @@ function hasConflictingStaffPrice({treatment,conversationHistory=[],services=[],
     if (!/\b(?:RM|MYR)\s*\d/iu.test(content.normalize("NFKC"))) continue;
     const active=getActivePromotions(promotions,new Date(now))
       .filter(p=>p.linkedService===treatment && p.sendOnPriceQuery===true);
+    if(treatment==="脉冲波调理" && names.includes(treatment)){
+      const {matchingTrialImage,pulseTrial}=require("./neutroPriceContinuity");
+      if(matchingTrialImage(turn,pulseTrial(promotions,now)))continue;
+    }
     if (!verified?.length || active.length!==1 || names.length>1) return true;
     const options=promotionPackages(active[0]);
     const matches=(copy,option)=>{
@@ -1601,7 +1630,9 @@ function hasCustomerRequestedPriceReply({
   return Boolean(current) &&
     !hasFuturePromotionPermissionWithoutPrice(current) &&
     !isPurePriceObjection(current) &&
-    ((allowOfferEnquiries===true && (isGenericCurrentCommercialQuestion(current)||isBroadCommercialQuestion(current))) || hasCurrentPriceAmountRequest(current) || isDeliveredResultAmountQuestion(current) ||
+    ((allowOfferEnquiries===true && (isGenericCurrentCommercialQuestion(current)||isBroadCommercialQuestion(current))) ||
+      require("./customerEnquiryEvidence").isUnscopedPriceDetailsQuestion(current) ||
+      hasCurrentPriceAmountRequest(current) || isDeliveredResultAmountQuestion(current) ||
       (isContinuedTreatmentPriceQuestion(current) && hasExplicitPriceRequest(current)) ||
       Boolean(pricingDecision?.clarifiedPriceService) ||
       ["customer_current_offer","customer_returning_current_offer","customer_current_offer_clarification"].includes(pricingDecision?.source) ||

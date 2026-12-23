@@ -13,7 +13,7 @@ const { followUpAttentionAllowedSql } = require("../src/utils/aiReviewPolicy");
 
 test("Postgres resumes an answered staff-handoff cycle without bypassing review or reply windows", {
   skip: !process.env.TEST_DATABASE_URL,
-}, async () => {
+}, async (t) => {
   const client = new Client({ connectionString: process.env.TEST_DATABASE_URL, ssl: false });
   const schema = `handoff_followup_${process.pid}_${Date.now()}`;
   const oldQuery = pool.query;
@@ -226,6 +226,134 @@ test("Postgres resumes an answered staff-handoff cycle without bypassing review 
     await client.query(`UPDATE messages SET created_at=now() - interval '25 hours'
       WHERE id=1100`);
     assert.deepEqual(await candidateIds(), []);
+
+    await t.test("enabled primary discovery preserves eligible contacts and exact deadlines on PostgreSQL", async () => {
+      // Run the actual PR selectors against the isolated CI database schema.
+      // Use the real sender/conversation constraints, not a mocked query result.
+      const fs = require("node:fs");
+      const path = require("node:path");
+      await client.query("ALTER TABLE whatsapp_sender_accounts ADD COLUMN state TEXT NOT NULL DEFAULT 'active'");
+      for (const migration of [
+        "081_whatsapp_sender_conversation_identity.sql",
+        "083_whatsapp_sender_binding_integrity.sql",
+      ]) {
+        await client.query(fs.readFileSync(path.join(__dirname, "../src/db/migrations", migration), "utf8"));
+      }
+
+      const flags = {
+        NEUTRO_IDLE_MAINTENANCE_ALIGN_ENABLED: "true",
+        WHATSAPP_MULTI_NUMBER_READ_ENABLED: "true",
+        WHATSAPP_PHONE_NUMBER_ID: "1001",
+        WHATSAPP_WABA_ID: "1002",
+        WHATSAPP_SECONDARY_PHONE_NUMBER_ID: "2001",
+        WHATSAPP_SECONDARY_WABA_ID: "2002",
+      };
+      const originalFlags = Object.fromEntries(Object.keys(flags).map(name => [name, process.env[name]]));
+      Object.assign(process.env, flags);
+      try {
+        assert.equal(followUps.primaryDiscoveryScopeEnabled(), true);
+        await client.query(`
+          INSERT INTO whatsapp_sender_accounts (id, meta_phone_number_id, meta_account_id)
+          VALUES (101,'1001','1002'), (102,'2001','2002'), (103,'3001','3002')
+        `);
+        const now = Date.now();
+        const fixtures = [
+          // id, channel, sender, minutes since accepted outbound, opted out
+          [341, "whatsapp", 101, 300, false], // verified primary, due
+          [342, "whatsapp", 102, 540, false], // bound secondary, due only in its own worker
+          [343, "whatsapp", null, 240, false], // unbound legacy primary, due
+          [344, "facebook", null, 180, false], // Messenger, due
+          [345, "instagram", null, 30, false], // Instagram, future deadline
+          [346, "whatsapp", 102, 480, false], // secondary identity without a bound conversation
+          [347, "whatsapp", 103, 420, false], // unknown sender, bound
+          [348, "whatsapp", 101, 600, true], // opted-out primary
+          [349, "instagram", null, 600, true], // opted-out social
+          [350, "whatsapp", 101, 45, false], // primary, future deadline
+        ];
+        const expectedDeadlines = new Map();
+        for (const [id, channel, sender, age, optedOut] of fixtures) {
+          const number = channel === "whatsapp" ? `60123450${id}` : null;
+          const outboundAt = new Date(now - age * 60_000);
+          const inboundAt = new Date(outboundAt.getTime() - 10 * 60_000);
+          await client.query(`
+            INSERT INTO contacts
+              (id, channel, whatsapp_number, whatsapp_sender_id, channel_user_id,
+               whatsapp_opt_out_at, social_opt_out_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7)
+          `, [id, channel, number, sender, number ? null : `social-${id}`,
+            optedOut && number ? outboundAt : null, optedOut && !number ? outboundAt : null]);
+          await client.query(`
+            INSERT INTO messages
+              (id, contact_id, role, content, created_at, whatsapp_message_id, delivery_status)
+            VALUES ($1,$2,'user','I am interested in this treatment',$3,$4,NULL),
+                   ($5,$2,'assistant','We can explain the treatment in more detail',$6,$7,'read')
+          `, [id * 10, id, inboundAt, `test-inbound-${id}`, id * 10 + 1, outboundAt,
+            `test-outbound-${id}`]);
+          expectedDeadlines.set(id, new Date(outboundAt.getTime() + 120 * 60_000).toISOString());
+          if ([341,342,347,348,350].includes(id)) {
+            await client.query(`
+              INSERT INTO whatsapp_sender_conversations
+                (sender_id,customer_wa_id,contact_id,state)
+              VALUES ($1,$2,$3,'bound')
+            `, [sender,number,id]);
+          }
+        }
+
+        const ids = fixtures.map(([id]) => id);
+        const requested = [...ids, 999]; // nonexistent contact must not be discarded as proof
+        const retained = requested.filter(id => id !== 342);
+        assert.deepEqual(await followUps.getOrdinaryFollowUpContactScope(requested), retained);
+        assert.deepEqual(await followUps.getOrdinaryFollowUpContactScope([342]), [],
+          "only a positively bound active secondary contact can skip both ordinary reads");
+        assert.deepEqual(await followUps.getOrdinaryFollowUpContactScope([346,347,999]), [346,347,999],
+          "unbound, unknown-sender and missing contacts must use the original discovery scope");
+        await client.query("UPDATE whatsapp_sender_accounts SET state='disabled' WHERE id=102");
+        assert.deepEqual(await followUps.getOrdinaryFollowUpContactScope([342]), [342],
+          "an inactive sender cannot prove a secondary-only skip");
+        await client.query("UPDATE whatsapp_sender_accounts SET state='active' WHERE id=102");
+
+        const options = { ...settings, delayMinutes: [120] };
+        const selected = async contactIds =>
+          (await followUps.findCandidates({ ...options, contactIds })).map(row => row.contact_id);
+        const deadline = async contactIds => {
+          const value = await followUps.getNextCandidateDueAt({ ...options, contactIds });
+          return value === null ? null : new Date(value).toISOString();
+        };
+        const expected = [341,343,344]; // IG/primary future replies not due yet
+        const excluded = [342,346,347,348,349,999];
+
+        // Prove the existing results first, with the extra optimization off.
+        process.env.NEUTRO_IDLE_MAINTENANCE_ALIGN_ENABLED = "false";
+        assert.equal(followUps.primaryDiscoveryScopeEnabled(), false);
+        assert.deepEqual(await followUps.getOrdinaryFollowUpContactScope(requested), requested);
+        assert.deepEqual(await selected(undefined), expected);
+        assert.deepEqual(await selected(requested), expected);
+        assert.equal(await deadline(undefined), expectedDeadlines.get(341));
+        assert.equal(await deadline([345,350]), expectedDeadlines.get(350));
+
+        // Enable early seed eligibility and compare the actual global and
+        // narrowed queries to the same known deadlines and recipient set.
+        process.env.NEUTRO_IDLE_MAINTENANCE_ALIGN_ENABLED = "true";
+        assert.equal(followUps.primaryDiscoveryScopeEnabled(), true);
+        assert.deepEqual(await selected(undefined), expected);
+        assert.deepEqual(await selected(requested), expected);
+        assert.deepEqual(await selected(retained), expected);
+        assert.deepEqual(await selected(excluded), []);
+        assert.equal(await deadline(undefined), expectedDeadlines.get(341));
+        assert.equal(await deadline(requested), expectedDeadlines.get(341));
+        assert.equal(await deadline(retained), expectedDeadlines.get(341));
+        assert.equal(await deadline([345,350]), expectedDeadlines.get(350));
+        assert.equal(await deadline(excluded), null);
+        for (const id of [341,343,344,345,350]) {
+          assert.equal(await deadline([id]), expectedDeadlines.get(id), `deadline preserved for contact ${id}`);
+        }
+      } finally {
+        for (const [name, value] of Object.entries(originalFlags)) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      }
+    });
   } finally {
     pool.query = oldQuery;
     await client.query("SET search_path TO public").catch(() => {});
