@@ -2702,16 +2702,22 @@ async function processIncomingMessage(
     const engagedInformationReview = flagged && reviewRequired && reviewType==="information" &&
       modelPricingIntent?.structured===true && modelPricingIntent.outcome==="review_required" &&
       modelPricingIntent.reviewType==="information" && !languageReviewRequired && !clinicalAcknowledgement;
+    const continuity=aiPricingEnabled && require("./utils/neutroPriceContinuity");
+    const modelOnlyPriceHandoff=aiPricingEnabled&&flagged&&!reviewRequired&&!clinicalAcknowledgement&&!acceptedStaffOffer&&
+      !languageReviewRequired&&!contact.needs_attention&&contact.mode==="ai"&&modelPricingIntent?.structured===true&&
+      modelPricingIntent.outcome==="needs_human"&&continuity.barePriceQuestion(text)&&
+      !continuity.clinicalPriceHistory(commercialHistory)&&
+      commercialHistory.some(t=>t.pricingDeliveredAssessmentFollowUp===true);
     const engagedPriceEligible = aiPricingEnabled && clinicConfig.businessType === "tcm_clinic" &&
       /^neutro\s+sense\b/iu.test(String(clinicConfig.businessName || clinicConfig.clinicName || "")) &&
-      (!flagged || engagedInformationReview) && !bookingReady && !keywordReason && !urgentSafety && !marketingStopQuestion &&
+      (!flagged || engagedInformationReview || modelOnlyPriceHandoff) && !bookingReady && !keywordReason && !urgentSafety && !marketingStopQuestion &&
       !isActiveSafetyConcern(text) && !isExplicitStaffRequest(text) && !hasClinicalMediaRisk(text) &&
       !fixedAdFirstReply && !numberedPricingSelection && !scopedPackagePrice &&
       // repeatVisitPriceReply is resolved later; only the current isolated
       // amount request and explicit model stage are evaluated here. The
       // final price/media boundary still excludes repeat-visit pricing.
       !twoTreatmentQuote && modelPricingStage !== "subsequent_session" &&
-      modelPricingIntent?.promotionOption == null && isolatedVerifiedAmountQuestion(text);
+      modelPricingIntent?.promotionOption == null && (isolatedVerifiedAmountQuestion(text)||continuity.recoveryQuestion(text));
     if (engagedPriceEligible) {
       const recover = history => resolveEngagedSingleServicePrice({
         customerText:text,conversationHistory:history,services:clinicConfig.services,
@@ -2729,13 +2735,16 @@ async function processIncomingMessage(
     // verified commercial question is not clinical clearance or staff
     // takeover. Verify durable review evidence before recovering THIS turn.
     // Existing clinical items remain pending and continue to veto media.
-    if (engagedPriceCandidate && engagedInformationReview) {
+    if (engagedPriceCandidate && (engagedInformationReview||modelOnlyPriceHandoff)) {
       const evidence=await readRoutineReviewEvidence();
       const proof=resolveApprovedPricingAssessment({mode:"enabled",aiDecision:engagedPriceCandidate,
         customerText:text,conversationHistory:engagedPriceHistory,services:clinicConfig.services,
         serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,resultMedia:clinicConfig.resultMedia,
         complimentaryAssessmentExperienceEnabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true});
       if (typeof evidence?.pendingClinicalReview==="boolean" && proof.decision &&
+          (!modelOnlyPriceHandoff||(!evidence.pendingClinicalReview&&!proof.decision.clinicalHistory&&continuity.deliveredPriceContext({
+            customerText:text,conversationHistory:engagedPriceHistory,services:clinicConfig.services,
+            serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,now:Date.now()})===proof.decision.treatment)) &&
           !hasConflictingStaffPrice({treatment:proof.decision.treatment,conversationHistory:engagedPriceHistory,
             services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions})) {
         engagedPriceCandidate=Object.freeze({...proof.decision,
@@ -3006,8 +3015,11 @@ async function processIncomingMessage(
       !isDefiniteAppointmentCancellation(text)
       ? resolveRegularPriceReply({customerText:text,conversationHistory:commercialHistory,
           services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
-          approvedDecision:selectedPricingApproval.decision,staffPriceConflict,
-          draft:languageCheckedModelReply,language:mediaLanguage})
+          promotions:clinicConfig.promotions,approvedDecision:selectedPricingApproval.decision,staffPriceConflict,
+          draft:languageCheckedModelReply,language:mediaLanguage}) ||
+        (aiPricingEnabled&&!staffPriceConflict&&!selectedPricingApproval.decision&&!twoTreatmentQuote&&
+          continuity.trialQuantityReply({customerText:text,conversationHistory:commercialHistory,
+            services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions}))
       : null;
     if(regularPriceReply)twoTreatmentQuote=null;
     const pricingApproval = staffPriceConflict
@@ -4721,6 +4733,19 @@ async function processIncomingMessage(
         }
       }
     }
+    // A delayed acknowledgement must not interrupt a newer pricing enquiry.
+    if(naturalReplyAuthority&&typeof reply==="string"&&typeof text==="string"&&!flagged&&!bookingReady&&!reviewRequired&&!priceQuery&&!packageQuery&&!keywordReason&&!urgentSafety&&
+       /^(?:ok(?:ay)?|thanks?|谢谢)[.!。！ ]*$/iu.test(text.trim())&&
+       /^(?:no problem|you.re welcome|ok(?:ay)?|不客气|好的)[.!。！ 😊]*$/iu.test(reply.trim())){
+      const newer=await messagesRepo.getNewerCustomerText(contact.id,savedInbound.id).catch(error=>{
+        console.warn("[Pricing] Unable to check for a newer question",error?.code||"unknown");
+        return null;
+      });
+      if(newer&&require("./utils/customerEnquiryEvidence").hasExplicitPriceRequest(newer)){
+        replyOverrideAudit.note("acknowledgement_superseded_by_price");
+        return {wasFirstMessage,keywordReason};
+      }
+    }
     // A later text cleanup can remove the substance of an otherwise valid
     // draft. Do not send an emoji or empty heading as a completed answer.
     if(naturalReplyAuthority&&resolveAiReplyAuthorityMode(clinicConfig)==="legacy"&&!flagged&&!reviewRequired&&!bookingReady&&!keywordReason&&!urgentSafety&&!marketingStopQuestion&&
@@ -4825,7 +4850,7 @@ async function processIncomingMessage(
         return false;
       };
       const durationContext=approvedOrdinaryRequest&&livePrice?require("./utils/verifiedPriceReply").verifiedPriceDurationContext({
-        customerText:text,decision:priceDecision,services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,language:mediaLanguage}):null;
+        customerText:text,decision:priceDecision,promotions:clinicConfig.promotions,services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,language:mediaLanguage}):null;
       const mediaProcessContext=independentCommercialTurn&&livePrice?require("./utils/verifiedPriceReply").verifiedPriceMediaProcessContext({
         customerText:text,decision:priceDecision,services:clinicConfig.services,language:mediaLanguage,automatedFollowUp:clinicConfig.automatedFollowUp}):null;
       const guidanceContext=mediaProcessContext||(approvedOrdinaryRequest&&livePrice?require("./utils/verifiedPriceReply").verifiedPriceGuidanceContext(text,mediaLanguage):null);
@@ -5046,7 +5071,11 @@ async function processIncomingMessage(
         validate:value=>require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(
           value,introAssessmentPriceClarification(mediaLanguage),mediaLanguage),
       }:null;
-      const textCandidate=ordinaryTextCandidate||assessmentClarificationContract;
+      const verifiedRate=["regular_quote","trial_scope"].includes(repeatVisitPriceReply?.mode)&&!staffPriceConflict&&!bookingReady&&
+        !reviewRequired&&!priceDecision&&reference===repeatVisitPriceReply.reply ? {
+          kind:"regular_price",fallback:reference,validate:value=>value===reference,
+        }:null;
+      const textCandidate=verifiedRate||ordinaryTextCandidate||assessmentClarificationContract;
       const ordinaryTextContract=textCandidate&&(pureAdministrative||
         (typeof readRoutineReviewEvidence==="function"&&(await readRoutineReviewEvidence())?.pendingClinicalReview===false))
         ?textCandidate:null;
