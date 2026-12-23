@@ -862,6 +862,7 @@ async function hasPendingWork({database=pool,env=process.env}={}){
 const MEDIA_ACTIVE_CHECK_MS=60*1000;
 const MEDIA_IDLE_CHECK_MS=60*60*1000;
 const MEDIA_BLOCKED_CHECK_MAX_MS=10*60*1000;
+const MEDIA_EXPIRY_PROTECTION_MS=10*60*1000;
 // A preparation hold is a second durable retry deadline in READY/claim SQL.
 // PostgreSQL GREATEST ignores NULL, so ordinary retries keep their original time.
 const EFFECTIVE_RETRY_AT_SQL=`GREATEST(job.next_attempt_at,job.preparation_retry_not_before)`;
@@ -898,6 +899,14 @@ const RECOVERY_DEADLINE_SQL=`
           WHERE job.state='pending' AND job.expires_at>NOW()
             AND ${EFFECTIVE_RETRY_AT_SQL}>NOW()
         ) AS next_future_pending_at,
+        -- Requested price art is explicitly marked; result art has no durable
+        -- requested-vs-optional marker, so preserve its daytime recovery too.
+        -- This is scheduling only; the quiet-hours SEND rule is unchanged.
+        MIN(${EFFECTIVE_RETRY_AT_SQL}) FILTER(
+          WHERE job.state='pending' AND job.expires_at>NOW()
+            AND ((job.media_kind='promotion' AND job.solicited_pricing=TRUE)
+              OR job.media_kind='result')
+        ) AS next_priority_pending_at,
         MIN(job.expires_at) FILTER(
           WHERE job.state='pending' AND job.expires_at>NOW()
         ) AS next_pending_expiry_at
@@ -984,13 +993,26 @@ function blockedMediaRecoveryDelay(before,after,nowMs,streak,normalDelay){
    return normalDelay;
  let delay=Math.min(MEDIA_BLOCKED_CHECK_MAX_MS,MEDIA_ACTIVE_CHECK_MS*2**streak);
  for(const state of [before,after]){
-   for(const field of ["next_future_pending_at","next_pending_expiry_at"]){
+   if(state.next_priority_pending_at===null &&
+     (state.has_solicited_pending===true || state.has_direct_result_pending===true))return normalDelay;
+   // A customer-facing image may become eligible when a binding, review or
+   // receipt gate changes without an enqueue wake. Never back off due
+   // requested pricing or result media during ordinary send hours. A future
+   // preparation/retry hold still retains its own durable deadline.
+   for(const field of ["next_future_pending_at","next_priority_pending_at"]){
      const value=state[field];
      if(value===null)continue;
      const deadline=new Date(value).getTime();
      if(value===undefined || !Number.isFinite(deadline))return normalDelay;
      delay=Math.min(delay,Math.max(MEDIA_ACTIVE_CHECK_MS,deadline-nowMs));
    }
+   // Run at the entrance to the final ten minutes, then every minute, not
+   // merely at expiry (when cleanup would discard a newly eligible image).
+   // A live pending job always has a non-null expiry in the durable schema.
+   const expires=state.next_pending_expiry_at;
+   if(expires==null || !Number.isFinite(new Date(expires).getTime()))return normalDelay;
+   delay=Math.min(delay,Math.max(MEDIA_ACTIVE_CHECK_MS,
+     new Date(expires).getTime()-nowMs-MEDIA_EXPIRY_PROTECTION_MS));
  }
  return delay;
 }
@@ -1058,6 +1080,10 @@ function start({env=process.env,run=runOnce,database=pool,...clock}={}){
          readyJobs,
          accepted:outcome?.accepted??0,
          blockedEmptyStreak,
+         priorityDeadlineDue:[recoveryState,nextState].some(state=>
+           state.next_priority_pending_at!=null && new Date(state.next_priority_pending_at).getTime()<=nowMs),
+         nearExpiryProtection:[recoveryState,nextState].some(state=>
+           state.next_pending_expiry_at!=null && new Date(state.next_pending_expiry_at).getTime()<=nowMs+MEDIA_EXPIRY_PROTECTION_MS),
          blockedEmptyBackoffMs:Math.max(0,nextDelayMs-normalDelay),
          nextDelayMs,
        }));
