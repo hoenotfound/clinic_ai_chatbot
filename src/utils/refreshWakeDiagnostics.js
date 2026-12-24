@@ -169,7 +169,9 @@ function recordPrimaryDiscoveryDecision(decision) {
 const PRICING_DISCOVERY_DECISIONS = new Set([
   "global_timing_query", "scoped_timing_query", "timing_fallback",
   "full_query", "full_query_skipped", "scoped_detail_query",
-  "future_candidate_deferred",
+  "future_candidate_deferred", "global_conditional_query", "scoped_conditional_query",
+  "conditional_empty", "conditional_detail_loaded", "conditional_detail_deferred",
+  "projection_fallback", "unsupported_bounds",
 ]);
 function recordPricingDiscoveryDecision(decision) {
   if (PRICING_DISCOVERY_DECISIONS.has(decision)) {

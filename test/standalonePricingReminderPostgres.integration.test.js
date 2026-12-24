@@ -56,6 +56,42 @@ test("standalone pricing uses migrated sender receipts, safe retry and captionle
   assert.deepEqual(await repo.listCandidateTimingHints(opts,db),
     (await repo.listCandidates(opts,db)).map(timingProjection),"global timing query preserves eligibility");
   assert.deepEqual(await repo.listCandidateTimingHints({...opts,contactIds:[]},db),[]);
+  // Conditional discovery returns the same full row when the bound can
+  // require a send, and omits costly history for a provably future row.
+  const source= new Date(scopedInitial[0].source_at);
+  const at=new Date();
+  const dueBounds={sourceAtOrBefore:at.toISOString(),automationAtOrBefore:at.toISOString(),
+    retryAtOrBefore:at.toISOString(),reservePriority:false};
+  const fullDiscovery=await repo.listDiscoveryCandidates({...opts,contactIds:[contact],bounds:dueBounds},db);
+  assert.equal(fullDiscovery.length,1);
+  const {details_loaded,...detail}=fullDiscovery[0];
+  assert.equal(details_loaded,true);
+  assert.deepEqual(detail,scopedInitial[0]);
+  const futureBounds={...dueBounds,sourceAtOrBefore:new Date(source.getTime()-60000).toISOString()};
+  const futureDiscovery=await repo.listDiscoveryCandidates({...opts,bounds:futureBounds},db);
+  assert.equal(futureDiscovery.length,1);
+  assert.equal(futureDiscovery[0].details_loaded,false);
+  assert.equal(futureDiscovery[0].recent_customer_messages,null);
+  assert.equal(futureDiscovery[0].sent_media,null);
+  assert.equal(futureDiscovery[0].recent_verified_treatment_consent,null);
+  assert.deepEqual(timingProjection(futureDiscovery[0]),timingProjection(scopedInitial[0]));
+  assert.deepEqual(await repo.listDiscoveryCandidates({...opts,contactIds:[],bounds:dueBounds},db),[]);
+  // Already-audited expiry is terminal only while the SAME anchor remains
+  // outside the absolute 23h30 safety window. An in-window skip is not terminal.
+  await db.query("UPDATE messages SET source_created_at=NOW()-INTERVAL '23 hours 35 minutes' WHERE id=$1",[inbound]);
+  const beforeExpiryAudit=await repo.listCandidates({...opts,contactIds:[contact]},db);
+  assert.equal(beforeExpiryAudit.length,1,"first expiry still discovered");
+  await repo.recordDecision(beforeExpiryAudit[0],"expired_before_dispatch",db);
+  assert.deepEqual(await repo.listCandidates({...opts,contactIds:[contact]},db),[]);
+  assert.deepEqual(await repo.listDiscoveryCandidates({...opts,contactIds:[contact],bounds:dueBounds},db),[]);
+  await db.query("UPDATE messages SET source_created_at=$2 WHERE id=$1",[inbound,source]);
+  const corrected=(await repo.listCandidates({...opts,contactIds:[contact]},db))[0];
+  assert.ok(corrected,"a corrected source timestamp within the window can be reconsidered");
+  await repo.recordDecision(corrected,"skipped:ambiguous_or_missing_customer_treatment",db);
+  const reconsidered=(await repo.listDiscoveryCandidates({...opts,contactIds:[contact],bounds:dueBounds},db))[0];
+  assert.ok(reconsidered,"a prior skipped reason does not suppress a current in-window offer");
+  assert.deepEqual(reconsidered.recorded_pricing_skips,["standalone:skipped:ambiguous_or_missing_customer_treatment"]);
+  await db.query("DELETE FROM standalone_pricing_reminder_decisions WHERE contact_id=$1 AND inbound_message_id=$2",[contact,inbound]);
   const legacyScopedSql=repo.buildEligibleSql([contact])
     .replace("AND m.contact_id = ANY($3::int[])","");
   assert.doesNotMatch(legacyScopedSql,/m\.contact_id = ANY\(\$3::int\[\]\)/);
