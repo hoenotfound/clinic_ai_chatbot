@@ -127,9 +127,13 @@ async function sendOne(candidate,settings,now=new Date()) {
   return status==="accepted";
 }
 
+function finalConsentPromptEnabled(settings){
+  return settings?.consentRequest?.enabled===true &&
+    Array.isArray(settings.steps) && settings.steps.length>=3 &&
+    Boolean(activationCutoff(settings));
+}
 async function runFinalConsentPrompts(settings,now=new Date(),{contactIds,pricingPriorityContacts}={}) {
-  if (settings?.consentRequest?.enabled!==true || settings.steps.length<3 ||
-      !activationCutoff(settings)) return null;
+  if(!finalConsentPromptEnabled(settings))return null;
   const candidates=await repo.listCandidates({
     activatedAt:activationCutoff(settings),
     triggerMode:settings.triggerMode,...pricingCoordination(settings),now,contactIds,
@@ -178,5 +182,5 @@ async function runFinalConsentPrompts(settings,now=new Date(),{contactIds,pricin
   return next;
 }
 module.exports={
-  businessDisplayName,activationCutoff,runFinalConsentPrompts,sendOne,
+  businessDisplayName,activationCutoff,finalConsentPromptEnabled,runFinalConsentPrompts,sendOne,
 };

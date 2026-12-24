@@ -2414,7 +2414,8 @@ async function runAutomatedFollowUps({ now = new Date(), contactIds } = {}) {
     const pricingNextDueAt = await pricingReminderService.runPricingReminders(settings, now, {contactIds});
     // Service follow-ups retain priority. Process standalone pricing before
     // the optional consent prompt so the latter cannot take a due price slot.
-    const pricingPriorityContacts=new Set();
+    const pricingPriorityContacts=whatsappConsentPromptService.finalConsentPromptEnabled(settings)
+      ? new Set() : undefined;
     const standalonePricingNextDueAt = await standalonePricingReminderService
       .runOnce(now, {contactIds,pricingPriorityContacts}).catch(error => {
         console.error("[Standalone pricing] Isolated scheduler failed:", error);

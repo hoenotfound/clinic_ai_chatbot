@@ -8,6 +8,7 @@ const rows = new Map();
 const secondaryDueRows = new Map();
 const secondaryReceiptRows = new Map();
 const primaryDiscoveryRows = new Map();
+const pricingDiscoveryRows = new Map();
 const STARTED_AT = new Date().toISOString();
 const MAX_KEYS = 512;
 
@@ -164,6 +165,20 @@ function recordPrimaryDiscoveryDecision(decision) {
   }
 }
 
+// Fixed operation labels only. No contact IDs, customer content or SQL reads.
+const PRICING_DISCOVERY_DECISIONS = new Set([
+  "global_timing_query", "scoped_timing_query", "timing_fallback",
+  "full_query", "full_query_skipped", "scoped_detail_query",
+  "future_candidate_deferred", "global_conditional_query", "scoped_conditional_query",
+  "conditional_empty", "conditional_detail_loaded", "conditional_detail_deferred",
+  "projection_fallback", "unsupported_bounds",
+]);
+function recordPricingDiscoveryDecision(decision) {
+  if (PRICING_DISCOVERY_DECISIONS.has(decision)) {
+    try { count("pricing_discovery|" + decision, pricingDiscoveryRows); } catch (_) {}
+  }
+}
+
 function snapshotRows(store) {
   const minute = nowMinute();
   const buckets = [...store].map(([key, row]) => {
@@ -185,9 +200,11 @@ const snapshot = () => snapshotRows(rows);
 const snapshotSecondaryDue = () => ({...snapshotRows(secondaryDueRows),
   receiptDecisions:snapshotRows(secondaryReceiptRows)});
 const snapshotPrimaryDiscovery = () => snapshotRows(primaryDiscoveryRows);
+const snapshotPricingDiscovery = () => snapshotRows(pricingDiscoveryRows);
 
 module.exports = { recordWorkerWake, recordPresentationWakeSkip, recordInboxFullList,
   recordInboxRevisionCheck, recordInboxRevisionFallback, recordSseLifecycle,
   recordSecondaryDueDecision, snapshotSecondaryDue, recordSecondaryReceiptDecision,
   recordPrimaryDiscoveryDecision, snapshotPrimaryDiscovery,
+  recordPricingDiscoveryDecision, snapshotPricingDiscovery,
   snapshot, classifyChannel, INBOX_REASONS };

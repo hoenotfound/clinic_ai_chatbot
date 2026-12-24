@@ -3,10 +3,12 @@ const {quietHoursStatus,normalizeQuietHours}=require("./quietHours");
 
 const SAFE_END_MINUTES=23*60+30;
 const DUE_AFTER_HOURS=22;
+const PRICING_PRIORITY_MS=45*60000;
 // Only for a confirmed 20h follow-up sent at quiet-hour reopening, when
 // the usual 45m gap would make an otherwise eligible pricing send expire.
 const QUIET_OPEN_COLLISION_GAP_MINUTES=5;
 const QUIET_OPEN_FOLLOWUP_GRACE_MINUTES=10;
+const QUIET_EVENING_LEAD_MINUTES=40;
 
 // A pricing graphic is the last service-window message, not an early offer.
 // A non-quiet due time is 22 hours after the last inbound. If it lands
@@ -30,7 +32,7 @@ function dueAt(candidate,quietHours=normalizeQuietHours()){
     // The fallback is only for an otherwise impossible quiet-hour window.
     const opens=Date.parse(quiet.endsAt);
     if(!Number.isFinite(opens))return null;
-    const previousEvening=opens-(7*60+40)*60000; // 23:20 MYT
+    const previousEvening=opens-(7*60+QUIET_EVENING_LEAD_MINUTES)*60000; // 23:20 MYT
     due=previousEvening>=source+20*3600000 || opens>=safeEnd
       ?previousEvening:opens;
     shiftedToOpening=due===opens;
@@ -78,6 +80,36 @@ function beforeEnd(candidate,now=new Date()){
     at>=start && at<start+SAFE_END_MINUTES*60000;
 }
 
+// Conservative bounds for a single conditional SQL projection. These cannot
+// authorize a send. If a different timezone/schedule cannot be bounded safely,
+// use the original full read. The exact per-candidate calculation remains dueAt.
+function detailDiscoveryBounds(now,quietHours,reservePriority=false){
+  const at=new Date(now).getTime();
+  const quiet=normalizeQuietHours(quietHours);
+  if(!Number.isFinite(at)||!quiet)return null;
+  const horizon=at+(reservePriority?PRICING_PRIORITY_MS:0);
+  let baseHorizon=horizon;
+  if(quiet.enabled){
+    if(quiet.start!=="00:00" || quiet.end!=="07:00")return null;
+    const current=quietHoursStatus(new Date(horizon),quiet);
+    // Only use the fixed Malaysia clock for the previous-evening bound.
+    if(current.timeZone!=="Asia/Kuala_Lumpur")return null;
+    const after=quietHoursStatus(new Date(horizon+QUIET_EVENING_LEAD_MINUTES*60000),quiet);
+    // A base 22h deadline in the quiet window may move to the previous
+    // 23:20, so include any such base deadline conservatively.
+    for(const status of [current,after]){
+      if(status.active && status.endsAt)baseHorizon=Math.max(baseHorizon,Date.parse(status.endsAt));
+    }
+  }
+  return {
+    sourceAtOrBefore:new Date(baseHorizon-DUE_AFTER_HOURS*3600000).toISOString(),
+    // Every successful spacing path waits at least the 5-minute exception.
+    automationAtOrBefore:new Date(horizon-QUIET_OPEN_COLLISION_GAP_MINUTES*60000).toISOString(),
+    retryAtOrBefore:new Date(at).toISOString(),
+    reservePriority:Boolean(reservePriority),
+  };
+}
+
 function timingDecision(candidate,quietHours,now=new Date()){
   const due=dueAt(candidate,quietHours);
   if(!beforeEnd(candidate,now) || !due)
@@ -90,4 +122,4 @@ function timingDecision(candidate,quietHours,now=new Date()){
     return {allowed:false,reason:"pricing_timing_wait",nextAt:new Date(next).toISOString()};
   return {allowed:true};
 }
-module.exports={dueAt,beforeEnd,timingDecision};
+module.exports={dueAt,beforeEnd,timingDecision,detailDiscoveryBounds,PRICING_PRIORITY_MS};

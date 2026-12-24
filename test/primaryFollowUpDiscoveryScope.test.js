@@ -126,18 +126,33 @@ function workerFixture(t, proof) {
     assert.equal(scope.pricingPriorityContacts, priority);
     capture("consent", scope.contactIds); return next.consent;
   });
-  return { calls, next };
+  return { calls, next, getPriority:()=>priority };
 }
 
 test("secondary-only wake skips both ordinary reads but preserves all independent deadlines", async t => {
-  const { calls, next } = workerFixture(t, () => []);
+  const { calls, next, getPriority } = workerFixture(t, () => []);
   const ids = [22,25];
   const result = await runAutomatedFollowUps({contactIds: ids});
   assert.deepEqual(calls, [["proof", ids], ["pricing", ids], ["standalone", ids], ["consent", ids], ["recovery_due", ids]]);
   assert.equal(result.nextDueAt, next.standalone);
   assert.equal(result.nextRecoveryAt, next.recovery);
   assert.equal(result.candidateCount, 0);
+  assert.equal(getPriority(),undefined,"disabled consent cannot request near-due pricing hydration");
   assert.ok(snapshotPrimaryDiscovery().counters.some(x => x.key === "primary_discovery|secondary_only_skipped"));
+});
+
+test("enabled and activated final consent retains a shared price priority set", async t => {
+  const {getPriority}=workerFixture(t,()=>[]);
+  clinicConfig.automatedFollowUp={
+    ...clinicConfig.automatedFollowUp,
+    additionalSteps:[
+      {delayMinutes:360,message:"Second"},
+      {delayMinutes:1200,message:"Third"},
+    ],
+    consentRequest:{enabled:true,activatedAt:"2026-08-27T00:00:00Z"},
+  };
+  await runAutomatedFollowUps({contactIds:[22]});
+  assert.ok(getPriority() instanceof Set);
 });
 
 test("mixed scope preserves primary/social ordinary discovery and passes the original scope to other lanes", async t => {

@@ -100,12 +100,17 @@ test("Render memory sampling uses an unref'd interval and never throws on loggin
   // The existing once-per-minute timer emits a separate, single-line
   // diagnostic string every fifth sample, without a second timer.
   for (let i = 0; i < 3; i++) assert.doesNotThrow(callback);
-  assert.equal(reports, 9);
+  assert.equal(reports, 10);
   const primaryLogs = entries.filter(([message]) =>
     String(message).startsWith("[Primary follow-up discovery] "));
   assert.equal(primaryLogs.length, 1, "primary discovery counters use the same existing tick");
   assert.ok(Array.isArray(JSON.parse(primaryLogs[0][0].slice(
     "[Primary follow-up discovery] ".length)).counters));
+  const pricingLogs = entries.filter(([message]) =>
+    String(message).startsWith("[Standalone pricing discovery] "));
+  assert.equal(pricingLogs.length,1,"pricing discovery reuses the existing five-minute tick");
+  assert.ok(Array.isArray(JSON.parse(pricingLogs[0][0].slice(
+    "[Standalone pricing discovery] ".length)).counters));
   const dueLogs = entries.filter(([message]) =>
     String(message).startsWith("[Secondary due scheduling] "));
   assert.equal(dueLogs.length, 1,
