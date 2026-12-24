@@ -48,7 +48,16 @@ test("standalone morning collision and post-scan timing deferrals reach the corr
   const liveCheck=repo.stillEligible;
   t.mock.method(repo,"listUnresolvedSecondaryBillingHolds",async()=>[]);
   t.mock.method(repo,"cancelExpiredTiming",async()=>[]);
-  t.mock.method(repo,"listCandidates",async()=>accepted?[]:[candidate]);
+  t.mock.method(repo,"listCandidateTimingHints",async()=>accepted?[]:[{
+    contact_id:candidate.contact_id,inbound_id:candidate.inbound_id,source_at:candidate.source_at,
+    last_automation_at:candidate.last_automation_at??null,
+    last_automation_slot_hours:candidate.last_automation_slot_hours??null,
+    next_preflight_retry_at:candidate.next_preflight_retry_at??null,
+  }]);
+  t.mock.method(repo,"listCandidates",async({contactIds})=>{
+    assert.deepEqual(contactIds,[42],"only the due sender's contact is hydrated");
+    return accepted?[]:[candidate];
+  });
   t.mock.method(repo,"listRecentStaffImages",async()=>[]);
   t.mock.method(repo,"recordDecision",async(_c,reason)=>{decisions.push(reason);return true;});
   t.mock.method(repo,"stillEligible",async(c,id,opts,offer)=>liveCheck(c,id,opts,offer,{

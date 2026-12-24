@@ -19,6 +19,7 @@ const {hasClinicalMediaRisk}=require("../utils/aiReviewPolicy");
 const {quietHoursStatus,normalizeQuietHours}=require("../utils/quietHours");
 const {dueAt,beforeEnd}=require("../utils/standalonePricingTiming");
 const realtimeEvents=require("../utils/realtimeEvents");
+const {recordPricingDiscoveryDecision}=require("../utils/refreshWakeDiagnostics");
 const {personalizePricingCaption}=require("../utils/neutroRemoteLeadContext");
 
 const PRIMARY="neutro";
@@ -369,7 +370,90 @@ async function reviewUnknownSecondaryBillingHoldsOnce(nowMs=Date.now()){
     unknownHoldReviewInFlight=false;
   }
 }
+const PRICING_PRIORITY_MS=45*60000;
+
+// Use the exact same timing decision for discovery and the full candidate.
+// Timing hints can only postpone a read; they never authorize a send or
+// change the service-window cutoff, quiet-hours adjustment or retry rules.
+function classifyPricingTiming(candidate,now,quietHours){
+  const due=dueAt(candidate,quietHours);
+  if(!due)return {due,reason:"quiet_hours_no_safe_window"};
+  if(!beforeEnd(candidate,now))return {due,reason:"expired_before_dispatch"};
+  const retryAt=Date.parse(candidate.next_preflight_retry_at||"");
+  if(Number.isFinite(retryAt) && retryAt>now.getTime()){
+    const next=new Date(Math.max(due.getTime(),retryAt));
+    return beforeEnd(candidate,next)?{due,next}:{due,reason:"retry_window_expired"};
+  }
+  return due.getTime()>now.getTime()?{due,next:due}:{due};
+}
+
+function needsPricingPriority(timing,candidate,now,pricingPriorityContacts){
+  return Boolean(pricingPriorityContacts && timing.due && beforeEnd(candidate,now) &&
+    timing.due.getTime()<=now.getTime()+PRICING_PRIORITY_MS);
+}
+
+function validatedTimingHints(hints,contactIds){
+  if(!Array.isArray(hints))throw new Error("Invalid pricing timing hints.");
+  const requested=contactIds===undefined?null:new Set(contactIds.map(Number));
+  const seen=new Set();
+  for(const hint of hints){
+    const id=Number(hint?.contact_id);
+    if(typeof hint?.contact_id==="boolean" || !Number.isSafeInteger(id) ||
+       id<=0 || id>2147483647 || seen.has(id) || (requested && !requested.has(id)) ||
+       !/^\d+$/.test(String(hint.inbound_id||"")) ||
+       !Number.isFinite(Date.parse(hint.source_at)) ||
+       !Object.hasOwn(hint,"last_automation_at") ||
+       !Object.hasOwn(hint,"last_automation_slot_hours") ||
+       !Object.hasOwn(hint,"next_preflight_retry_at") ||
+       (hint.last_automation_at!=null && !Number.isFinite(Date.parse(hint.last_automation_at))) ||
+       (hint.next_preflight_retry_at!=null && !Number.isFinite(Date.parse(hint.next_preflight_retry_at)))){
+      throw new Error("Invalid pricing timing hint.");
+    }
+    seen.add(id);
+  }
+  return hints;
+}
+
+async function discoverPricingCandidates(options,contactIds,now,pricingPriorityContacts,track){
+  const original={...options,contactIds};
+  let ids,nextDue=[];
+  try{
+    recordPricingDiscoveryDecision(contactIds===undefined?"global_timing_query":"scoped_timing_query");
+    const hints=validatedTimingHints(await repo.listCandidateTimingHints(original),contactIds);
+    ids=[];
+    for(const hint of hints){
+      const timing=classifyPricingTiming(hint,now,options.quietHours);
+      // Always hydrate an expired/invalid/ready candidate for the original
+      // cleanup or dispatch logic. Near-due priority needs the full verified
+      // offer too, even while a pricing retry is waiting.
+      if(!timing.next || needsPricingPriority(timing,hint,now,pricingPriorityContacts)){
+        ids.push(Number(hint.contact_id));
+      }else{
+        nextDue.push(timing.next);
+        recordPricingDiscoveryDecision("future_candidate_deferred");
+      }
+    }
+  }catch{
+    // A failed or malformed read must never silently drop a contact or leave
+    // the timer without a deadline. Revert to the original requested scope.
+    recordPricingDiscoveryDecision("timing_fallback");
+    recordPricingDiscoveryDecision("full_query");
+    return repo.listCandidates(original);
+  }
+  for(const due of nextDue)track(due);
+  if(!ids.length){
+    recordPricingDiscoveryDecision("full_query_skipped");
+    return [];
+  }
+  // Re-run the unmodified full eligibility predicates for just these contacts.
+  // A new message, accepted price, booking, sender change or opt-out may have
+  // made the earlier timing hint obsolete. Never use a hint for sending.
+  recordPricingDiscoveryDecision("scoped_detail_query");
+  return repo.listCandidates({...options,contactIds:ids});
+}
+
 async function runOnce(now=new Date(),{contactIds,pricingPriorityContacts}={}){
+  now=new Date(now);
   const options=settings();
   if(!options)return null;
   // Surface existing unknown billing states even while quiet hours prevent
@@ -379,7 +463,6 @@ async function runOnce(now=new Date(),{contactIds,pricingPriorityContacts}={}){
   // Cleanup is not a customer send and must also run during quiet hours.
   for(const row of await repo.cancelExpiredTiming(contactIds))publish(row);
   if(quietHoursStatus(now,options.quietHours).active)return null;
-  const candidates=await repo.listCandidates({...options,contactIds});
   let sends=0,nextDue=null;
   const soon=(delayMs=90000)=>new Date(new Date(now).getTime()+delayMs);
   const track=(timestamp)=>{
@@ -387,42 +470,27 @@ async function runOnce(now=new Date(),{contactIds,pricingPriorityContacts}={}){
     const date=new Date(timestamp);
     if(!nextDue || date<nextDue)nextDue=date;
   };
+  const candidates=await discoverPricingCandidates(options,contactIds,now,pricingPriorityContacts,track);
   // Reserve due/near-due price slots against optional consent in this sweep.
   // Keep ordinary earlier follow-ups unchanged and do not reserve unverified
   // or already quoted offers. No additional candidate scan is necessary.
   if(pricingPriorityContacts){
     for(const candidate of candidates){
       const due=dueAt(candidate,options.quietHours);
-      if(due && beforeEnd(candidate,now) &&
-         due.getTime()<=new Date(now).getTime()+45*60000 &&
+      if(needsPricingPriority({due},candidate,now,pricingPriorityContacts) &&
          select(candidate,options).offers?.length)
         pricingPriorityContacts.add(Number(candidate.contact_id));
     }
   }
   for(const candidate of candidates){
-    const due=dueAt(candidate,options.quietHours);
-    if(!due){
+    const timing=classifyPricingTiming(candidate,now,options.quietHours);
+    if(timing.reason){
       for(const row of await repo.cancelExpiredTiming([candidate.contact_id],candidate.inbound_id))publish(row);
-      await repo.recordDecision(candidate,"quiet_hours_no_safe_window").catch(()=>{});
+      await repo.recordDecision(candidate,timing.reason).catch(()=>{});
       continue;
     }
-    if(!beforeEnd(candidate,now)){
-      for(const row of await repo.cancelExpiredTiming([candidate.contact_id],candidate.inbound_id))publish(row);
-      await repo.recordDecision(candidate,"expired_before_dispatch").catch(()=>{});
-      continue;
-    }
-    const retryAt=Date.parse(candidate.next_preflight_retry_at||"");
-    if(Number.isFinite(retryAt) && retryAt>new Date(now).getTime()){
-      const next=new Date(Math.max(due.getTime(),retryAt));
-      if(beforeEnd(candidate,next))track(next.toISOString());
-      else {
-        for(const row of await repo.cancelExpiredTiming([candidate.contact_id],candidate.inbound_id))publish(row);
-        await repo.recordDecision(candidate,"retry_window_expired").catch(()=>{});
-      }
-      continue;
-    }
-    if(due.getTime()>new Date(now).getTime()){
-      track(due.toISOString());
+    if(timing.next){
+      track(timing.next);
       continue;
     }
     if(sends>=MAX_SENDS_PER_WAKE){track(soon().toISOString());break;}

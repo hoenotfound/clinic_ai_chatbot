@@ -6,7 +6,7 @@
 const { readFileSync } = require("node:fs");
 const { takeOutboundPayloadSnapshot } = require("../utils/outboundPayloadDiagnostics");
 const { takeWorkerActivity } = require("../utils/workerActivityMetrics");
-const { snapshot: getWakeDiagnostics, snapshotSecondaryDue, snapshotPrimaryDiscovery } =
+const { snapshot: getWakeDiagnostics, snapshotSecondaryDue, snapshotPrimaryDiscovery, snapshotPricingDiscovery } =
   require("../utils/refreshWakeDiagnostics");
 const { getPoolActivitySnapshot } = require("./databasePoolActivity");
 const { pool } = require("../db/db");
@@ -205,6 +205,7 @@ function startMemoryDiagnostics({
         // Reports exact skipped vs performed scans for both secondary lanes.
         logger.info?.(`[Secondary due scheduling] ${JSON.stringify(snapshotSecondaryDue())}`);
         logger.info?.(`[Primary follow-up discovery] ${JSON.stringify(snapshotPrimaryDiscovery())}`);
+        logger.info?.(`[Standalone pricing discovery] ${JSON.stringify(snapshotPricingDiscovery())}`);
         // Piggyback on the same fifth-minute tick. In-memory node-pg pool
         // counters only: no SQL, new timer, network request, or DB wake-up.
         logger.info?.(`[Neon pool activity] ${JSON.stringify(summarizePoolActivity(poolSnapshot()))}`);

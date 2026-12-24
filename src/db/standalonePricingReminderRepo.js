@@ -75,7 +75,10 @@ function verifiedTreatmentSql(){return `SELECT state.status,state.treatment_name
                   WHERE history.message_id=choice.id)
  LIMIT 1`;}
 
-function buildEligibleSql(contactIds){return `
+// The timing projection and full candidate read deliberately share the same
+// eligibility, ordering and limit. Keep all send-policy predicates below;
+// only defer the expensive evidence/history projections until work is due.
+function buildEligibleSql(contactIds,{timingOnly=false}={}){return `
 WITH latest_inbound AS (
   SELECT DISTINCT ON (m.contact_id)
     m.id, m.contact_id, m.created_at,
@@ -87,10 +90,13 @@ WITH latest_inbound AS (
   ${contactIds ? 'AND m.contact_id = ANY($3::int[])' : ''}
   ORDER BY m.contact_id,m.created_at DESC,m.id DESC
 )
-SELECT c.id AS contact_id,c.channel,c.whatsapp_number,c.reply_language_preference,
+SELECT c.id AS contact_id,inbound.id AS inbound_id,inbound.source_at,
+       (SELECT MIN(retry.retry_after) FROM pricing_reminder_preflight_retries retry
+        WHERE retry.anchor_id=inbound.id AND retry.attempts<3) AS next_preflight_retry_at,
+       automation.last_automation_at,automation.last_automation_slot_hours
+       ${timingOnly ? "" : `,c.channel,c.whatsapp_number,c.reply_language_preference,
        c.whatsapp_sender_id,sa.sender_key AS whatsapp_sender_key,
-       inbound.id AS inbound_id,inbound.created_at AS inbound_at,
-       inbound.source_at,lead.id AS lead_id,lead.treatment_interest,
+       inbound.created_at AS inbound_at,lead.id AS lead_id,lead.treatment_interest,
        verified_ad.ad_name AS ad_name,
        verified_ad.treatment_interest AS ad_treatment_interest,
        verified_ad.origin_message_id AS ad_origin_message_id,
@@ -135,9 +141,6 @@ SELECT c.id AS contact_id,c.channel,c.whatsapp_number,c.reply_language_preferenc
              OR (first_price.delivery_status='pending'
                AND first_price.whatsapp_accepted_at IS NOT NULL))) OR (${deliveryOnlySql()} AND EXISTS(SELECT 1 FROM whatsapp_sender_accounts direct_sender WHERE direct_sender.id=sa.id AND direct_sender.sender_key='neutro_secondary') AND first_price.delivery_status IN ('unknown','failed') AND EXISTS(SELECT 1 FROM whatsapp_sender_billing_attempts attempted WHERE attempted.message_id=first_price.id AND attempted.sender_id=sa.id AND attempted.contact_id=first_price.contact_id AND attempted.state IN ('unknown','accepted','reconciled','awaiting_pricing'))))
        ) AS has_accepted_package_a,
-       (SELECT MIN(retry.retry_after) FROM pricing_reminder_preflight_retries retry
-        WHERE retry.anchor_id=inbound.id AND retry.attempts<3) AS next_preflight_retry_at,
-       automation.last_automation_at,automation.last_automation_slot_hours,
        (SELECT COALESCE(jsonb_agg(recent.content ORDER BY recent.created_at DESC,recent.id DESC),'[]'::jsonb)
         FROM (SELECT u.id,u.content,u.created_at FROM messages u
               WHERE u.contact_id=c.id AND u.role='user'
@@ -161,7 +164,7 @@ SELECT c.id AS contact_id,c.channel,c.whatsapp_number,c.reply_language_preferenc
                     SELECT 1 FROM whatsapp_sender_billing_attempts q
                     WHERE q.message_id=x.id AND q.state<>'rejected'))
               ORDER BY x.created_at DESC,x.id DESC LIMIT 150) media
-       ) AS sent_media
+       ) AS sent_media`}
 FROM latest_inbound inbound
 JOIN contacts c ON c.id=inbound.contact_id
 JOIN whatsapp_sender_accounts sa ON sa.id=c.whatsapp_sender_id
@@ -173,11 +176,11 @@ LEFT JOIN LATERAL (
   FROM leads l LEFT JOIN pipeline_stages s ON s.id=l.stage_id
   WHERE l.contact_id=c.id ORDER BY l.created_at DESC,l.id DESC LIMIT 1
 ) lead ON TRUE
--- The fallback ad must be a genuine, recent customer entry on THIS exact
+${timingOnly ? "" : `-- The fallback ad must be a genuine, recent customer entry on THIS exact
 -- WhatsApp sender. Never infer a price from old ads, CRM first-touch data,
 -- historical coexistence imports, or an unrelated sender's ad.
 ${verifiedAdLateralSql()}
-LEFT JOIN LATERAL (${verifiedTreatmentSql()}) verified_choice ON TRUE
+LEFT JOIN LATERAL (${verifiedTreatmentSql()}) verified_choice ON TRUE`}
 WHERE c.channel='whatsapp' AND c.whatsapp_number IS NOT NULL
   ${contactIds ? 'AND c.id = ANY($3::int[])' : ''}
   AND c.mode='ai' AND c.takeover_by IS NULL
@@ -280,9 +283,18 @@ const ELIGIBLE_SQL=buildEligibleSql();
 
 async function listCandidates({senderKeys,activatedAt,contactIds},database=pool){
   contactIds = normalizeContactIds(contactIds);
-  if(!senderKeys.length || !Number.isFinite(Date.parse(activatedAt)))return[];
+  if(contactIds?.length===0 || !senderKeys.length || !Number.isFinite(Date.parse(activatedAt)))return[];
   const result=await database.query(buildEligibleSql(contactIds),[senderKeys,activatedAt,...(contactIds ? [contactIds] : [])]);
   return result.rows||[];
+}
+
+async function listCandidateTimingHints({senderKeys,activatedAt,contactIds},database=pool){
+  contactIds = normalizeContactIds(contactIds);
+  if(contactIds?.length===0 || !senderKeys.length || !Number.isFinite(Date.parse(activatedAt)))return[];
+  const result=await database.query(buildEligibleSql(contactIds,{timingOnly:true}),
+    [senderKeys,activatedAt,...(contactIds ? [contactIds] : [])]);
+  if(!Array.isArray(result?.rows))throw new Error("Standalone pricing timing hints unavailable.");
+  return result.rows;
 }
 
 // Read again after obtaining the actual sender's outbound/billing proof.
@@ -759,4 +771,4 @@ async function recordDecision(candidate,reason,database=pool){
    return result.rows?.[0]||{decisions:{},expired:{},delivered:0};
  }
 
-module.exports={getStatusSummary,ELIGIBLE_SQL,buildEligibleSql,listCandidates,stillEligible,claim,claimAdditional,deferUnsent,cancelExpiredTiming,resumeDeferred,recordDecision,listRecentStaffImages,listUnresolvedSecondaryBillingHolds};
+module.exports={getStatusSummary,ELIGIBLE_SQL,buildEligibleSql,listCandidates,listCandidateTimingHints,stillEligible,claim,claimAdditional,deferUnsent,cancelExpiredTiming,resumeDeferred,recordDecision,listRecentStaffImages,listUnresolvedSecondaryBillingHolds};

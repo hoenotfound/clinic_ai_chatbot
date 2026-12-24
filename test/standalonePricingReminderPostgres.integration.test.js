@@ -48,6 +48,14 @@ test("standalone pricing uses migrated sender receipts, safe retry and captionle
   const opts={senderKeys:["neutro_secondary"],activatedAt,quietHours:{enabled:false,start:"00:00",end:"07:00"}};
   const scopedInitial=await repo.listCandidates({...opts,contactIds:[contact]},db);
   assert.equal(scopedInitial.length,1);
+  const timingFields=["contact_id","inbound_id","source_at","last_automation_at",
+    "last_automation_slot_hours","next_preflight_retry_at"];
+  const timingProjection=row=>Object.fromEntries(timingFields.map(key=>[key,row[key]]));
+  assert.deepEqual(await repo.listCandidateTimingHints({...opts,contactIds:[contact]},db),
+    scopedInitial.map(timingProjection),"timing-only query preserves scoped eligibility and timestamps");
+  assert.deepEqual(await repo.listCandidateTimingHints(opts,db),
+    (await repo.listCandidates(opts,db)).map(timingProjection),"global timing query preserves eligibility");
+  assert.deepEqual(await repo.listCandidateTimingHints({...opts,contactIds:[]},db),[]);
   const legacyScopedSql=repo.buildEligibleSql([contact])
     .replace("AND m.contact_id = ANY($3::int[])","");
   assert.doesNotMatch(legacyScopedSql,/m\.contact_id = ANY\(\$3::int\[\]\)/);
@@ -60,6 +68,8 @@ test("standalone pricing uses migrated sender receipts, safe retry and captionle
     "VALUES($1,'user','骨盆调理',NOW()-INTERVAL '21 hours',NOW()-INTERVAL '21 hours','wamid.synthetic.forwarded',true) RETURNING id",
     [contact])).rows[0].id;
   assert.deepEqual(await repo.listCandidates({...opts,contactIds:[contact]},db),[]);
+  assert.deepEqual(await repo.listCandidateTimingHints({...opts,contactIds:[contact]},db),[],
+    "forwarded latest inbound blocks the timing probe too");
   assert.deepEqual((await db.query(legacyScopedSql,[opts.senderKeys,opts.activatedAt,[contact]])).rows,[]);
   await db.query("DELETE FROM messages WHERE id=$1",[forwarded]);
   assert.equal((await repo.listCandidates({...opts,contactIds:[]},db)).length,0);
@@ -71,6 +81,8 @@ test("standalone pricing uses migrated sender receipts, safe retry and captionle
     "UPDATE contacts SET whatsapp_marketing_opt_out_at=NOW() WHERE id=$1",[contact]);
   assert.equal((await repo.listCandidates(opts,db)).length,0,
     "a recorded marketing opt-out always blocks automated pricing");
+  assert.deepEqual(await repo.listCandidateTimingHints(opts,db),[],
+    "timing discovery cannot make opted-out contacts eligible");
   await db.query(
     "UPDATE contacts SET whatsapp_marketing_opt_out_at=NULL WHERE id=$1",[contact]);
   const lead=(await db.query(
