@@ -35,6 +35,39 @@ function safeLogoUrl(value) {
   }
 }
 
+// The Neutro branding PNGs were intentionally public, unlike its customer
+// media. Preserve their stable portal URLs without reopening its private R2
+// bucket. Only these four exact root-level files can ever be signed publicly.
+const NEUTRO_BRANDING_ASSETS = Object.freeze({
+  logo: { envKey: "CLIENT_LOGO_URL", key: "neutro-logo-1200.png" },
+  "icon-180": { envKey: "CLIENT_APP_ICON_180_URL", key: "neutro-app-180.png" },
+  "icon-192": { envKey: "CLIENT_APP_ICON_192_URL", key: "neutro-app-192.png" },
+  "icon-512": { envKey: "CLIENT_APP_ICON_512_URL", key: "neutro-app-512.png" },
+});
+
+function resolvePrivateBrandingKey(slot, env = process.env) {
+  if (env.CLIENT_SLUG !== "neutro-sense-tcm" ||
+      env.R2_BUCKET_NAME !== "da-chatbot-neutro-sense-tcm-media" ||
+      !Object.hasOwn(NEUTRO_BRANDING_ASSETS, slot)) return null;
+  const asset = NEUTRO_BRANDING_ASSETS[slot];
+  const configured = safeLogoUrl(env[asset.envKey]);
+  try {
+    const url = new URL(configured);
+    if (!/^pub-[a-f0-9]{32}\.r2\.dev$/.test(url.hostname) ||
+        url.port || url.username || url.password || url.search || url.hash ||
+        url.pathname !== "/" + asset.key) return null;
+    return asset.key;
+  } catch (_) {
+    return null;
+  }
+}
+
+function brandingAssetUrl(slot, env) {
+  return resolvePrivateBrandingKey(slot, env)
+    ? "/api/auth/branding/assets/" + slot
+    : safeLogoUrl(env[NEUTRO_BRANDING_ASSETS[slot].envKey]);
+}
+
 function configuredBusinessName(config = {}) {
   const stored = text(config.businessName || config.clinicName, 100);
   if (!stored) return "";
@@ -49,10 +82,10 @@ function buildClientBranding(config = {}, env = process.env) {
 
   return {
     clientName,
-    clientLogoUrl: safeLogoUrl(env.CLIENT_LOGO_URL),
-    clientAppIcon180Url: safeLogoUrl(env.CLIENT_APP_ICON_180_URL),
-    clientAppIcon192Url: safeLogoUrl(env.CLIENT_APP_ICON_192_URL),
-    clientAppIcon512Url: safeLogoUrl(env.CLIENT_APP_ICON_512_URL),
+    clientLogoUrl: brandingAssetUrl("logo", env),
+    clientAppIcon180Url: brandingAssetUrl("icon-180", env),
+    clientAppIcon192Url: brandingAssetUrl("icon-192", env),
+    clientAppIcon512Url: brandingAssetUrl("icon-512", env),
     loginTagline: text(env.CLIENT_LOGIN_TAGLINE, 160) || DEFAULT_LOGIN_TAGLINE,
   };
 }
@@ -110,4 +143,5 @@ module.exports = {
   configuredBusinessName,
   humanizeClientSlug,
   safeLogoUrl,
+  resolvePrivateBrandingKey,
 };

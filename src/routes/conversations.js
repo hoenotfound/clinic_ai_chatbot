@@ -33,6 +33,7 @@ async function readInboxWal() {
   }
 }
 const multer = require("multer");
+const { singleFileMultipartLimits } = require("../middleware/multipartLimits");
 const { pipeline } = require("node:stream/promises");
 const { CONVERSATION_ACCESS, canAccessContact, getAccessibleContactIds } = require("../utils/accessControl");
 const { hasCapability } = require("../utils/permissions");
@@ -257,7 +258,7 @@ function documentFilenameForMimeType(mimeType) {
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 16 * 1024 * 1024 },
+  limits: singleFileMultipartLimits(16 * 1024 * 1024),
   fileFilter: (req, file, cb) => {
     if (!file.mimetype.startsWith("image/")) {
       return cb(new Error("Only image files are allowed."));
@@ -268,7 +269,7 @@ const upload = multer({
 
 const voiceUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 16 * 1024 * 1024 },
+  limits: singleFileMultipartLimits(16 * 1024 * 1024),
   fileFilter: (req, file, cb) => {
     if (!file.mimetype.startsWith("audio/")) {
       return cb(new Error("Only audio recordings are allowed."));
@@ -288,7 +289,7 @@ const inboxVideoUpload = multer({
       );
     },
   }),
-  limits: { fileSize: MAX_INBOX_VIDEO_UPLOAD_BYTES },
+  limits: singleFileMultipartLimits(MAX_INBOX_VIDEO_UPLOAD_BYTES),
   fileFilter: (req, file, cb) => {
     if (!isAllowedInboxVideo(file)) {
       return cb(new Error("Please choose an MP4 video. H.264 video with AAC audio is required."));
@@ -305,7 +306,7 @@ const templateMediaUpload = multer({
   // Normal template sends use six fields; a reviewed promotional blast adds
   // both the campaign key and one-shot reservation token (eight total).
   // Leave room for two optional fields without lifting the single-file limit.
-  limits: { fileSize: 16 * 1024 * 1024, files: 1, fields: 10 },
+  limits: singleFileMultipartLimits(16 * 1024 * 1024),
 }).single("media");
 
 function handleTemplateMediaUpload(req, res, next) {
@@ -325,7 +326,7 @@ function handleTemplateMediaUpload(req, res, next) {
 
 const inboxDocumentUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_INBOX_DOCUMENT_BYTES },
+  limits: singleFileMultipartLimits(MAX_INBOX_DOCUMENT_BYTES),
   fileFilter: (req, file, cb) => {
     if (!isAllowedInboxDocument(file)) {
       return cb(new Error("Unsupported document type. Please use PDF, Word, Excel, PowerPoint, TXT, or CSV."));

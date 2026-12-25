@@ -1,4 +1,5 @@
 const { Pool } = require("pg");
+const { verifiedPostgresOptions } = require("./postgresTls");
 const { createScopedPool } = require("./inboxDatabaseScope");
 const {
   DEFAULT_MIGRATION_LOCK_RETRY_MS,
@@ -29,8 +30,7 @@ function databasePoolOptions(env = process.env) {
   const slug = String(env.CLIENT_SLUG || "client")
     .replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 42) || "client";
   return {
-    connectionString: env.DATABASE_URL,
-    ssl: { rejectUnauthorized: false },
+    ...verifiedPostgresOptions(env.DATABASE_URL, env),
     application_name: `da-chatbot-${slug}`,
     // Keep the effective pg defaults for concurrency and idle eviction.
     // Both can be adjusted separately if production metrics warrant it.
@@ -48,9 +48,8 @@ function databasePoolOptions(env = process.env) {
   };
 }
 
-// Neon (and most managed Postgres hosts) require SSL. Neon connection
-// strings work with the default `ssl: { rejectUnauthorized: false }` — no
-// need to fuss with CA certs for this use case.
+// Verify remote PostgreSQL server identity using the system trust store.
+// Only disposable local development/test connections may omit TLS.
 const poolOptions = databasePoolOptions();
 const pool = createScopedPool(new Pool(poolOptions));
 

@@ -3,6 +3,7 @@ const fs = require("node:fs/promises");
 const os = require("node:os");
 const express = require("express");
 const multer = require("multer");
+const { singleFileMultipartLimits } = require("../middleware/multipartLimits");
 const configRepo = require("../db/configRepo");
 const { getInboxAdOpenings, validInboxAdOpenings } = require("../utils/suspectedInboxAd");
 const followUpMediaReferencesRepo = require("../db/followUpMediaReferencesRepo");
@@ -43,7 +44,7 @@ const CONFIG_IMAGE_MIME_TYPES = new Set(["image/jpeg", "image/png"]);
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_CONFIG_IMAGE_BYTES },
+  limits: singleFileMultipartLimits(MAX_CONFIG_IMAGE_BYTES),
   fileFilter: (req, file, cb) => {
     if (!CONFIG_IMAGE_MIME_TYPES.has(file.mimetype)) {
       return cb(new Error("Only JPG and PNG images are allowed."));
@@ -75,7 +76,7 @@ const followUpVideoUpload = multer({
         `follow-up-upload-${process.pid}-${crypto.randomUUID()}.mp4`
       ),
   }),
-  limits: { fileSize: MAX_FOLLOW_UP_VIDEO_UPLOAD_BYTES },
+  limits: singleFileMultipartLimits(MAX_FOLLOW_UP_VIDEO_UPLOAD_BYTES),
   fileFilter: (req, file, cb) => {
     const filename = String(file?.originalname || "").toLowerCase();
     const mimeType = String(file?.mimetype || "").toLowerCase();
@@ -115,7 +116,7 @@ const FOLLOW_UP_VOICE_MIME_TYPES = new Set([
 ]);
 const followUpVoiceUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_FOLLOW_UP_VOICE_BYTES },
+  limits: singleFileMultipartLimits(MAX_FOLLOW_UP_VOICE_BYTES),
   fileFilter: (req, file, cb) => {
     if (!FOLLOW_UP_VOICE_MIME_TYPES.has(String(file.mimetype || "").toLowerCase())) {
       return cb(new Error("Choose an MP3, M4A, WAV, WebM, OGG or AAC recording."));

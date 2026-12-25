@@ -1,4 +1,5 @@
 const { Pool } = require("pg");
+const { deployedEnvironment, verifiedPostgresOptions } = require("../db/postgresTls");
 
 const DEFAULT_CONNECTION_TIMEOUT_MS = 5000;
 const DEFAULT_QUERY_TIMEOUT_MS = 10000;
@@ -23,7 +24,7 @@ function withoutConnectionStringSslOptions(connectionString) {
   // node-postgres connection-string SSL parameters can replace the explicit
   // ssl object. Remove them so OPS_DATABASE_SSL_REJECT_UNAUTHORIZED has one
   // predictable source of truth.
-  for (const key of ["sslmode", "sslcert", "sslkey", "sslrootcert"]) {
+  for (const key of ["ssl", "sslmode", "sslcert", "sslkey", "sslrootcert", "uselibpqcompat"]) {
     url.searchParams.delete(key);
   }
   return url.toString();
@@ -35,20 +36,18 @@ function buildOpsPoolConfig(env = process.env) {
     throw new Error("OPS_DATABASE_URL is required for the multi-client operations registry.");
   }
 
-  const parsed = new URL(connectionString);
-  if (!["postgres:", "postgresql:"].includes(parsed.protocol)) {
-    throw new Error("OPS_DATABASE_URL must be a PostgreSQL connection string.");
-  }
-
-  const local = ["localhost", "127.0.0.1", "::1"].includes(parsed.hostname);
+  const tls = verifiedPostgresOptions(connectionString, env);
   const rejectUnauthorized = parseBoolean(
     env.OPS_DATABASE_SSL_REJECT_UNAUTHORIZED,
     true,
   );
+  if (!rejectUnauthorized && deployedEnvironment(env)) {
+    throw new Error("PostgreSQL TLS certificate verification cannot be disabled on deployed services.");
+  }
 
   return {
-    connectionString: local ? connectionString : withoutConnectionStringSslOptions(connectionString),
-    ssl: local ? false : { rejectUnauthorized },
+    ...tls,
+    ssl: tls.ssl === false ? false : { rejectUnauthorized },
     application_name: "da-chatbot-ops-registry",
     connectionTimeoutMillis: boundedPositiveInteger(
       env.OPS_DATABASE_CONNECTION_TIMEOUT_MS,
