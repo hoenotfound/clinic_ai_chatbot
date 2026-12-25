@@ -276,7 +276,7 @@ test("stored media is copied server-side into a disposable Meta object", async (
   assert.equal(result.expiresSeconds, 600);
 });
 
-test("R2 presigned GET URL matches AWS SigV4 for a fixed request", (t) => {
+test("R2 presigned GET and HEAD URLs match AWS SigV4 for fixed requests", (t) => {
   const original = {
     accountId: process.env.R2_ACCOUNT_ID,
     accessKeyId: process.env.R2_ACCESS_KEY_ID,
@@ -317,6 +317,18 @@ test("R2 presigned GET URL matches AWS SigV4 for a fixed request", (t) => {
       "&X-Amz-SignedHeaders=host" +
       "&X-Amz-Signature=e1b1d9db37df83e46bbd0d6137100b794b46f53c55bed5cc3cb6f51240d2faea"
   );
+
+  const head = mediaStorage.createPresignedHeadUrl("meta-outbound/123/photo a.jpg", {
+    expiresSeconds: 900,
+    now: new Date("2026-09-02T07:30:00.000Z"),
+  });
+  // Fixed independent SigV4 vector: only the HTTP verb changes.
+  assert.equal(head, url.replace(
+    "e1b1d9db37df83e46bbd0d6137100b794b46f53c55bed5cc3cb6f51240d2faea",
+    "19edd68256bcefe62e5e7144587f4606f39d0b9df62a45fff1d09250a5b117f9"
+  ));
+  assert.notEqual(head, url);
+
 });
 
 test("R2 presigned GET URL clamps expiry to S3 maximum", (t) => {

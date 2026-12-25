@@ -1,5 +1,5 @@
 const { Pool } = require("pg");
-const { deployedEnvironment, verifiedPostgresOptions } = require("../db/postgresTls");
+const { deployedEnvironment, parsePostgresUrl, verifiedPostgresOptions } = require("../db/postgresTls");
 
 const DEFAULT_CONNECTION_TIMEOUT_MS = 5000;
 const DEFAULT_QUERY_TIMEOUT_MS = 10000;
@@ -20,7 +20,7 @@ function boundedPositiveInteger(value, fallback, { min = 1, max = Number.MAX_SAF
 }
 
 function withoutConnectionStringSslOptions(connectionString) {
-  const url = new URL(connectionString);
+  const url = parsePostgresUrl(connectionString);
   // node-postgres connection-string SSL parameters can replace the explicit
   // ssl object. Remove them so OPS_DATABASE_SSL_REJECT_UNAUTHORIZED has one
   // predictable source of truth.

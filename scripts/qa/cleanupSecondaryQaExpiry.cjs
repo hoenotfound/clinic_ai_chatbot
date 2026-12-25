@@ -3,6 +3,7 @@
 // Isolated QA retention only. Never schedule this in Neutro production.
 // Does not inspect or expose encrypted customer content.
 const {Pool}=require("pg");
+const {verifiedPostgresOptions}=require("../../src/db/postgresTls");
 
 const QA_PROJECT="wandering-dream-82267835";
 const QA_BRANCH="br-late-sky-ao8xggam";
@@ -35,19 +36,24 @@ function retentionConfig(env=process.env) {
   if(!["postgres:","postgresql:"].includes(qa.protocol) ||
      !["postgres:","postgresql:"].includes(prod.protocol) ||
      !qa.username || !qa.password || qa.hostname.toLowerCase()!==host ||
+     qa.searchParams.has("host") || prod.searchParams.has("host") ||
      !host.endsWith(".neon.tech") || prod.hostname.toLowerCase()===host ||
      qaUri===prodUri || qa.pathname!=="/neondb")
     throw Error("Refusing cleanup outside isolated QA Neon");
   return {connectionString:qaUri,batchSize:Math.min(250,Math.max(1,
     Number.parseInt(env.WHATSAPP_SECONDARY_QA_RETENTION_BATCH_SIZE||"100",10)||100))};
 }
-async function cleanupExpired({env=process.env,database=null,verifyIdentity=true}={}) {
-  const cfg=retentionConfig(env);
-  const pool=database||new Pool({connectionString:cfg.connectionString,
-    ssl:{rejectUnauthorized:true},max:1,
+function buildQaPoolOptions(cfg, env) {
+  return {
+    ...verifiedPostgresOptions(cfg.connectionString, env),max:1,
     connectionTimeoutMillis:3000,idleTimeoutMillis:1000,
     statement_timeout:5000,query_timeout:6000,
-    application_name:"da-chatbot-secondary-qa-retention"});
+    application_name:"da-chatbot-secondary-qa-retention"
+  };
+}
+async function cleanupExpired({env=process.env,database=null,verifyIdentity=true}={}) {
+  const cfg=retentionConfig(env);
+  const pool=database||new Pool(buildQaPoolOptions(cfg, env));
   const client=await pool.connect();
   let started=false;
   try{
@@ -85,4 +91,4 @@ if(require.main===module){
     process.exitCode=2;
   });
 }
-module.exports={QA_PROJECT,QA_BRANCH,TABLE,SQL,retentionConfig,cleanupExpired};
+module.exports={QA_PROJECT,QA_BRANCH,TABLE,SQL,retentionConfig,buildQaPoolOptions,cleanupExpired};

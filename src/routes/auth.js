@@ -50,8 +50,9 @@ router.get("/branding/assets/:slot", (req, res) => {
   const key = resolvePrivateBrandingKey(req.params.slot, process.env);
   if (!key) return res.sendStatus(404);
   try {
-    const { createPresignedGetUrl } = require("../services/mediaStorageService");
-    return res.redirect(302, createPresignedGetUrl(key, { expiresSeconds: 600 }));
+    const { createPresignedGetUrl, createPresignedHeadUrl } = require("../services/mediaStorageService");
+    const sign = req.method === "HEAD" ? createPresignedHeadUrl : createPresignedGetUrl;
+    return res.redirect(302, sign(key, { expiresSeconds: 600 }));
   } catch (_) {
     return res.sendStatus(503);
   }

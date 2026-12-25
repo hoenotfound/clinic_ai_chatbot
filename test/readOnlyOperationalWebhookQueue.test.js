@@ -3,6 +3,7 @@ const test=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs");
 const path=require("node:path");
+const {Client}=require("pg");
 const monitor=require("../scripts/qa/readOnlyOperationalWebhookQueue.cjs");
 
 function env(patch={}) {
@@ -74,7 +75,7 @@ test("QA operator report cannot call Meta, WhatsApp sends or production connecti
     "../scripts/qa/readOnlyOperationalWebhookQueue.cjs"),"utf8");
   assert.doesNotMatch(source,/require\("\.\.\/\.\.\/src\/db\/db"\)/);
   assert.doesNotMatch(source,/graph.facebook.com|sendWhatsApp|fetch\(/);
-  assert.match(source,/ssl:\{rejectUnauthorized:true\}/);
+  assert.match(source,/verifiedPostgresOptions\(cfg.connectionString, env\)/);
 });
 
 test("operator queue exposes possible truncation and never treats empty QA as live validation",async()=>{
@@ -88,4 +89,19 @@ test("operator queue exposes possible truncation and never treats empty QA as li
   assert.equal(empty.possiblyTruncated,false);
   assert.deepEqual(empty.notifications,[]);
   assert.equal(empty.source,"isolated-QA-only");
+});
+
+
+test("QA notification pool verifies TLS despite URL SSL overrides and rejects host overrides",()=>{
+  const base=env();
+  for(const query of ["sslmode=disable","ssl=no-verify","sslmode=require&uselibpqcompat=true"]){
+    const configured=env({WHATSAPP_PAID_DEFAULT_QA_DATABASE_URL:base.WHATSAPP_PAID_DEFAULT_QA_DATABASE_URL+"?"+query});
+    const cfg=monitor.configFromEnv(configured);
+    const client=new Client(monitor.buildQaPoolOptions(cfg,configured));
+    assert.deepEqual(client.connectionParameters.ssl,{rejectUnauthorized:true});
+    assert.equal(client.connectionParameters.host,base.WHATSAPP_PAID_DEFAULT_QA_DATABASE_HOST);
+  }
+  assert.throws(()=>monitor.configFromEnv(env({
+    WHATSAPP_PAID_DEFAULT_QA_DATABASE_URL:base.WHATSAPP_PAID_DEFAULT_QA_DATABASE_URL+"?host=ep-production.aws.neon.tech"
+  })),/Refusing/);
 });

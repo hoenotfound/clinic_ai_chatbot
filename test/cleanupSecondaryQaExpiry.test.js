@@ -1,6 +1,7 @@
 "use strict";
 const test=require("node:test");
 const assert=require("node:assert/strict");
+const {Client}=require("pg");
 const retention=require("../scripts/qa/cleanupSecondaryQaExpiry.cjs");
 function env(patch={}) {
   return {
@@ -71,4 +72,19 @@ test("bounded cleanup never deletes more than 250 per pass",async()=>{
     env:env({WHATSAPP_SECONDARY_QA_RETENTION_BATCH_SIZE:"5000"}),database});
   assert.deepEqual([result.maxBatch,result.deleted,result.hasMorePossible],[250,250,true]);
   assert.deepEqual(database.queries.find(q=>q.sql===retention.SQL.prune).params,[250]);
+});
+
+
+test("QA retention pool enforces verified TLS and cannot replace its pinned database host",()=>{
+  const base=env();
+  for(const query of ["sslmode=disable","ssl=no-verify","sslmode=require&uselibpqcompat=true"]){
+    const configured=env({WHATSAPP_PAID_DEFAULT_QA_DATABASE_URL:base.WHATSAPP_PAID_DEFAULT_QA_DATABASE_URL+"?"+query});
+    const cfg=retention.retentionConfig(configured);
+    const client=new Client(retention.buildQaPoolOptions(cfg,configured));
+    assert.deepEqual(client.connectionParameters.ssl,{rejectUnauthorized:true});
+    assert.equal(client.connectionParameters.host,base.WHATSAPP_PAID_DEFAULT_QA_DATABASE_HOST);
+  }
+  assert.throws(()=>retention.retentionConfig(env({
+    WHATSAPP_PAID_DEFAULT_QA_DATABASE_URL:base.WHATSAPP_PAID_DEFAULT_QA_DATABASE_URL+"?host=ep-prod.ap-southeast-1.aws.neon.tech"
+  })),/Refusing/);
 });
