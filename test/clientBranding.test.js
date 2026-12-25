@@ -216,3 +216,28 @@ test("Apple touch icon resolver uses the exact client 180px icon or packaged fal
     "/app-icons/da-chatbot-180.png"
   );
 });
+
+test("private Neutro R2 keeps the four public branding assets available through fixed slots", () => {
+  const { resolvePrivateBrandingKey } = require("../src/services/clientBrandingService");
+  const base = "https://pub-" + "a".repeat(32) + ".r2.dev/";
+  const env = {
+    CLIENT_SLUG: "neutro-sense-tcm",
+    R2_BUCKET_NAME: "da-chatbot-neutro-sense-tcm-media",
+    CLIENT_LOGO_URL: base + "neutro-logo-1200.png",
+    CLIENT_APP_ICON_180_URL: base + "neutro-app-180.png",
+    CLIENT_APP_ICON_192_URL: base + "neutro-app-192.png",
+    CLIENT_APP_ICON_512_URL: base + "neutro-app-512.png",
+  };
+  assert.equal(buildClientBranding({}, env).clientLogoUrl, "/api/auth/branding/assets/logo");
+  assert.equal(resolveAppleTouchIconUrl({}, env), "/api/auth/branding/assets/icon-180");
+  assert.equal(resolveFaviconUrl({}, env), "/api/auth/branding/assets/icon-192");
+  assert.equal(buildWebAppManifest({}, env).icons[1].src, "/api/auth/branding/assets/icon-512");
+  assert.equal(resolvePrivateBrandingKey("logo", env), "neutro-logo-1200.png");
+  assert.equal(resolvePrivateBrandingKey("icon-512", env), "neutro-app-512.png");
+  for (const slot of ["messages/123/photo.png", "../messages/1", "constructor", "__proto__", "unknown"]) {
+    assert.equal(resolvePrivateBrandingKey(slot, env), null);
+  }
+  assert.equal(resolvePrivateBrandingKey("logo", { ...env, CLIENT_LOGO_URL: base + "messages/123/photo.png" }), null);
+  assert.equal(resolvePrivateBrandingKey("logo", { ...env, R2_BUCKET_NAME: "another-bucket" }), null);
+  assert.equal(resolvePrivateBrandingKey("logo", { ...env, CLIENT_SLUG: "other-client" }), null);
+});

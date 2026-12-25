@@ -2,6 +2,7 @@
 // Read-only operator triage of Meta app-default notifications in isolated QA.
 // No Meta API writes, no customer payloads, no external alerts or production SQL.
 const { Pool } = require("pg");
+const { verifiedPostgresOptions } = require("../../src/db/postgresTls");
 
 const FIELDS = Object.freeze([
   "account_alerts", "account_review_update", "calls",
@@ -41,6 +42,7 @@ function configFromEnv(env=process.env) {
   if (!["postgres:", "postgresql:"].includes(qa.protocol) ||
       !["postgres:", "postgresql:"].includes(production.protocol) ||
       !qa.username || !qa.password || !qa.hostname ||
+      qa.searchParams.has("host") || production.searchParams.has("host") ||
       !pinnedHost.endsWith(".neon.tech") ||
       qa.hostname.toLowerCase() !== pinnedHost ||
       qa.hostname.toLowerCase() === production.hostname.toLowerCase() ||
@@ -79,6 +81,15 @@ function summarize(rows=[]) {
     a.firstSeen.localeCompare(b.firstSeen));
 }
 
+function buildQaPoolOptions(cfg, env) {
+  return {
+    ...verifiedPostgresOptions(cfg.connectionString, env),
+    max:1,connectionTimeoutMillis:3000,idleTimeoutMillis:1000,
+    statement_timeout:4000,query_timeout:5000,
+    application_name:"da-chatbot-qa-notification-review"
+  };
+}
+
 async function inspect({
   env=process.env,database=null,lookbackHours=24,limit=100
 }={}) {
@@ -86,13 +97,7 @@ async function inspect({
       lookbackHours > 168 || !Number.isInteger(limit) ||
       limit < 1 || limit > 100) throw Error("Invalid bounded audit query");
   const cfg = configFromEnv(env);
-  const pool = database || new Pool({
-    connectionString:cfg.connectionString,
-    ssl:{rejectUnauthorized:true},
-    max:1,connectionTimeoutMillis:3000,idleTimeoutMillis:1000,
-    statement_timeout:4000,query_timeout:5000,
-    application_name:"da-chatbot-qa-notification-review"
-  });
+  const pool = database || new Pool(buildQaPoolOptions(cfg, env));
   try {
     const result = await pool.query(
       "SELECT fingerprint,event_field,first_seen_at FROM " +
@@ -126,4 +131,4 @@ if(require.main===module) {
     process.exitCode=2;
   });
 }
-module.exports={FIELDS,SEVERITY,ACTION,configFromEnv,summarize,inspect};
+module.exports={FIELDS,SEVERITY,ACTION,configFromEnv,buildQaPoolOptions,summarize,inspect};

@@ -231,15 +231,16 @@ function sha256Hex(value) {
 }
 
 /**
- * Creates an R2 SigV4 presigned GET URL without making the bucket public.
+ * Creates an R2 SigV4 presigned read URL without making the bucket public.
  * This mirrors the standard S3 presign algorithm and uses R2's required
  * `auto` region. `now` is injectable only so the signature has a stable unit
  * test; production callers omit it.
  */
-function createPresignedGetUrl(
-  key,
+function createPresignedReadUrl(
+  method, key,
   { expiresSeconds = DEFAULT_META_SHARE_SECONDS, now = new Date() } = {}
 ) {
+  if (method !== "GET" && method !== "HEAD") throw new Error("Unsupported R2 read method.");
   const { accountId, accessKeyId, secretAccessKey, bucket } = getStorageConfig();
   const expires = Math.max(1, Math.min(604800, Math.floor(Number(expiresSeconds) || 1)));
   const host = `${accountId}.r2.cloudflarestorage.com`;
@@ -264,7 +265,7 @@ function createPresignedGetUrl(
     .join("&");
 
   const canonicalRequest = [
-    "GET",
+    method,
     canonicalUri,
     canonicalQuery,
     `host:${host}\n`,
@@ -285,6 +286,15 @@ function createPresignedGetUrl(
   const signature = crypto.createHmac("sha256", signingKey).update(stringToSign).digest("hex");
 
   return `https://${host}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+}
+
+// Preserve the existing GET contract for every customer-media caller.
+// HEAD uses an independently signed operation, never a GET signature.
+function createPresignedGetUrl(key, options) {
+  return createPresignedReadUrl("GET", key, options);
+}
+function createPresignedHeadUrl(key, options) {
+  return createPresignedReadUrl("HEAD", key, options);
 }
 
 // Fast metadata-only check before allowing a browser to stream a message video.
@@ -1022,6 +1032,7 @@ module.exports = {
   copyStoredMediaToMessage,
   copyStoredMediaToTemporary,
   createPresignedGetUrl,
+  createPresignedHeadUrl,
   headMediaObject,
   getSharedFollowUpMediaInfo,
   scheduleTemporaryMediaDelete,

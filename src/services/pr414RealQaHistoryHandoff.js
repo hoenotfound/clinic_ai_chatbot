@@ -8,6 +8,7 @@ const handoff = require("./whatsappSecondaryCaptureHandoff");
 const history = require("./whatsappCoexistenceHistoryService");
 const {pool: target} = require("../db/db");
 const {Pool} = require("pg");
+const { verifiedPostgresOptions } = require("../db/postgresTls");
 
 const NEVER_SEND = [
   "WHATSAPP_SECONDARY_OUTBOUND_TRANSPORT_ENABLED",
@@ -129,8 +130,7 @@ async function runOnBoot(env=process.env) {
   if (!action) return;
   const base = assertOperatorIsolation(env, action);
   const source = new Pool({
-    connectionString:base.qaDatabaseUrl,
-    ssl:{rejectUnauthorized:false},max:2,
+    ...verifiedPostgresOptions(base.qaDatabaseUrl, env),max:2,
     connectionTimeoutMillis:5000,idleTimeoutMillis:10000,
     statement_timeout:15000,query_timeout:20000,
     application_name:"pr414-consented-qa-history-one-shot"

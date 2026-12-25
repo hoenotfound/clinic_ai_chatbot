@@ -5,6 +5,7 @@
 // change sender activation, issue provider requests, or import history.
 const crypto = require("node:crypto");
 const { Pool } = require("pg");
+const { verifiedPostgresOptions } = require("../db/postgresTls");
 
 const PRIMARY_FIELDS = new Set([
   "messages", "smb_message_echoes", "history", "smb_app_state_sync"
@@ -292,8 +293,7 @@ function getQaPool(config) {
   if (!qaPool) {
     qaPoolKey = config.qaDatabaseUrl;
     qaPool = new Pool({
-      connectionString: config.qaDatabaseUrl,
-      ssl: { rejectUnauthorized: false },
+      ...verifiedPostgresOptions(config.qaDatabaseUrl),
       max: 2,
       connectionTimeoutMillis: 2000,
       idleTimeoutMillis: 10000,

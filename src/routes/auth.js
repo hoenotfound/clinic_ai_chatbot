@@ -9,6 +9,7 @@ const {
   buildWebAppManifest,
   resolveAppleTouchIconUrl,
   resolveFaviconUrl,
+  resolvePrivateBrandingKey,
 } = require("../services/clientBrandingService");
 const { loginRateLimit, recordFailedAttempt, clearAttempts } = require("../middleware/loginRateLimit");
 const { verifyLoginCredentials } = require("../services/authCredentialService");
@@ -40,6 +41,21 @@ router.use((_req, res, next) => {
 // the server through this endpoint.
 router.get("/branding", (req, res) => {
   res.json(buildClientBranding(clinicConfig, process.env));
+});
+
+// Public branding must be available before login. The resolver checks a
+// fixed slot-to-filename allowlist and the configured clinic/bucket; the
+// request cannot supply an object key or choose a different bucket.
+router.get("/branding/assets/:slot", (req, res) => {
+  const key = resolvePrivateBrandingKey(req.params.slot, process.env);
+  if (!key) return res.sendStatus(404);
+  try {
+    const { createPresignedGetUrl, createPresignedHeadUrl } = require("../services/mediaStorageService");
+    const sign = req.method === "HEAD" ? createPresignedHeadUrl : createPresignedGetUrl;
+    return res.redirect(302, sign(key, { expiresSeconds: 600 }));
+  } catch (_) {
+    return res.sendStatus(503);
+  }
 });
 
 router.get("/branding/manifest.webmanifest", (req, res) => {
