@@ -5,6 +5,7 @@
 // createApp and must never be routed through this handler.
 const path = require("node:path");
 const { createHmac, randomBytes } = require("node:crypto");
+const { extractSecurityClientIp } = require("./proxyTrust");
 
 const PORTAL_ROUTES = new Set([
   "/login", "/inbox", "/contacts", "/pipeline", "/sales-follow-up",
@@ -59,6 +60,7 @@ function createUnknownPathLimiter({
 
 function createPortalFallback(portalBuildPath, {
   limiter = createUnknownPathLimiter(),
+  getClientIp = extractSecurityClientIp,
 } = {}) {
   const indexHtml = path.join(portalBuildPath, "index.html");
   return (req, res) => {
@@ -72,7 +74,7 @@ function createPortalFallback(portalBuildPath, {
         }
       });
     }
-    const checked = limiter(req.ip || req.socket?.remoteAddress || "unknown");
+    const checked = limiter(getClientIp(req));
     res.set("Cache-Control", "no-store");
     if (checked.limited) {
       return res.status(429).set("Retry-After", String(checked.retryAfterSeconds))

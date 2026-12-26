@@ -1,3 +1,5 @@
+const { isIP } = require("node:net");
+
 function isRenderEnvironment(env = process.env) {
   return String(env?.RENDER || "").trim().toLowerCase() === "true";
 }
@@ -30,6 +32,26 @@ function renderClientIp(headers = {}) {
   return value;
 }
 
+// Use the same address policy for public fallback, login and security telemetry.
+// A malformed or missing edge header falls back to the direct peer. Never
+// trust arbitrary X-Forwarded-For or Express req.ip for security decisions.
+function normalizeSecurityIp(value) {
+  if (typeof value !== "string") return null;
+  let ip = value.trim().toLowerCase();
+  if (ip.length > 64 || !isIP(ip)) return null;
+  if (ip.startsWith("::ffff:") && isIP(ip.slice(7)) === 4) return ip.slice(7);
+  return ip;
+}
+
+function extractSecurityClientIp(req, env = process.env) {
+  if (isRenderEnvironment(env)) {
+    const ip = normalizeSecurityIp(renderClientIp(req?.headers));
+    if (ip) return ip;
+  }
+  return normalizeSecurityIp(req?.socket?.remoteAddress ||
+    req?.connection?.remoteAddress) || "unknown";
+}
+
 function rightmostForwardedAddress(value) {
   const raw = Array.isArray(value) ? value.join(",") : String(value || "");
   const addresses = raw
@@ -40,6 +62,8 @@ function rightmostForwardedAddress(value) {
 }
 
 module.exports = {
+  extractSecurityClientIp,
+  normalizeSecurityIp,
   isRenderEnvironment,
   renderClientIp,
   resolveTrustProxy,

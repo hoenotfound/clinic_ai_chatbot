@@ -1,8 +1,8 @@
 const crypto = require("crypto");
 const loginRateLimitRepo = require("../db/loginRateLimitRepo");
 const {
-  isRenderEnvironment,
-  renderClientIp,
+  extractSecurityClientIp,
+  normalizeSecurityIp,
 } = require("../utils/proxyTrust");
 
 const WINDOW_MS = 15 * 60 * 1000;
@@ -24,32 +24,14 @@ function normalizeUsername(value) {
   return String(value || "").trim().toLowerCase().slice(0, 200);
 }
 
+// Keep the existing login limiter interface and share the trusted source policy
+// with public fallback and security monitoring.
 function normalizeIp(value) {
-  let ip = String(value || "unknown").trim();
-  if (ip.startsWith("::ffff:")) ip = ip.slice(7);
-  return ip.slice(0, 200) || "unknown";
+  return normalizeSecurityIp(value) || "unknown";
 }
 
-/**
- * Render traffic passes through Cloudflare. Use the overwritten
- * CF-Connecting-IP header as the security identity instead of deriving a
- * client address from an attacker-influenced X-Forwarded-For chain.
- *
- * If that trusted header is unexpectedly absent, fail conservatively to the
- * direct socket peer. This may group callers behind the edge proxy, but it
- * cannot let a caller choose its own rate-limit identity.
- */
 function extractClientIp(req, env = process.env) {
-  if (isRenderEnvironment(env)) {
-    const renderIp = renderClientIp(req?.headers);
-    if (renderIp) return normalizeIp(renderIp);
-  }
-
-  const socketIp =
-    req?.socket?.remoteAddress ||
-    req?.connection?.remoteAddress ||
-    "unknown";
-  return normalizeIp(socketIp);
+  return extractSecurityClientIp(req, env);
 }
 
 function secretForRateLimit(env = process.env) {
