@@ -3,6 +3,7 @@ const express = require("express");
 const { recordHttp503, recordHttpResponse, instrumentHttpBodyWrites } = require("./utils/outboundPayloadDiagnostics");
 const ingressDiagnostics = require("./services/whatsappWebhookIngressDiagnostics");
 const { createPortalFallback } = require("./utils/portalFallbackGuard");
+const { createSecurityTrafficMonitor } = require("./middleware/securityTrafficMonitor");
 const { readPortalBuildVersion, createPortalRefreshController, rejectLegacyFreeWindowPreview } = require("./utils/portalRefresh");
 const cookieSession = require("cookie-session");
 
@@ -117,6 +118,8 @@ function createApp({
   app.use((req, _res, next) =>
     withDatabaseActivitySource(httpDatabaseActivitySource(req), next));
   app.use(applyPortalSecurityHeaders);
+  // Passive, bounded monitoring of rejected traffic; never blocks a request.
+  app.use(createSecurityTrafficMonitor());
   // Passive, coarse 503 attribution. No URI paths, queries, customer IDs,
   // addresses or request bodies are persisted or logged.
   if (process.env.DA_OUTBOUND_PAYLOAD_DIAGNOSTICS_ENABLED === "true") {
