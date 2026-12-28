@@ -141,7 +141,13 @@ test("review lookup is read-only, follows durable audit and never delays webhook
         return pendingLookup;
       },
     },
-    rotationAudit:async(items)=>{steps.push("audit");assert.equal(items[0].reviewContacts,undefined);},
+    rotationAudit:async(items,_db,options)=>{
+      steps.push("audit");
+      assert.equal(items[0].reviewContacts,undefined);
+      assert.equal(options.returnCustomerReference,true);
+      assert.equal(Object.hasOwn(items[0],"customerReference"),true);
+      return {customerReference:"aabbccddeeff0011"};
+    },
     rotationNotify:async(items)=>{steps.push("notify");notify(items[0]);},
   });
   try{
@@ -150,6 +156,7 @@ test("review lookup is read-only, follows durable audit and never delays webhook
     finishLookup({replacement:77});
     const notice=await notified;
     assert.deepEqual(notice.reviewContacts,{replacement:77});
+    assert.equal(notice.customerReference,"aabbccddeeff0011");
     assert.doesNotMatch(JSON.stringify(notice),/MY\.OldID123|MY\.NewID456/);
     assert.deepEqual(steps,["audit","lookup","notify"]);
   }finally{

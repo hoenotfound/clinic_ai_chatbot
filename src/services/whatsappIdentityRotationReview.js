@@ -29,10 +29,23 @@ function buildRotationInboxUrl(id, env = process.env) {
   }
 }
 
-function rotationReviewLines(item, env) {
+function rotationSenderLabel(item, env) {
+  const matches = (account, phone) => /^[0-9]+$/.test(String(account || "")) &&
+    /^[0-9]+$/.test(String(phone || "")) &&
+    item.accountId === account && item.phoneNumberId === phone;
+  if (matches(env.WHATSAPP_SECONDARY_WABA_ID, env.WHATSAPP_SECONDARY_PHONE_NUMBER_ID)) {
+    return "Secondary WhatsApp";
+  }
+  if (matches(env.WHATSAPP_WABA_ID, env.WHATSAPP_PHONE_NUMBER_ID)) {
+    return "Primary WhatsApp";
+  }
+  return "Registered WhatsApp sender (see audit)";
+}
+
+function rotationReviewLines(item, env = process.env) {
   const audit = /^[a-f0-9]{64}$/.test(item.fingerprint || "")
     ? item.fingerprint.slice(0, 12) : "unidentified";
-  const lines = ["Audit ref: " + audit];
+  const lines = ["Audit ref: " + audit, "Sender: " + rotationSenderLabel(item, env)];
   const ref = /^[a-f0-9]{16}$/.test(item.customerReference || "")
     ? item.customerReference : null;
   lines.push(ref ? "Customer ref: " + ref : "Customer ref unavailable; use audit ref.");

@@ -62,3 +62,14 @@ test("cannot insert arbitrary URL, BSUID or malformed contact into alert", () =>
   assert.doesNotMatch(invalid,/MY\.Private|evil\.example/);
   assert.match(invalid,/Customer ref unavailable; use audit ref/);
 });
+
+
+test("sender label uses the exact verified account and business-number pair", () => {
+  const senderEnv = {...env, WHATSAPP_WABA_ID:"200000000000001",
+    WHATSAPP_PHONE_NUMBER_ID:"100000000000001",
+    WHATSAPP_SECONDARY_WABA_ID:"200000000000002",
+    WHATSAPP_SECONDARY_PHONE_NUMBER_ID:"100000000000002"};
+  assert.match(rotationReviewLines({...item,accountId:"200000000000001",phoneNumberId:"100000000000001"},senderEnv).join("\n"),/Sender: Primary WhatsApp/);
+  assert.match(rotationReviewLines({...item,accountId:"200000000000002",phoneNumberId:"100000000000002"},senderEnv).join("\n"),/Sender: Secondary WhatsApp/);
+  assert.match(rotationReviewLines({...item,accountId:"200000000000001",phoneNumberId:"100000000000002"},senderEnv).join("\n"),/Sender: Registered WhatsApp sender/);
+});

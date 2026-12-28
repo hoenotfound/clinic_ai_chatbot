@@ -457,13 +457,15 @@ function createInboundMessageClaimService({
           field:"bsuid_identity_rotation_"+reason,
           accountId:incoming.businessAccountId,
           phoneNumberId:incoming.businessPhoneNumberId,
+          customerReference:rotationCustomerReference(rotationIdentity),
         };
-        await rotationAudit([notice],database);
+        const persistedAudit = await rotationAudit([notice],database,{returnCustomerReference:true});
         // Only optional notification delivery is asynchronous. The database
         // audit must finish before ACK; failure retries the signed webhook.
         void Promise.resolve().then(async () => {
           const reviewNotice = { ...notice,
-            customerReference: rotationCustomerReference(rotationIdentity),
+            customerReference: persistedAudit && typeof persistedAudit === "object"
+              ? persistedAudit.customerReference : notice.customerReference,
           };
           // Enrichment is optional, read-only and after the durable audit.
           // Even if the lookup fails, deliver the original review alert.

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Navigate } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
+import { inboxLoginDestination } from "../utils/inboxDeepLink";
 import { useAuth } from "../context/AuthContext";
 import { useClientBranding } from "../hooks/useClientBranding";
 
@@ -7,6 +8,7 @@ const REMEMBER_KEY = "portal.rememberedUsername";
 
 export default function Login() {
   const { username, login, error } = useAuth();
+  const location = useLocation();
   const branding = useClientBranding();
   const [form, setForm] = useState({ username: "", password: "" });
   const [remember, setRemember] = useState(false);
@@ -21,7 +23,7 @@ export default function Login() {
     }
   }, []);
 
-  if (username) return <Navigate to="/" replace />;
+  if (username) return <Navigate to={inboxLoginDestination(location.state)} replace />;
 
   async function handleSubmit(e) {
     e.preventDefault();
