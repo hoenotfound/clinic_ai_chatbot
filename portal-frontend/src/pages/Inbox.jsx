@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { parseInboxContactId } from "../utils/inboxDeepLink";
 import { createPortal } from "react-dom";
 import "./InboxWhatsApp.css";
 import { api } from "../api";
 import { createInboxFreeWindowCheck } from "../utils/inboxFreeWindowCheck";
 import { usePortalReloadGuard } from "../utils/usePortalReloadGuard.js";
 import { useAuth } from "../context/AuthContext";
+import { useSetInboxThreadOpen } from "../context/InboxThreadNavigationContext";
 import { useToasts, ToastContainer } from "../components/Toast";
 import Lightbox from "../components/Lightbox";
 import ContactAvatar from "../components/ContactAvatar";
@@ -602,6 +604,7 @@ function formatPolicyDate(value) {
 }
 
 export default function Inbox() {
+  const setInboxThreadOpen = useSetInboxThreadOpen();
   const { user, username, permissions } = useAuth();
   const ui = getBusinessTerminology(user?.businessProfile || {});
   const showUnassignedAssignment = user?.features?.leadDistributionEnabled === true;
@@ -612,9 +615,9 @@ export default function Inbox() {
   const { toasts, showToast, dismissToast } = useToasts();
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedContactParam = searchParams.get("contact");
-  const requestedContactId = /^\d+$/.test(requestedContactParam || "")
-    ? Number(requestedContactParam)
-    : null;
+  const requestedContactId = parseInboxContactId(requestedContactParam);
+  const requestedContactRef = useRef(requestedContactId);
+  requestedContactRef.current = requestedContactId;
 
   const [conversations, setConversations] = useState(null);
   const [inboxPage, setInboxPage] = useState({
@@ -704,12 +707,12 @@ export default function Inbox() {
         }
         // A staff deep link or explicitly open contact-only archive must remain
         // reachable. Recheck permission rather than pinning stale customer data.
-        const pinnedId = selectedIdRef.current ?? requestedContactId;
+        const pinnedId = requestedContactRef.current ?? selectedIdRef.current;
         if (pinnedId != null && !data.some((item) =>
           Number(item.contact_id) === Number(pinnedId))) {
           try {
             const archived = await api.getConversationSummary(pinnedId, true);
-            if (archived) data = [archived, ...data];
+            if (Number(archived?.contact_id) === Number(pinnedId)) data = [archived, ...data];
           } catch {
             // Access may have changed or the contact may have been deleted.
           }
@@ -954,37 +957,61 @@ export default function Inbox() {
     }
   }
 
+  // A new deep link can arrive while this Inbox is already mounted.
+  // Recheck the requested ID through the authorized summary endpoint.
   useEffect(() => {
-    if (!conversations || selectedId != null || conversationStatePending) return;
+    if (requestedContactId != null && conversationsRef.current &&
+        !conversationsRef.current.some(item => Number(item.contact_id) === requestedContactId)) {
+      void refreshConversations("staff_deep_link");
+    }
+  }, [requestedContactId]);
+
+  useEffect(() => {
+    if (!conversations || conversationStatePending) return;
     // setSearchParams and local state can commit in different renders. Do not
     // reopen the archived conversation from an old deep link in between.
     if (archiveReturningToListRef.current) {
-      if (requestedContactParam) return;
+      if (requestedContactParam !== null) return;
       archiveReturningToListRef.current = false;
     }
 
-    if (conversations.length === 0) {
-      if (requestedContactParam) {
-        setSearchParams({}, { replace: true });
-      }
-      return;
-    }
-
+    const explicitLink = requestedContactParam !== null;
     const requestedConversation = requestedContactId
       ? conversations.find(
           (conversation) => Number(conversation.contact_id) === requestedContactId
         )
       : null;
-    const firstConversation = requestedConversation || conversations.find((conversation) => !conversation.inbox_archived_at);
-    // Never auto-open a chat that staff archived when returning to the Chats list.
-    // An explicit contact deep link remains supported via requestedConversation.
+    if (explicitLink) {
+      // A missing, invalid, deleted or inaccessible target must NEVER select
+      // an unrelated customer, mark their messages read or clear the link.
+      if (!requestedConversation) {
+        if (selectedId != null) {
+          setSelectedId(null);
+          setMessages([]);
+          setCustomerEditNotices([]);
+          setHasMoreOlderMessages(false);
+          setContactDetailsOpen(false);
+          setWhatsAppTemplateOpen(false);
+          setMobileThreadOpen(false);
+        }
+        return;
+      }
+      if (Number(selectedId) === requestedContactId) return;
+      setMessages([]);
+      setCustomerEditNotices([]);
+      setHasMoreOlderMessages(false);
+      setContactDetailsOpen(false);
+      setWhatsAppTemplateOpen(false);
+      setKeepExplicitlyOpenedThread(true);
+    } else if (selectedId != null) {
+      return;
+    }
+
+    const firstConversation = explicitLink ? requestedConversation :
+      conversations.find((conversation) => !conversation.inbox_archived_at);
     if (!firstConversation) return;
     setSelectedId(firstConversation.contact_id);
-    if (requestedConversation) {
-      setMobileThreadOpen(true);
-    } else if (requestedContactParam) {
-      setSearchParams({}, { replace: true });
-    }
+    if (requestedConversation) setMobileThreadOpen(true);
 
     const threadIsVisible =
       !!requestedConversation || window.matchMedia("(min-width: 1024px)").matches;
@@ -1020,7 +1047,9 @@ export default function Inbox() {
     );
     if (stillAccessible) return;
 
-    const nextConversation = conversations[0] || null;
+    // Retain an explicit target after access is revoked; never open a
+    // different customer as a substitute for the linked conversation.
+    const nextConversation = requestedContactParam === null ? conversations[0] : null;
     setSelectedId(nextConversation?.contact_id ?? null);
     setMessages([]);
     setCustomerEditNotices([]);
@@ -1028,8 +1057,8 @@ export default function Inbox() {
     setContactDetailsOpen(false);
     setWhatsAppTemplateOpen(false);
     setMobileThreadOpen(false);
-    setSearchParams({}, { replace: true });
-  }, [conversations, selectedId, setSearchParams]);
+    if (requestedContactParam === null) setSearchParams({}, { replace: true });
+  }, [conversations, selectedId, requestedContactParam, setSearchParams]);
 
   useEffect(() => {
     if (selectedId == null) return;
@@ -2011,20 +2040,29 @@ export default function Inbox() {
     setSearchParams({}, { replace: true });
   }
 
-  const selectedContact = conversations?.find((c) => c.contact_id === selectedId);
-  // Never hide the mobile list when no conversation is selected, even if an
-  // older navigation event still has the thread-open flag set.
-  const visibleMobileThreadOpen = mobileThreadOpen && selectedId != null;
+  const explicitTargetMismatch = requestedContactParam !== null &&
+    (requestedContactId === null || Number(selectedId) !== requestedContactId);
+  const selectedContact = explicitTargetMismatch ? null : conversations?.find((c) => c.contact_id === selectedId);
+  const deepLinkUnavailable = requestedContactParam !== null && conversations !== null &&
+    !inboxPageLoading && !conversations.some((c) => Number(c.contact_id) === requestedContactId);
   const selectedContactIsFilteredOut =
     selectedContact && visibleConversationIds !== null &&
     !keepExplicitlyOpenedThread &&
     !visibleConversationIds.includes(selectedContact.contact_id);
+  // Hide the mobile list and navigation only when a real thread is visible.
+  // An invalid link or a filtered-out conversation must leave navigation usable.
+  const visibleMobileThreadOpen = mobileThreadOpen && Boolean(selectedContact) && !selectedContactIsFilteredOut;
+  useLayoutEffect(() => {
+    setInboxThreadOpen(visibleMobileThreadOpen);
+    return () => setInboxThreadOpen(false);
+  }, [setInboxThreadOpen, visibleMobileThreadOpen]);
 
   return (
     <div ref={mascotHostRef} className="wa-inbox-shell relative flex h-full min-w-0 overflow-hidden bg-[var(--color-bg)]">
       <ConversationList
         conversations={conversations}
-        selectedId={selectedId}
+        selectedId={explicitTargetMismatch ? null : selectedId}
+        deepLinkUnavailable={deepLinkUnavailable}
         onSelect={handleSelectConversation}
         onToggleArchive={handleToggleArchive}
         archivePending={conversationStatePending}
@@ -2251,6 +2289,7 @@ function SwipeArchiveRow({ contactId, displayNameText, archived, pending, enable
 function ConversationList({
   conversations,
   selectedId,
+  deepLinkUnavailable,
   onSelect,
   onToggleArchive,
   archivePending,
@@ -2523,6 +2562,12 @@ function ConversationList({
               : statusCounts.all}
           </p>
         </div>
+
+        {deepLinkUnavailable && (
+          <p role="alert" className="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+            Linked conversation is unavailable or you no longer have access. No other conversation was opened. Select a conversation manually to continue.
+          </p>
+        )}
 
         <div className="mt-3 flex items-center gap-2">
           <div className="relative min-w-0 flex-1">

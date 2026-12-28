@@ -20,7 +20,8 @@ test("sidebar uses coherent compact expanded and mobile-overlay layouts", () => 
   assert.match(sidebarSource, /data-mobile-open=\{mobileOpen \? "true" : "false"\}/);
   assert.match(sidebarSource, /data-inbox-thread=\{inboxThreadOpen \? "true" : "false"\}/);
   assert.ok(sidebarSource.includes('location.pathname === "/inbox"'));
-  assert.match(sidebarSource, /\^\\d\+\$\/\.test\(inboxContactParam \|\| ""\)/);
+  assert.match(sidebarSource, /location\.pathname === "\/inbox" && mobileInboxThreadOpen/);
+  assert.doesNotMatch(sidebarSource, /inboxContactParam/);
   assert.match(sidebarSource, /aria-label="Dismiss navigation"/);
   assert.match(sidebarSource, /aria-controls="portal-sidebar-primary-nav"/);
   assert.match(sidebarSource, /aria-label="Utility navigation"/);
@@ -67,4 +68,16 @@ test("sidebar uses coherent compact expanded and mobile-overlay layouts", () => 
   assert.doesNotMatch(cssSource, /@media \(min-width:\s*1600px\)/);
   assert.doesNotMatch(cssSource, /font-size:\s*0\.5625rem/);
   assert.doesNotMatch(cssSource, /flex-direction:\s*column/);
+});
+
+test("mobile sidebar tracks the rendered Inbox thread instead of an unverified URL", () => {
+  const read = (...parts) => fs.readFileSync(path.join(__dirname, "..", "portal-frontend", "src", ...parts), "utf8");
+  const layout = read("components", "Layout.jsx");
+  const inbox = read("pages", "Inbox.jsx");
+  assert.match(layout, /<InboxThreadNavigationContext\.Provider value=\{setMobileInboxThreadOpen\}>/);
+  assert.match(layout, /<Sidebar mobileInboxThreadOpen=\{mobileInboxThreadOpen\} \/>/);
+  assert.match(inbox, /const setInboxThreadOpen = useSetInboxThreadOpen\(\)/);
+  assert.match(inbox, /const visibleMobileThreadOpen = mobileThreadOpen && Boolean\(selectedContact\) && !selectedContactIsFilteredOut/);
+  assert.match(inbox, /setInboxThreadOpen\(visibleMobileThreadOpen\)/);
+  assert.match(inbox, /return \(\) => setInboxThreadOpen\(false\)/);
 });

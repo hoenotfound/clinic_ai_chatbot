@@ -178,3 +178,36 @@ test("secondary status and foreign passive quarantines satisfy the DB reason con
     });
   }
 );
+
+
+test("rotation review reference is searchable and stable for replay without retaining raw identity",
+  {skip: !connectionString}, async () => {
+    await isolatedSchema(async ({db,pool}) => {
+      await runMigrations(pool,{quiet:true,migrations:loadMigrations()});
+      const item = {
+        fingerprint:"c".repeat(64),reason:"unsupported_whatsapp_event",
+        field:"bsuid_identity_rotation_old_identity_not_bound",
+        accountId:"200000000000002",phoneNumberId:"100000000000002",
+        customerReference:"aabbccddeeff0011",
+        previousUserId:"MY.PrivateOld123",newUserId:"MY.PrivateNew456",
+      };
+      const options={returnCustomerReference:true};
+      assert.deepEqual(await recordQuarantinedWhatsAppChanges([item],db,options),
+        {customerReference:item.customerReference});
+      assert.deepEqual(await recordQuarantinedWhatsAppChanges([
+        {...item,customerReference:"ffeeddccbbaa9988"}],db,options),
+        {customerReference:item.customerReference});
+      assert.deepEqual(await recordQuarantinedWhatsAppChanges([
+        {...item,customerReference:null}],db,options),
+        {customerReference:item.customerReference});
+      const rows=await db.query("SELECT row_to_json(t)::text AS data, seen_count FROM whatsapp_sender_quarantined_events t WHERE customer_reference=$1",
+        [item.customerReference]);
+      assert.equal(rows.rowCount,1);
+      assert.equal(Number(rows.rows[0].seen_count),3);
+      assert.doesNotMatch(rows.rows[0].data,/MY\.Private|ffeeddccbbaa9988/);
+      // A malicious/non-hex value is not stored as an opaque reference.
+      assert.deepEqual(await recordQuarantinedWhatsAppChanges([
+        {...item,fingerprint:"d".repeat(64),customerReference:"MY.PrivateOld123"}],db,options),
+        {customerReference:null});
+    });
+  });

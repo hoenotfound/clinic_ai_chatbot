@@ -3,6 +3,7 @@
 // Operator alerts deliberately exclude customer data, raw Meta webhook bodies
 // and tokens. Every isolated callback is still recorded by the caller.
 const { isTelegramEnabled, postTelegramMessage } = require("./telegramAlertService");
+const { rotationReviewLines } = require("./whatsappIdentityRotationReview");
 
 const ROUTING_REPEAT_MS = 24 * 60 * 60 * 1000;
 const DELIVERY_SUMMARY_MS = 10 * 60 * 1000;
@@ -151,7 +152,7 @@ async function notifyWhatsAppSenderQuarantine(quarantined, {
     message: (events) =>
       "⚠️ WhatsApp customer identity change needs review\n" +
       events.length + " verified provider BSUID rotation event(s) could not be safely applied.\n" +
-      "Audit refs: " + events.map(item => item.fingerprint.slice(0,12)).join(", ") + "\n" +
+      events.map(item => rotationReviewLines(item, env).join("\n")).join("\n\n") + "\n\n" +
       "Review the sender-specific Inbox and the quarantined-event audit. " +
       "Do not merge contacts or resend messages automatically.",
   });

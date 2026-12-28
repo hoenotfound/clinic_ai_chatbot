@@ -4244,7 +4244,7 @@ test("Meta Ads lead preview opens the correct attributed Inbox conversation", as
   }
 });
 
-test("invalid Inbox contact links restore the conversation list and navigation", async ({ page }) => {
+test("invalid Inbox contact links keep navigation usable without opening another customer", async ({ page }) => {
   const activeInbound = new Date().toISOString();
   await mockPortalApi(page, {
     loggedIn: true,
@@ -4270,9 +4270,20 @@ test("invalid Inbox contact links restore the conversation list and navigation",
   const sidebar = page.getByTestId("app-sidebar");
   for (const target of ["/inbox?contact=not-a-contact", "/inbox?contact=999999"]) {
     await page.goto(target);
-    await expect(page).toHaveURL(/\/inbox$/);
+    // Preserve the failed target so a refresh cannot auto-select another
+    // customer; staff can still navigate or deliberately choose a new chat.
+    await expect(page).toHaveURL(new URL(target, page.url()).toString());
+    await expect(sidebar).toHaveAttribute("data-inbox-thread", "false");
     await expect(sidebar).toBeVisible();
     await expect(page.getByLabel("Conversation inbox")).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "Linked conversation is unavailable" })).toBeVisible();
+    await expect(page.locator('section[aria-label="Conversation with Alice Inbox Lead"]')).toHaveCount(0);
+    if (page.viewportSize()?.width < 640) {
+      await page.getByRole("button", { name: "Open sidebar" }).click();
+      await expect(sidebar).toHaveAttribute("data-mobile-open", "true");
+      await page.getByRole("button", { name: "Close sidebar" }).click();
+      await expect(sidebar).toHaveAttribute("data-mobile-open", "false");
+    }
   }
 });
 

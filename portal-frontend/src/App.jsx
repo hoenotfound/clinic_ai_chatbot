@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { api } from "./api";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { BusinessConfigProvider } from "./context/BusinessConfigContext";
@@ -8,6 +8,7 @@ import ScheduledInboxMessages from "./components/ScheduledInboxMessages";
 import PortalRefreshMonitor from "./components/PortalRefreshMonitor";
 import SettingsSectionLayout from "./components/SettingsSectionLayout";
 import Login from "./pages/Login";
+import { inboxLoginState } from "./utils/inboxDeepLink";
 import Inbox from "./pages/Inbox";
 import Contacts from "./pages/Contacts";
 import Settings from "./pages/Settings";
@@ -41,6 +42,7 @@ function homeForPermissions(permissions = {}, user = null) {
 
 function ProtectedRoute({ children, anyCapabilities = [], adminOnly = false }) {
   const { user, username, permissions, loading } = useAuth();
+  const location = useLocation();
 
   if (loading) {
     return (
@@ -50,7 +52,7 @@ function ProtectedRoute({ children, anyCapabilities = [], adminOnly = false }) {
     );
   }
 
-  if (!username) return <Navigate to="/login" replace />;
+  if (!username) return <Navigate to="/login" replace state={inboxLoginState(location)} />;
 
   if (adminOnly && user?.role !== "admin") {
     return <Navigate to={homeForPermissions(permissions, user)} replace />;

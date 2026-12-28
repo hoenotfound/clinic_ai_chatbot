@@ -344,3 +344,23 @@ test("one callback with multiple failures produces one summary with actual count
   assert.match(calls.messages[0], /2 failed or unrecognized delivery-status event\(s\)/);
   assert.match(calls.warnings[0], /2 failed\/unrecognized receipt event\(s\)/);
 });
+
+test("rotation notice identifies each review candidate without exposing provider customer IDs", async () => {
+  const calls = capture();
+  const item = {
+    fingerprint: "f".repeat(64), reason: "unsupported_whatsapp_event",
+    field: "bsuid_identity_rotation_replacement_identity_already_bound",
+    accountId: SECONDARY_ACCOUNT, phoneNumberId: SECONDARY,
+    customerReference: "1234567890abcdef",
+    reviewContacts: {previous: 17, replacement: 24},
+  };
+  assert.equal(await notifyWhatsAppSenderQuarantine([item], {
+    env: {...env, PUBLIC_BASE_URL: "https://portal.example.test"},
+    now: 2000025000000, ...calls,
+  }), true);
+  assert.match(calls.messages[0], /Customer ref: 1234567890abcdef/);
+  assert.match(calls.messages[0], /Inbox \(previous identity; review only\): https:\/\/portal.example.test\/inbox\?contact=17/);
+  assert.match(calls.messages[0], /Inbox \(replacement identity; review only\): https:\/\/portal.example.test\/inbox\?contact=24/);
+  assert.match(calls.messages[0], /Do not merge contacts or resend messages automatically/);
+  assert.doesNotMatch(calls.warnings[0], /1234567890abcdef|contact=/);
+});

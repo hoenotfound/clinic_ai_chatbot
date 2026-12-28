@@ -123,3 +123,67 @@ test("signed rotation audit failure rejects webhook so provider can retry",async
     else process.env.WHATSAPP_SENDER_SCOPED_INGRESS_ENABLED=original;
   }
 });
+
+test("review lookup is read-only, follows durable audit and never delays webhook acknowledgement", async()=>{
+  const before=process.env.WHATSAPP_SENDER_SCOPED_INGRESS_ENABLED;
+  process.env.WHATSAPP_SENDER_SCOPED_INGRESS_ENABLED="true";
+  const steps=[];
+  let finishLookup;
+  const pendingLookup=new Promise(resolve=>{finishLookup=resolve;});
+  let notify;
+  const notified=new Promise(resolve=>{notify=resolve;});
+  const service=createInboundMessageClaimService({
+    senderIdentity:{
+      async rotateSenderUserId(){return {updated:false,reason:"old_identity_not_bound"};},
+      async findRotationReviewContacts(identity){
+        steps.push("lookup");
+        assert.equal(identity.previousUserId,"MY.OldID123");
+        return pendingLookup;
+      },
+    },
+    rotationAudit:async(items,_db,options)=>{
+      steps.push("audit");
+      assert.equal(items[0].reviewContacts,undefined);
+      assert.equal(options.returnCustomerReference,true);
+      assert.equal(Object.hasOwn(items[0],"customerReference"),true);
+      return {customerReference:"aabbccddeeff0011"};
+    },
+    rotationNotify:async(items)=>{steps.push("notify");notify(items[0]);},
+  });
+  try{
+    assert.equal(await service.storeIncomingMessage(parseIncomingMessages(callback([rotation()]))[0]),null);
+    assert.deepEqual(steps,["audit","lookup"]);
+    finishLookup({replacement:77});
+    const notice=await notified;
+    assert.deepEqual(notice.reviewContacts,{replacement:77});
+    assert.equal(notice.customerReference,"aabbccddeeff0011");
+    assert.doesNotMatch(JSON.stringify(notice),/MY\.OldID123|MY\.NewID456/);
+    assert.deepEqual(steps,["audit","lookup","notify"]);
+  }finally{
+    if(before===undefined)delete process.env.WHATSAPP_SENDER_SCOPED_INGRESS_ENABLED;
+    else process.env.WHATSAPP_SENDER_SCOPED_INGRESS_ENABLED=before;
+  }
+});
+test("review lookup failure does not suppress original alert",async()=>{
+  const before=process.env.WHATSAPP_SENDER_SCOPED_INGRESS_ENABLED;
+  process.env.WHATSAPP_SENDER_SCOPED_INGRESS_ENABLED="true";
+  let notify;
+  const notified=new Promise(resolve=>{notify=resolve;});
+  const service=createInboundMessageClaimService({
+    senderIdentity:{
+      async rotateSenderUserId(){return {updated:false,reason:"old_identity_not_bound"};},
+      async findRotationReviewContacts(){throw Error("temporary lookup failure");},
+    },
+    rotationAudit:async()=>1,
+    rotationNotify:async(items)=>notify(items[0]),
+  });
+  try{
+    assert.equal(await service.storeIncomingMessage(parseIncomingMessages(callback([rotation()]))[0]),null);
+    const notice=await notified;
+    assert.equal(notice.reviewContacts,undefined);
+    assert.match(notice.fingerprint,/^[a-f0-9]{64}$/);
+  }finally{
+    if(before===undefined)delete process.env.WHATSAPP_SENDER_SCOPED_INGRESS_ENABLED;
+    else process.env.WHATSAPP_SENDER_SCOPED_INGRESS_ENABLED=before;
+  }
+});

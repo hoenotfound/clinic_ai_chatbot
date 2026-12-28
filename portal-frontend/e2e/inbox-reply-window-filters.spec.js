@@ -35,7 +35,9 @@ function conversation(id, name, changes = {}) {
   };
 }
 
-async function mockInbox(page, conversations, { actor = user } = {}) {
+async function mockInbox(page, conversations, { actor = user, loggedOut = false } = {}) {
+  let authenticated = !loggedOut;
+  const readIds = [];
   // Preserve the server-side state of the mocked conversations. A static
   // is_unread=true response can overwrite the Inbox's optimistic read update
   // when the iPad suite reloads its conversation list.
@@ -55,6 +57,9 @@ async function mockInbox(page, conversations, { actor = user } = {}) {
     if (pathname === "/api/auth/branding") {
       value = { clientName: "Test Clinic", clientLogoUrl: "", loginTagline: "Staff portal" };
     } else if (pathname === "/api/auth/me") {
+      value = authenticated ? { user: actor, username: actor.username } : { user: null };
+    } else if (pathname === "/api/auth/login") {
+      authenticated = true;
       value = { user: actor, username: actor.username };
     } else if (pathname === "/api/conversations") {
       value = currentConversations.map(item => ({ ...item }));
@@ -87,12 +92,21 @@ async function mockInbox(page, conversations, { actor = user } = {}) {
       route.request().method() === "PATCH") {
       const id = Number(pathname.split("/")[3]);
       const payload = JSON.parse(route.request().postData() || "{}");
+      readIds.push(id);
       currentConversations = currentConversations.map(item =>
         Number(item.contact_id) === id
           ? { ...item, is_unread: payload.unread === true }
           : item
       );
       value = currentConversations.find(item => Number(item.contact_id) === id) || {};
+    } else if (/^\/api\/conversations\/\d+\/summary$/.test(pathname)) {
+      const id = Number(pathname.split("/")[3]);
+      const found = currentConversations.find(item => Number(item.contact_id) === id);
+      if (!found) {
+        await route.fulfill({status: 404, contentType:"application/json", body:JSON.stringify({error:"Conversation unavailable"})});
+        return;
+      }
+      value = found;
     } else if (pathname === "/api/conversations/directory-search") {
       // The real directory endpoint returns an array. An unmocked {} response
       // arrives after the 300ms debounce and crashes slower iPad test runs.
@@ -104,6 +118,7 @@ async function mockInbox(page, conversations, { actor = user } = {}) {
     }
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(value) });
   });
+  return { readIds };
 }
 
 async function openFilters(page) {
@@ -455,4 +470,48 @@ test("automation-only permission cannot approve AI or claim a contact", async ({
   await expect(thread.getByRole("button", { name: "Enable AI for this contact" })).toHaveCount(0);
   await expect(thread.getByRole("button", { name: "Take over conversation" })).toHaveCount(0);
   await expect(thread.getByText("AI paused", { exact: true })).toBeVisible();
+});
+
+
+test("Inbox deep link survives staff login and opens only the requested customer", async ({ page }) => {
+  const mock = await mockInbox(page, [
+    conversation(401, "Unrelated Customer", {is_unread: true}),
+    conversation(402, "Rotation Review Customer", {is_unread: true}),
+  ], {loggedOut:true});
+  await page.goto("/inbox?contact=402");
+  await expect(page).toHaveURL(/\/login$/);
+  await page.getByLabel("Username").fill("inbox-reviewer");
+  await page.getByLabel("Password", {exact:true}).fill("test-password");
+  await page.locator("form button[type=submit]").click();
+  await expect(page).toHaveURL(/\/inbox\?contact=402$/);
+  await expect(page.locator('section[aria-label="Conversation with Rotation Review Customer"]')).toBeVisible();
+  await expect(page.locator('section[aria-label="Conversation with Unrelated Customer"]')).toHaveCount(0);
+  expect(mock.readIds).not.toContain(401);
+});
+
+test("missing linked customer never opens or marks an unrelated conversation read", async ({ page }) => {
+  const mock = await mockInbox(page, [conversation(401,"Unrelated Customer",{is_unread:true})]);
+  await page.goto("/inbox?contact=999");
+  await expect(page.getByRole("alert").filter({hasText:"Linked conversation is unavailable"})).toBeVisible();
+  await expect(page).toHaveURL(/\/inbox\?contact=999$/);
+  await expect(page.locator('section[aria-label="Conversation with Unrelated Customer"]')).toHaveCount(0);
+  expect(mock.readIds).toEqual([]);
+  // The staff member can still intentionally select another conversation.
+  await page.getByRole("complementary",{name:"Conversation inbox"}).getByText("Unrelated Customer",{exact:true}).click();
+  await expect(page.locator('section[aria-label="Conversation with Unrelated Customer"]')).toBeVisible();
+  await expect(page).toHaveURL(/\/inbox\?contact=401$/);
+  await expect(page.getByRole("alert").filter({hasText:"Linked conversation is unavailable"})).toHaveCount(0);
+});
+
+test("invalid Inbox deep link fails closed even after login", async ({ page }) => {
+  const mock = await mockInbox(page, [conversation(401,"Unrelated Customer",{is_unread:true})],{loggedOut:true});
+  await page.goto("/inbox?contact=invalid");
+  await expect(page).toHaveURL(/\/login$/);
+  await page.getByLabel("Username").fill("inbox-reviewer");
+  await page.getByLabel("Password", {exact:true}).fill("test-password");
+  await page.locator("form button[type=submit]").click();
+  await expect(page).toHaveURL(/\/inbox\?contact=invalid$/);
+  await expect(page.getByRole("alert").filter({hasText:"Linked conversation is unavailable"})).toBeVisible();
+  await expect(page.locator('section[aria-label="Conversation with Unrelated Customer"]')).toHaveCount(0);
+  expect(mock.readIds).toEqual([]);
 });

@@ -160,14 +160,18 @@ test("Inbox returns to a safe list state when a selected restricted lead is reas
 
   assert.match(inbox, /const stillAccessible = conversations\.some/);
   assert.match(inbox, /if \(stillAccessible\) return/);
-  assert.match(inbox, /const nextConversation = conversations\[0\] \|\| null/);
+  // A revoked explicit contact must leave the Inbox unselected rather than
+  // falling back to an unrelated customer's conversation.
+  assert.match(inbox, /const nextConversation = requestedContactParam === null \? conversations\[0\] : null/);
   assert.match(inbox, /setSelectedId\(nextConversation\?\.contact_id \?\? null\)/);
   assert.match(inbox, /setContactDetailsOpen\(false\)/);
   assert.match(inbox, /setMobileThreadOpen\(false\)/);
-  assert.match(inbox, /setSearchParams\(\{\}, \{ replace: true \}\)/);
+  assert.match(inbox, /if \(requestedContactParam === null\) setSearchParams\(\{\}, \{ replace: true \}\)/);
   assert.match(inbox, /const requestedContactParam = searchParams\.get\("contact"\)/);
-  assert.match(inbox, /if \(conversations\.length === 0\)/);
-  assert.match(inbox, /else if \(requestedContactParam\)/);
+  assert.match(inbox, /const explicitLink = requestedContactParam !== null/);
+  assert.match(inbox, /if \(!requestedConversation\) \{[\s\S]*?setSelectedId\(null\)[\s\S]*?return;/);
+  assert.match(inbox, /const firstConversation = explicitLink \? requestedConversation :/);
+  assert.match(inbox, /Linked conversation is unavailable or you no longer have access/);
 });
 
 test("Contacts exposes the same assignment filter and refreshes assignment badges only on pipeline changes", () => {

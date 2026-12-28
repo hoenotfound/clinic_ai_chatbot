@@ -4,6 +4,7 @@ const { pool } = require("../db/db");
 const senderConversations = require("../db/whatsappSenderConversationRepo");
 const { recordQuarantinedWhatsAppChanges } = require("../db/whatsappSenderQuarantineRepo");
 const { notifyWhatsAppSenderQuarantine } = require("./whatsappSenderQuarantineAlert");
+const { rotationCustomerReference } = require("./whatsappIdentityRotationReview");
 const messagesRepo = require("../db/messagesRepo");
 const pipelineRepo = require("../db/pipelineRepo");
 const inboundProcessingRepo = require("../db/inboundProcessingRepo");
@@ -433,13 +434,14 @@ function createInboundMessageClaimService({
       if (process.env.WHATSAPP_SENDER_SCOPED_INGRESS_ENABLED !== "true") {
         throw new Error("WhatsApp BSUID rotation requires verified sender-scoped ingress.");
       }
-      const result=await senderIdentity.rotateSenderUserId({
+      const rotationIdentity={
         accountId:incoming.businessAccountId,
         phoneNumberId:incoming.businessPhoneNumberId,
         previousUserId:incoming.previousUserId,
         newUserId:incoming.newUserId,
         newPhone:incoming.newPhone || null,
-      },database);
+      };
+      const result=await senderIdentity.rotateSenderUserId(rotationIdentity,database);
       // Provider notifications for missing/ambiguous identities must be
       // visible to operators. Never merge by name, phone similarity or ad.
       // A SHA256 fingerprint is stored instead of customer identifiers.
@@ -455,11 +457,28 @@ function createInboundMessageClaimService({
           field:"bsuid_identity_rotation_"+reason,
           accountId:incoming.businessAccountId,
           phoneNumberId:incoming.businessPhoneNumberId,
+          customerReference:rotationCustomerReference(rotationIdentity),
         };
-        await rotationAudit([notice],database);
+        const persistedAudit = await rotationAudit([notice],database,{returnCustomerReference:true});
         // Only optional notification delivery is asynchronous. The database
         // audit must finish before ACK; failure retries the signed webhook.
-        void Promise.resolve().then(()=>rotationNotify([notice])).catch(
+        void Promise.resolve().then(async () => {
+          const reviewNotice = { ...notice,
+            customerReference: persistedAudit && typeof persistedAudit === "object"
+              ? persistedAudit.customerReference : notice.customerReference,
+          };
+          // Enrichment is optional, read-only and after the durable audit.
+          // Even if the lookup fails, deliver the original review alert.
+          if (typeof senderIdentity.findRotationReviewContacts === "function") {
+            try {
+              reviewNotice.reviewContacts = await senderIdentity.findRotationReviewContacts(
+                rotationIdentity, database);
+            } catch {
+              console.warn("[WhatsApp identity rotation] Inbox review lookup unavailable");
+            }
+          }
+          return rotationNotify([reviewNotice]);
+        }).catch(
           ()=>console.warn("[WhatsApp identity rotation] operator alert unavailable"));
       }
       // No customer turn, AI, opt-in, service window or follow-up is created.
