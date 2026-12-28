@@ -82,6 +82,21 @@ test("Postgres: signed phone and BSUID inbound reuse one sender-bound contact",
     assert.deepEqual(rows.rows.map(x=>x.customer_wa_id),
       ["60123456789","MY.OtherBsuid"]);
 
+    // Review lookup is exact, read-only and sender scoped. An unbound previous
+    // ID may have a replacement candidate but cannot be merged automatically.
+    assert.deepEqual(await senderContacts.findRotationReviewContacts({
+      ...sender,previousUserId:bsuid,newUserId:"MY.OtherBsuid",
+    },setup),{previous:first.id,replacement:second.id});
+    assert.deepEqual(await senderContacts.findRotationReviewContacts({
+      ...sender,previousUserId:"MY.Unknown",newUserId:"MY.OtherBsuid",
+    },setup),{replacement:second.id});
+    assert.deepEqual(await senderContacts.findRotationReviewContacts({
+      accountId:"200000000000099",phoneNumberId:sender.phoneNumberId,
+      previousUserId:bsuid,newUserId:"MY.OtherBsuid",
+    },setup),{});
+    assert.deepEqual(await senderContacts.findRotationReviewContacts({
+      ...sender,previousUserId:"MY.Unknown",newUserId:"MY.Unknown2",
+    },setup),{});
     const conflictingRotation=await senderContacts.rotateSenderUserId({
       ...sender,previousUserId:bsuid,newUserId:"MY.OtherBsuid",
     },pool);
@@ -92,6 +107,9 @@ test("Postgres: signed phone and BSUID inbound reuse one sender-bound contact",
     },pool);
     assert.equal(rotated.updated,true);
     assert.equal(rotated.contactId,first.id);
+    assert.deepEqual(await senderContacts.findRotationReviewContacts({
+      ...sender,previousUserId:bsuid,newUserId:"MY.RotatedABC",
+    },setup),{previous:first.id,replacement:first.id});
     const existing=await senderContacts.claimSenderContact({
       ...sender,customerPhone:"MY.RotatedABC",customerUserId:"MY.RotatedABC",
     },pool,env);

@@ -433,10 +433,54 @@ async function rotateSenderUserId({
   } finally { client.release(); }
 }
 
+// Read-only operator context for quarantined rotations. A link is allowed only
+// for a unique bound conversation on the same verified sender. Historical
+// aliases are exact provider identities, not phone/name similarity. The two
+// identities are independently labelled; neither is permission to merge.
+async function findRotationReviewContacts({
+  accountId, phoneNumberId, previousUserId, newUserId,
+}, database = pool) {
+  const account = digits(accountId, "Meta WhatsApp account ID");
+  const phone = digits(phoneNumberId, "Meta receiving phone ID");
+  const previous = normaliseUserId(previousUserId);
+  const replacement = normaliseUserId(newUserId);
+  if (!previous || !replacement || previous === replacement) return {};
+  const result = await database.query({
+    text: `WITH identities(role, user_id) AS (
+      VALUES ('previous', $3::text), ('replacement', $4::text)
+    ), candidates AS (
+      SELECT i.role, c.id
+      FROM identities i
+      JOIN whatsapp_sender_accounts sa ON sa.meta_account_id=$1
+        AND sa.meta_phone_number_id=$2 AND sa.state='active'
+      JOIN contacts c ON c.whatsapp_sender_id=sa.id AND c.channel='whatsapp'
+      JOIN whatsapp_sender_conversations sc ON sc.sender_id=sa.id
+        AND sc.contact_id=c.id AND sc.customer_wa_id=c.whatsapp_number
+        AND sc.state='bound'
+      WHERE c.whatsapp_user_id=i.user_id OR EXISTS (
+        SELECT 1 FROM whatsapp_sender_user_id_aliases a
+        WHERE a.sender_id=sa.id AND a.contact_id=c.id AND a.previous_user_id=i.user_id
+      )
+    )
+    SELECT role, min(id) AS contact_id FROM candidates
+    GROUP BY role HAVING count(DISTINCT id)=1`,
+    values: [account, phone, previous, replacement],
+    query_timeout: 1500,
+  });
+  const review = {};
+  for (const row of result.rows) {
+    if (row.role === "previous" || row.role === "replacement") {
+      review[row.role] = positiveId(row.contact_id);
+    }
+  }
+  return review;
+}
+
 module.exports = {
   reservePendingConversation,
   claimSenderContact,
   rotateSenderUserId,
+  findRotationReviewContacts,
   findConversationBySender,
   findBoundContactForSender,
   bindExistingContact,
