@@ -23,7 +23,13 @@ export default function Login() {
     }
   }, []);
 
-  if (username) return <Navigate to={inboxLoginDestination(location.state)} replace />;
+  if (username) {
+    const destination = inboxLoginDestination(location.state);
+    // Ordinary login still passes through first-run routing. Only a validated
+    // Inbox return target bypasses the normal home redirect.
+    if (destination === "/") return <Navigate to="/" replace />;
+    return <Navigate to={destination} replace />;
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
