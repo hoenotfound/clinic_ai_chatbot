@@ -88,7 +88,7 @@ function SidebarNavLink({
   );
 }
 
-export default function Sidebar() {
+export default function Sidebar({ mobileInboxThreadOpen = false }) {
   const { user, username, permissions, logout } = useAuth();
   const branding = useClientBranding();
   const location = useLocation();
@@ -106,9 +106,7 @@ export default function Sidebar() {
     ? SETTINGS_ITEM
     : { ...SETTINGS_ITEM, to: "/settings/notifications" };
   const userDisplayName = user?.displayName || username || "User";
-  const inboxContactParam = new URLSearchParams(location.search).get("contact");
-  const inboxThreadOpen =
-    location.pathname === "/inbox" && /^\d+$/.test(inboxContactParam || "");
+  const inboxThreadOpen = location.pathname === "/inbox" && mobileInboxThreadOpen;
   const toggleLabel = isPhone
     ? (mobileOpen ? "Close sidebar" : "Open sidebar")
     : (sidebarExpanded ? "Collapse sidebar" : "Expand sidebar");

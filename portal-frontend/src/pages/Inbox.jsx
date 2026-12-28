@@ -7,6 +7,7 @@ import { api } from "../api";
 import { createInboxFreeWindowCheck } from "../utils/inboxFreeWindowCheck";
 import { usePortalReloadGuard } from "../utils/usePortalReloadGuard.js";
 import { useAuth } from "../context/AuthContext";
+import { useSetInboxThreadOpen } from "../context/InboxThreadNavigationContext";
 import { useToasts, ToastContainer } from "../components/Toast";
 import Lightbox from "../components/Lightbox";
 import ContactAvatar from "../components/ContactAvatar";
@@ -603,6 +604,7 @@ function formatPolicyDate(value) {
 }
 
 export default function Inbox() {
+  const setInboxThreadOpen = useSetInboxThreadOpen();
   const { user, username, permissions } = useAuth();
   const ui = getBusinessTerminology(user?.businessProfile || {});
   const showUnassignedAssignment = user?.features?.leadDistributionEnabled === true;
@@ -2043,13 +2045,17 @@ export default function Inbox() {
   const selectedContact = explicitTargetMismatch ? null : conversations?.find((c) => c.contact_id === selectedId);
   const deepLinkUnavailable = requestedContactParam !== null && conversations !== null &&
     !inboxPageLoading && !conversations.some((c) => Number(c.contact_id) === requestedContactId);
-  // Never hide the mobile list when no conversation is selected, even if an
-  // older navigation event still has the thread-open flag set.
-  const visibleMobileThreadOpen = mobileThreadOpen && Boolean(selectedContact);
   const selectedContactIsFilteredOut =
     selectedContact && visibleConversationIds !== null &&
     !keepExplicitlyOpenedThread &&
     !visibleConversationIds.includes(selectedContact.contact_id);
+  // Hide the mobile list and navigation only when a real thread is visible.
+  // An invalid link or a filtered-out conversation must leave navigation usable.
+  const visibleMobileThreadOpen = mobileThreadOpen && Boolean(selectedContact) && !selectedContactIsFilteredOut;
+  useLayoutEffect(() => {
+    setInboxThreadOpen(visibleMobileThreadOpen);
+    return () => setInboxThreadOpen(false);
+  }, [setInboxThreadOpen, visibleMobileThreadOpen]);
 
   return (
     <div ref={mascotHostRef} className="wa-inbox-shell relative flex h-full min-w-0 overflow-hidden bg-[var(--color-bg)]">
