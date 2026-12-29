@@ -108,11 +108,8 @@ function isBreastLumpConcern(customerText) {
   return BREAST_LUMP_CONCERN.test(String(customerText || ""));
 }
 function hasClinicalMediaRisk(customerText) {
-  // A standalone "operation hours" clause is business hours, not surgery.
-  // Never remove the word from a medical disclosure or a longer clause.
-  const value = String(customerText || "").normalize("NFKC").replace(
-    /(^|[?,，？;；。\n]|\b(?:and|also|dan)\b)(\s*(?:(?:your|clinic|business)\s+)?)operation(?=\s+hours\s*(?:$|[?,，？;；。\n]|\b(?:and|also|dan)\b))/giu,
-    "$1$2opening");
+  // Only mask independently complete administrative hours clauses.
+  const value = require("./verifiedPricingBusinessFacts").normalizeBusinessHoursClinicalText(customerText);
   return isBreastLumpConcern(value) ||
     isUrinaryLeakageConcern(value) ||
     CLINICAL_MEDIA_SUITABILITY.test(value) ||
@@ -170,7 +167,7 @@ function categorizeAiReview(customerText, proposedCategory,{trustStructuredInfor
   if (!hasClinicalMediaRisk(text) && !CLINICAL_QUESTION.test(text) &&
       !MEDICAL_HISTORY.test(text) && !checkKeywordTriggers(text) &&
       (business.standaloneBusinessHoursQuestion(text) ||
-       business.splitPriceHoursQuestion(text))) return "information";
+       business.splitPriceBusinessQuestion(text)||business.splitUnverifiedOfferLocationQuestion(text))) return "information";
   if (proposedCategory !== "information") return "clinical";
   // Generic practitioner titles alone do not constitute a clinical concern.
   // Only accept an explicit structured information decision when independent

@@ -2304,6 +2304,29 @@ async function processIncomingMessage(
     // current-Meta-ad pricing exception may use the legacy reply path.
 
     const aiPricingEnabled = aiPricingMode === "enabled";
+    // Normalize a model-only clinical label BEFORE price selection. A late
+    // review category correction cannot recover a quote that was never given
+    // permission to enter the pricing pipeline. Only bounded administrative
+    // questions with confirmed absence of an earlier clinical review qualify.
+    const businessPriceReviewFacts=require("./utils/verifiedPricingBusinessFacts");
+    if(aiPricingEnabled&&flagged&&reviewRequired&&reviewType==="clinical"&&
+        modelPricingIntent?.structured===true&&modelPricingIntent.outcome==="review_required"&&
+        modelPricingIntent.reviewType==="clinical"&&!languageReviewRequired&&!clinicalAcknowledgement&&
+        !acceptedStaffOffer&&!contact.needs_attention&&contact.mode==="ai"&&
+        !keywordReason&&!urgentSafety&&!marketingStopQuestion&&!bookingReady&&
+        !isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&!hasClinicalMediaRisk(text)&&
+        !rm68ClinicalConcern&&!needsUnverifiedPulseDepthReview(clinicConfig,text)&&
+        clinicConfig.businessType==="tcm_clinic"&&
+        /^neutro\s+sense\b/iu.test(String(clinicConfig.businessName||clinicConfig.clinicName||""))&&
+        (businessPriceReviewFacts.splitPriceBusinessQuestion(text)||businessPriceReviewFacts.splitUnverifiedOfferLocationQuestion(text)||businessPriceReviewFacts.standaloneBusinessHoursQuestion(text))&&
+        categorizeAiReview(text,reviewType)==="information"&&
+        (!canSendAutomatedReply||canSendAutomatedReply())&&
+        (await readRoutineReviewEvidence())?.pendingClinicalReview===false){
+      reviewType="information";
+      modelPricingIntent={...modelPricingIntent,reviewType:"information"};
+      replyOverrideAudit.note("verified_administrative_review_reclassified");
+    }
+
     // This explicit clinic opt-in lets a verified current Meta creative
     // anchor an asked-for treatment price. It never inherits unrelated ads,
     // staff/CRM guesses or clinical suitability claims.
@@ -2971,20 +2994,22 @@ async function processIncomingMessage(
       require("./utils/customerEnquiryEvidence").hasFuturePromotionPermissionWithoutPrice(text);
     const ordinaryOutcomeWithoutPrice = aiPricingEnabled && isTreatmentOutcomeOnly(text) &&
       !legacyPricingApproval.decision && !semanticPricingApproval?.decision && !twoTreatmentQuote;
-    if(ordinaryOutcomeWithoutPrice || futureOfferPermissionOnly){
+    const declinedCommercialOnly=aiPricingEnabled&&require("./utils/customerEnquiryEvidence").hasDeclinedCommercialEnquiry(text)&&
+      !hasExplicitPriceRequest(text);
+    if(ordinaryOutcomeWithoutPrice || futureOfferPermissionOnly || declinedCommercialOnly){
       // A rejected commercial hint must not change conversational or media
       // intent, nor manufacture a conflicting-staff-price fallback.
       priceQuery=false;packageQuery=false;modelPricingStage=null;
       if(modelPricingIntent)modelPricingIntent={...modelPricingIntent,priceQuery:false,packageQuery:false,pricingStage:null,promotionOption:null};
       rejectedModelPricing=false;
     }
-    if(futureOfferPermissionOnly){
+    if(futureOfferPermissionOnly||declinedCommercialOnly){
       // A future marketing opt-in is not a current quote or package request.
       // Keep independent treatment/result intent, not rejected commercial actions.
       twoTreatmentQuote=null;
     }
-    const selectedPricingApproval = futureOfferPermissionOnly
-      ? {decision:null,reason:"future_offer_permission_only"}
+    const selectedPricingApproval = futureOfferPermissionOnly||declinedCommercialOnly
+      ? {decision:null,reason:declinedCommercialOnly?"customer_declined_commercial":"future_offer_permission_only"}
       : unresolvedAssessmentPrice
       ? {decision:null,reason:"assessment_or_treatment_fee_ambiguous"}
       : staleModelPricing
@@ -3852,6 +3877,40 @@ async function processIncomingMessage(
           bookingReady=false;priceQuery=false;packageQuery=false;
           serviceQuery=false;serviceQuerySource=null;details=null;
           reviewContinuationTextOnly=true;
+        }
+      }
+    }
+    // A bounded mixed enquiry with no verified quote still deserves its
+    // confirmed business facts and one safe clarification. Do not turn a
+    // missing monetary fact into a clinical review, or preempt a verified
+    // special/regular price, staff conflict or unresolved known-price review.
+    if(naturalReplyAuthority&&aiPricingEnabled&&flagged&&reviewRequired&&reviewType==="information"&&
+        !languageReviewRequired&&!clinicalAcknowledgement&&!approvedPricingDecision&&!staffPriceConflict&&
+        !unresolvedAssessmentPrice&&!unresolvedKnownPrice&&!fixedAdFirstReply&&!twoTreatmentQuote&&!comboOfferDecision&&
+        !repeatVisitPriceReply&&!pelvicPackageComparison&&!regularPriceReply&&!bookingReady&&!acceptedStaffOffer&&
+        !keywordReason&&!urgentSafety&&!marketingStopQuestion&&!rm68ClinicalConcern&&
+        !isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)&&
+        !needsUnverifiedPulseDepthReview(clinicConfig,text)&&!contact.needs_attention&&contact.mode==="ai"&&
+        clinicConfig.businessType==="tcm_clinic"&&/^neutro\s+sense\b/iu.test(String(clinicConfig.businessName||clinicConfig.clinicName||""))&&
+        (!canSendAutomatedReply||canSendAutomatedReply())&&
+        !(commercialHistory||[]).filter(t=>t?.role==="user").slice(-6).some(t=>
+          hasClinicalMediaRisk(t.content)||isActiveSafetyConcern(t.content)||isExplicitStaffRequest(t.content))){
+      const mixed=businessPriceReviewFacts.splitPriceBusinessQuestion(text)||businessPriceReviewFacts.splitUnverifiedOfferLocationQuestion(text);
+      const hoursOnly=businessPriceReviewFacts.standaloneBusinessHoursQuestion(text);
+      if(mixed||hoursOnly){
+        const locationFacts=mixed?.locationText?confirmedSingleBranchLocationAnswer({customerText:mixed.locationText,
+          branches:clinicConfig.branches,language:mediaLanguage,resolvedLanguage:mediaLanguage,omitInvitation:true}):null;
+        const hoursFacts=(mixed?.hoursText||hoursOnly)?confirmedBusinessHoursAnswer({customerText:mixed?.hoursText||text,
+          hours:clinicConfig.hours,language:mediaLanguage}):null;
+        const clarification=require("./utils/neutroAiReplyAuthority").routineTextRecoveryContract({
+          customerText:text,history:commercialHistory,language:mediaLanguage,services:clinicConfig.services,
+          serviceAliases:clinicConfig.serviceAliases,locationFacts,hoursFacts,allowPriceClarification:true});
+        if(clarification&&(await readRoutineReviewEvidence())?.pendingClinicalReview===false){
+          reply=replyOverrideAudit.change("verifiedMixedBusinessClarification",reply,clarification.fallback);
+          flagged=false;reviewRequired=false;reviewType=null;bookingReady=false;
+          priceQuery=false;packageQuery=false;serviceQuery=false;serviceQuerySource=null;details=null;
+          modelPricingIntent=null;modelPricingStage=null;clinicalAcknowledgement=null;
+          replyOverrideAudit.note("verified_mixed_business_review_recovery");
         }
       }
     }
@@ -4915,6 +4974,8 @@ async function processIncomingMessage(
         if(["customer_concern_both","confirmed_prior_quote"].includes(priceDecision.source)||
           (!approvedOrdinaryRequest&&!require("./utils/customerEnquiryEvidence").isStandalonePriceQuestion(text)))
           return unavailable("request_not_verified");
+        if((mixedPriceLocation&&!locationFacts)||(mixedPriceHours&&!hoursFacts))
+          return unavailable("additional_business_fact_unconfigured");
         const partial=Boolean(partialCommercialRecovery&&(areaDiscount||mixedAftercarePlan||!mixed&&!mixedHours&&!guidance&&!durationContext));
         if((verifiedPricingNonPriceGuidance&&verifiedPricingNonPriceGuidance!==guidance?.answer&&!mediaProcessContext&&!partial)||(!mixed&&locationFacts&&!partial)||(!mixedHours&&hoursFacts&&!partial)||
           (!mixed&&!mixedHours&&!guidance&&!durationContext&&!partial&&require("./utils/verifiedPriceReply").hasAdditionalPriceFallbackQuestion(text))||
@@ -5253,7 +5314,10 @@ async function processIncomingMessage(
               if(draft===composed&&finalApprovedQuoteStatus(draft,priceDecision,quoteContext)==="quoted")return true;
               if(ordinary.partialAnswer)return priceReject("draft_unresolved_question_not_acknowledged");
             }
-            const valid=ordinary.mixed
+            const valid=ordinary.mixed&&ordinary.mixedHours
+              ?businessFacts.verifyMixedPriceAdditionalDraft(draft,value=>businessFacts.verifyLocationDraft(value,locationFacts,{allowNeutralCourtesy:true})==="verified_address_only",
+                remainder=>businessFacts.verifyMixedPriceAdditionalDraft(remainder,value=>verifyBusinessHoursDraft(value,hoursFacts,{allowNeutralCourtesy:true}),validatePrice))
+              :ordinary.mixed
               ?businessFacts.verifyMixedPriceLocationDraft(draft,locationFacts,validatePrice)
               :ordinary.mixedHours?businessFacts.verifyMixedPriceAdditionalDraft(draft,value=>verifyBusinessHoursDraft(value,hoursFacts,{allowNeutralCourtesy:true}),validatePrice)
               :ordinary.guidance?businessFacts.verifyMixedPriceAdditionalDraft(draft,value=>require("./utils/verifiedSpecialReply").verifiedRoutineEquivalent(value,ordinary.guidance.answer,mediaLanguage),validatePrice)

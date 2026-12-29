@@ -5,7 +5,7 @@
 // context; all quoted prices must come from active configured offers.
 const { safeServiceFromCustomer, hasTreatmentPriceContent, hasCommercialReplyContent } = require("./initialOfferReplyGuard");
 const { serviceCandidates, findServicesInText } = require("./conversationPromptContext");
-const { isTreatmentScopeAnswer, isTreatmentScopeQuestion, isGenericEnglishAmountQuestion, isGenericChineseFeeQuestion, isFirstTrialAmountQuestion, stripFutureFollowUpPermission, hasExplicitPriceRequest, hasExplicitPackageOptionsRequest, hasFuturePromotionPermissionWithoutPrice, isStandalonePriceQuestion, isContextualAdServiceEnquiry, LOCAL_WHATSAPP_PRICE } = require("./customerEnquiryEvidence");
+const { isTreatmentScopeAnswer, isTreatmentScopeQuestion, isGenericEnglishAmountQuestion, isGenericChineseFeeQuestion, isFirstTrialAmountQuestion, stripFutureFollowUpPermission, hasExplicitPriceRequest, hasExplicitPackageOptionsRequest, hasDeclinedCommercialEnquiry, hasFuturePromotionPermissionWithoutPrice, isStandalonePriceQuestion, isContextualAdServiceEnquiry, LOCAL_WHATSAPP_PRICE } = require("./customerEnquiryEvidence");
 const { isComplimentaryAssessmentFeeQuestion, unresolvedIntroAssessmentPriceReference } = require("./complimentaryAssessmentExperience");
 const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 const { isGreetingOrLanguageOnly } = require("./chatLanguage");
@@ -76,7 +76,7 @@ function hasCurrentPriceAmountRequest(customerText) {
   // separator. Do not treat its administrative clause as treatment intent.
   if (/[?,，？。;；\n]|地址[iI]/u.test(current)) {
     const business=require("./verifiedPricingBusinessFacts");
-    const mixed=business.splitPriceLocationQuestion(current)||business.splitPriceHoursQuestion(current);
+    const mixed=business.splitPriceBusinessQuestion(current);
     if(mixed)return hasExplicitPriceRequest(mixed.priceText);
   }
   // This shared customer-evidence gate prevents an AI priceQuery hint from
@@ -784,7 +784,7 @@ const PERIOD_HISTORY = /(?:月经|月經|经期|經期|来例假|來例假|menst
 // unchanged for approval, clinical checks, final wording and media.
 function mixedPriceContext(customerText,history){
   const business=require("./verifiedPricingBusinessFacts");
-  const mixed=business.splitPriceLocationQuestion(customerText)||business.splitPriceHoursQuestion(customerText);
+  const mixed=business.splitPriceBusinessQuestion(customerText);
   if(!mixed||hasClinicalMediaRisk(customerText)||!Array.isArray(history)||
      history.at(-1)?.role!=="user"||pricingMessageText(history.at(-1)).trim()!==String(customerText||"").trim())return null;
   return {customerText:mixed.priceText,conversationHistory:[...history.slice(0,-1),{...history.at(-1),content:mixed.priceText}]};
@@ -792,7 +792,8 @@ function mixedPriceContext(customerText,history){
 function isolatedVerifiedAmountQuestion(text) {
   const value=String(text||"").normalize("NFKC").trim();
   const business=require("./verifiedPricingBusinessFacts");
-  if(!hasClinicalMediaRisk(value)&&(business.splitPriceLocationQuestion(value)||business.splitPriceHoursQuestion(value)))return true;
+  if(require("./repeatVisitPriceReply").hasExplicitSubsequentPriceEvidence(value))return false;
+  if(!hasClinicalMediaRisk(value)&&business.splitPriceBusinessQuestion(value))return true;
   return Boolean(value && value.length<=70 && hasExplicitPriceRequest(value) &&
     (isGenericChineseFeeQuestion(value) || (isStandalonePriceQuestion(value) && hasCurrentPriceAmountRequest(value))));
 }
@@ -987,7 +988,7 @@ function directDeliveredPriceReference({customerText,conversationHistory=[],serv
   const mixed=mixedPriceContext(current,conversationHistory);
   if(mixed)return directDeliveredPriceReference({...mixed,services,serviceAliases,resultMedia,complimentaryAssessmentExperienceEnabled,now});
   if (!isStandalonePriceQuestion(current) || !hasCurrentPriceAmountRequest(current) ||
-      hasClinicalMediaRisk(current) || SPECIFIC_ADMIN_FEE.test(current) ||
+      require("./repeatVisitPriceReply").hasExplicitSubsequentPriceEvidence(current) || hasClinicalMediaRisk(current) || SPECIFIC_ADMIN_FEE.test(current) ||
       REFUSAL.test(current) || RESET.test(current) || AD_BROAD_TOPIC.test(current)) return null;
   const turns=Array.isArray(conversationHistory)?conversationHistory:[];
   const end=turns.length-1, last=turns[end], floor=Math.max(0,end-10);
@@ -1649,13 +1650,14 @@ function hasCustomerRequestedPriceReply({
   customerText, pricingDecision = null, allowOfferEnquiries = false,
 } = {}) {
   const current = String(customerText || "").trim();
+  if(hasDeclinedCommercialEnquiry(current)&&!hasExplicitPriceRequest(current))return false;
   // Bare Malay quantity words are not a general commercial signal. Only
   // an independently approved treatment-scoped decision can authorize them.
   if(ambiguousMalayAmountQuestion(current))return Boolean(pricingDecision?.clarifiedPriceService && pricingDecision?.prices?.length);
   return Boolean(current) &&
     !hasFuturePromotionPermissionWithoutPrice(current) &&
     !isPurePriceObjection(current) &&
-    ((allowOfferEnquiries===true && (isGenericCurrentCommercialQuestion(current)||isBroadCommercialQuestion(current)||hasExplicitPackageOptionsRequest(current))) ||
+    ((allowOfferEnquiries===true && !hasDeclinedCommercialEnquiry(current) && (isGenericCurrentCommercialQuestion(current)||isBroadCommercialQuestion(current)||hasExplicitPackageOptionsRequest(current))) ||
       require("./customerEnquiryEvidence").isUnscopedPriceDetailsQuestion(current) ||
       hasCurrentPriceAmountRequest(current) || isDeliveredResultAmountQuestion(current) ||
       (isContinuedTreatmentPriceQuestion(current) && hasExplicitPriceRequest(current)) ||

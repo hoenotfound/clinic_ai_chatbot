@@ -1,5 +1,5 @@
 const { isGreetingOrLanguageOnly } = require("./chatLanguage");
-const { withoutExplicitMarketingRefusal } = require("./marketingRefusal");
+const { hasExplicitMarketingRefusal, withoutExplicitMarketingRefusal } = require("./marketingRefusal");
 
 // Independent evidence from the CURRENT customer text. A model flag or Meta
 // attribution is not enough to send unsolicited promotions/result images.
@@ -172,10 +172,22 @@ function isFollowUpConsentEnquiry(customerText) {
 const ACK_ONLY = /^(?:ok(?:ay)?|kk|k|alright|all\s+right|noted|thanks?(?:\s+you)?|thank\s+you|tq|thx|sure|yes|yeah|yep|no|nope|later|fine|got\s+it|received|好的|好|好吧|谢谢|謝謝|收到|明白|嗯|哦|是的|可以|好呀|baik|terima\s+kasih|faham|boleh|ya|tak|👍|🙏|😊|🙂)[\s.!！。~👍🙏😊🙂]*$/iu;
 const ADMIN_ONLY = /^(?:(?:where\s+(?:are|is)|what\s+(?:are|is)\s+(?:your|the)|can\s+you\s+(?:give|send)\s+(?:me\s+)?)\s*)?(?:address|location|branch(?:es)?|business\s+hours?|opening\s+hours?|contact|phone\s+number|whatsapp|opening\s+time|clinic\s+location|appointment\s+slots?|营业时间|營業時間|分店|地址|电话号码|電話號碼|在哪里|在哪裡|营业吗|營業嗎|lokasi|alamat|cawangan|waktu\s+operasi)(?:[\s?？!.。]*)$/iu;
 
+// A refusal takes priority over the loose offer/option detectors. Keep
+// explicitly requested new-treatment monetary quotes on their existing
+// independently verified refusal/correction path.
+function hasDeclinedCommercialEnquiry(customerText){
+  const value=String(customerText||"").normalize("NFKC").trim();
+  return hasExplicitMarketingRefusal(value)||DECLINED_PRICE.test(value)||
+    /\b(?:no need to|don['’]?t|do not|not necessary to|never)\s+(?:show|send|share|give|ask for|see|receive)(?:\s+me)?\s+(?:any\s+|the\s+)?(?:packages?|promotions?|promos?|offers?|prices?|deals?|discounts?)\b/iu.test(value)||
+    /(?:^|[?,.;！。；，\n]|\b(?:but|actually)\b)\s*(?:(?:i(?:'m| am)|we(?:'re| are))\s+)?(?:not interested|no interest|not keen|tak berminat|tidak berminat|没兴趣|沒興趣|不感兴趣|不感興趣)(?:\s*(?:in (?:them|it|any (?:offers?|promotions?|packages?)))?)?[\s.!！。?？]*$/iu.test(value)||
+    /(?:不要|不用|无需|無需|不需要|不想|别|別)(?:再|给我|給我|发|發|看|了解|知道|发送|發送|任何|新的|这些|這些|任何的|问|問){0,6}(?:优惠|優惠|促销|促銷|配套|套餐|价格|價格|价钱|價錢|报价|報價)|\b(?:tak|tidak)\s+(?:mahu|nak|perlu|ingin)\s+(?:tahu |lihat |terima )?(?:pakej|harga|promosi|tawaran)\b/iu.test(value);
+}
+
 // A model packageQuery flag alone is not authorization to send an offer.
 // Require positive option-list evidence in the customer's own CURRENT text.
 function hasExplicitPackageOptionsRequest(customerText) {
   const current = String(customerText || "").trim();
+  if(hasDeclinedCommercialEnquiry(current))return false;
   return /^(?:is there|are there|do you have)\s+(?:any|a)\s+(?:packages?|pakej)(?:\s+(?:available|ya|ah|please))?[\s?？.!！]*$/iu.test(current) ||
     PACKAGE_OPTIONS_REQUEST.test(current) ||
     /(?:有(?:什么|什麼|哪些|没有|沒有).{0,16}(?:优惠|優惠|促销|促銷)|(?:哪些|什么|什麼)(?:优惠|優惠|促销|促銷)|(?:优惠|優惠|促销|促銷).{0,12}(?:有哪些|有什[么麼]|有哪[些种種])|\b(?:what|which|any|show|list|available|have)\b.{0,30}\b(?:offers?|promos?|promotions?|deals?)\b|\b(?:ada|apa|senarai|pilihan)\b.{0,25}\b(?:promosi|tawaran)\b)/iu.test(current);
@@ -184,6 +196,7 @@ function hasExplicitPackageOptionsRequest(customerText) {
 function hasCustomerPriceEnquiry(customerText) {
   const value = String(customerText || "").trim();
   if (!value || isGreetingOrLanguageOnly(value) || ACK_ONLY.test(value)) return false;
+  if(hasDeclinedCommercialEnquiry(value)&&!hasExplicitPriceRequest(value))return false;
   // Declining one treatment must not suppress a separate, explicit CURRENT
   // pricing question about another treatment in the same customer message.
   // A standalone refusal still does not authorize promotional images.
@@ -239,6 +252,7 @@ function isGenericEnglishAmountQuestion(value) {
   // A bounded local English session-amount question: the courtesy and
   // conversational particles are not separate enquiry obligations.
   if (/^(?:(?:please|pls|plz)\s+(?:share|tell me)[,.…\s]+)?(?:one|1|a)\s+session\s+(?:(?:around|about|approximately)\s+)?how much(?:\s+(?:ya|ah|lah|please))?[\s?？.!！]*$/iu.test(text)) return true;
+  if (/^(?:please\s+|pls\s+)?how much(?: is it)?\s+(?:per|for)\s+(?:(?:one|a|1)\s+)?(?:session|section|treatment)(?:\s+(?:ya|ah|lah|please))?[\s?？.!！]*$/iu.test(text))return true;
   // A repeat request is still a current amount question, not a subsequent-session quote.
   if(text.length<=115 && /^(?:what(?:['’]?s| is| are)\s+(?:(?:the|your)\s+)?(?:price|cost|fee|rate)s?|(?:the\s+)?(?:price|cost|fee|rate)s?|how much(?: is it)?)\s+again[\s?？.!！]*$/iu.test(text))return true;
   return text.length<=115 &&
@@ -367,4 +381,4 @@ function isUnscopedPriceDetailsQuestion(value){
   return /^(?:(?:hi|hello|hey)[, ]+)?(?:(?:can|could|may)\s+(?:you\s+)?|(?:please|pls|plz)\s+)?(?:(?:pm|dm|send|share|give|tell)\s+(?:me\s+)?)?(?:the\s+)?(?:price|pricing|cost|fees?)(?:\s*(?:and|n|&|\+)\s*(?:the\s+)?(?:details?|info(?:rmation)?))?(?:\s+(?:in\s+(?:english|chinese|malay)|please|pls|plz))*[\s?？.!！]*$/iu.test(text) &&
     /\b(?:pm|dm|send|share|give|tell|details?|info(?:rmation)?)\b/iu.test(text);
 }
-module.exports = { contextualReplyRecoveryPrompt, isUnscopedPriceDetailsQuestion, hasContextualReplyRecoveryTurn, isTreatmentScopeAnswer, isTreatmentScopeQuestion, isGenericEnglishAmountQuestion, isGenericChineseFeeQuestion, isFirstTrialAmountQuestion, LOCAL_MONETARY_QUESTION, LOCAL_WHATSAPP_PRICE, isStandalonePriceQuestion, isContextualBarePriceQuestion, hasExplicitPriceRequest, hasCustomerPriceEnquiry, hasExplicitPackageOptionsRequest, hasCustomerServiceEnquiry, isContextualAdServiceEnquiry, isFollowUpConsentEnquiry, hasFuturePromotionPermissionWithoutPrice, stripFutureFollowUpPermission };
+module.exports = { contextualReplyRecoveryPrompt, isUnscopedPriceDetailsQuestion, hasContextualReplyRecoveryTurn, isTreatmentScopeAnswer, isTreatmentScopeQuestion, isGenericEnglishAmountQuestion, isGenericChineseFeeQuestion, isFirstTrialAmountQuestion, LOCAL_MONETARY_QUESTION, LOCAL_WHATSAPP_PRICE, isStandalonePriceQuestion, isContextualBarePriceQuestion, hasExplicitPriceRequest, hasCustomerPriceEnquiry, hasExplicitPackageOptionsRequest, hasDeclinedCommercialEnquiry, hasCustomerServiceEnquiry, isContextualAdServiceEnquiry, isFollowUpConsentEnquiry, hasFuturePromotionPermissionWithoutPrice, stripFutureFollowUpPermission };

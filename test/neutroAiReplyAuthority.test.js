@@ -1774,12 +1774,28 @@ test("actual server final wording boundary holds backend output and never bypass
  }
  // Dec 29: an ordinary hours question must not be mistaken for surgery;
  // both current configured prices and hours must survive final wording.
- for(const mode of ["observe","enabled"]){
-   const recovered=await run({verified:true,semantic:true,pelvicCase:"delivered",customerText:"Operation hours, price ?",businessContext:true,language:"en",correctionExhausted:true,senderId:2,mode});
-   assert.match(recovered.result.reply,/RM388/u);
-   assert.match(recovered.result.reply,/RM268/u);
-   assert.match(recovered.result.reply,/Tuesday|Tue/u);
+ for(const mode of ["observe","enabled"])for(const customerText of [
+   "Operation hours, price ?","Operation hours and how much per treatment?",
+   "Opening hours, price, location?","Working hours, price?"
+ ]){
+   const recovered=await run({verified:true,semantic:true,pelvicCase:"delivered",customerText,businessContext:true,language:"en",correctionExhausted:true,senderId:2,mode});
+   assert.match(recovered.result.reply,/RM388/u,customerText);
+   assert.match(recovered.result.reply,/RM268/u,customerText);
+   assert.match(recovered.result.reply,/Tuesday|Tue/u,customerText);
+   if(customerText.includes("location"))assert.match(recovered.result.reply,/Dataran 3 Two/u,customerText);
    assert.equal(recovered.reviews,0);
+   const plan=recovered.mediaAuthority.finalizePricingMediaAuthority({...recovered.facts,authorityRequired:true,approvedDecision:recovered.decision,reply:recovered.result.reply,naturalReplyAuthority:true});
+   assert.equal(plan.quoteStatus,"quoted",customerText);
+   const blocked=await run({verified:true,semantic:true,pelvicCase:"delivered",customerText,businessContext:true,language:"en",senderId:2,mode,takeover:true});
+   assert.equal(blocked.result.reply,undefined,customerText);
+ }
+ // "Per session" is not proof that the First Trial rate applies to later visits.
+ for(const mode of ["observe","enabled"]){
+   const recovered=await run({verified:true,noApproval:true,ambiguousPriceCase:true,semantic:true,
+     customerText:"Operation hours and how much per session?",businessContext:true,language:"en",senderId:2,mode});
+   assert.match(recovered.result.reply,/Tuesday|Tue/u);
+   assert.match(recovered.result.reply,/first trial or the later-session rate/u);
+   assert.doesNotMatch(recovered.result.reply,/RM\s*\d/u);
  }
  // Direct first-message enquiries have no result-photo or ad context to rely on.
  for(const mode of ["observe","enabled"])for(const [channel,senderId] of [["whatsapp",1],["whatsapp",2],["facebook",1]]){
