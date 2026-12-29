@@ -5,7 +5,7 @@
 // the same selected contract is used for final wording and media.
 const {hasClinicalMediaRisk}=require("./aiReviewPolicy");
 const {isStandalonePriceQuestion,hasExplicitPriceRequest}=require("./customerEnquiryEvidence");
-const {isVerifiedStaffTurn,pricingMessageText}=require("./priceFollowUpContext");
+const {isVerifiedStaffTurn,pricingMessageText,pricingContextAt}=require("./priceFollowUpContext");
 const {safeServiceFromCustomer}=require("./initialOfferReplyGuard");
 const {serviceCandidates,findServicesInText}=require("./conversationPromptContext");
 const {getActivePromotions}=require("./activePromotion");
@@ -39,7 +39,7 @@ function resolveAdjacentCoursePrice({customerText,conversationHistory=[],service
   const last=conversationHistory.at(-1),prior=conversationHistory.at(-2);
   // Match the persisted inbound, not the time a worker happens to run.
   // An untrusted/missing anchor retains the original short freshness window.
-  const received=inboundAt==null?now:new Date(inboundAt).getTime();
+  const received=pricingContextAt({customerText,conversationHistory,inboundAt,now});
   if(!Number.isFinite(received)||received>now+60000)return null;
   if(last?.role!=="user"||prior?.role!=="user"||isVerifiedStaffTurn(last)||isVerifiedStaffTurn(prior)||
      pricingMessageText(last).trim()!==String(customerText).trim()||
@@ -64,44 +64,84 @@ function resolveAdjacentCoursePrice({customerText,conversationHistory=[],service
 }
 
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-function isComboTimingOnlyRemainder(text){
-  // Remove precisely one independently recognized timing question. Do not
-  // discard additional business, safety, suitability or treatment requests.
-  const timing=require("./verifiedPriceReply").isBoundedComboTimingQuestion;
-  const parts=String(text||"").normalize("NFKC").split(/[?？。;；!！\n]+/u).map(s=>s.trim()).filter(Boolean);
-  if(parts.length===1){
-    // Also accept a single sentence joined by a conjunction/comma, but only
-    // when the entire suffix is one independently bounded timing question.
-    const clause=parts[0];
-    const boundaries=[...clause.matchAll(/(?<!\d),|,(?!\d)|(?:然后|然後|以及|还有|還有)|\b(?:and|dan|also)\b/giu)];
-    const split=boundaries.filter(m=>timing(clause.slice(m.index+m[0].length)));
-    if(split.length===1){
-      const m=split[0];
-      parts.splice(0,1,clause.slice(0,m.index).trim(),clause.slice(m.index+m[0].length).trim());
+// Decompose only the answer obligations of an ALREADY selected special
+// quote. This cannot select a treatment, authorize a price, or reinterpret
+// an unknown extra enquiry as a verified fact.
+function splitSelectedSpecialQuestions(text,{allowTiming=false}={}){
+  const priceFacts=require("./verifiedPriceReply"),business=require("./verifiedPricingBusinessFacts");
+  const value=String(text||"").normalize("NFKC").trim();
+  if(!value||value.length>240)return null;
+  const conditionalPrice=/^(?:如果|假如)(?:选择|選擇)?(?:购买|購買|买|買)\s*(?:这|這)?\s*3\s*d\s*[+＋]\s*9\s*d\s*(?:配套|套餐|组合|組合)[,，]\s*(?:所有消费|所有消費|总共|總共|总价|總價|一共)\s*(?:只需|只要|是|需要)\s*(?:RM|MYR)\s*\d{2,6}$/iu;
+  const clean=q=>q.trim().replace(/^(?:and\b|also\b|dan\b|juga\b|还有|還有|另外|以及)\s*/iu,"").trim();
+  const classify=raw=>{
+    const q=clean(raw);
+    if(!q)return null;
+    if(allowTiming&&priceFacts.isBoundedComboTimingQuestion(q))
+      return {kind:priceFacts.asksComboScheduling(q+"?")?"scheduling":"duration",text:q};
+    if(business.standaloneBusinessHoursQuestion(q))return {kind:"hours",text:q};
+    if(business.standaloneLocationQuestion(q))return {kind:"location",text:q};
+    if(!hasExplicitPriceRequest(q+"?")||require("./customerEnquiryEvidence").hasDeclinedCommercialEnquiry(q))return null;
+    if(conditionalPrice.test(q))return {kind:"price",text:q};
+    // A conjunction linking the two known facial codes is not a second
+    // question. Everything else must be independently classified.
+    const scoped=q.replace(/(?:3\s*d\s*(?:and|dan|和|与|與|&|、)\s*9\s*d|9\s*d\s*(?:and|dan|和|与|與|&|、)\s*3\s*d)/giu,"3D + 9D");
+    if(/(?<!\d),|,(?!\d)|(?:然后|然後|以及|还有|還有|另外|并且|並且)|\b(?:and|dan|also|then|but|or|atau|juga)\b/iu.test(scoped)||
+       priceFacts.hasAdditionalPriceFallbackQuestion(scoped+"?"))return null;
+    return {kind:"price",text:q};
+  };
+  const memo=new Map();
+  function decompose(part,depth=0){
+    if(depth>4)return null;
+    const key=depth+":"+part;
+    if(memo.has(key))return memo.get(key);
+    const single=classify(part);
+    if(single){const result=[single];memo.set(key,result);return result;}
+    const boundaries=[...part.matchAll(/(?<!\d),|,(?!\d)|(?:然后|然後|以及|还有|還有|另外|并且|並且)|\b(?:and|dan|also|then|juga)\b/giu)];
+    if(boundaries.length<=8)for(const boundary of boundaries){
+      const before=part.slice(0,boundary.index),after=part.slice(boundary.index+boundary[0].length);
+      if(!before.trim()||!after.trim())continue;
+      const left=decompose(before,depth+1),right=decompose(after,depth+1);
+      if(left&&right){const result=[...left,...right];memo.set(key,result);return result;}
     }
+    memo.set(key,null);return null;
   }
-  if(parts.length!==2||!hasExplicitPriceRequest(parts[0]+"？")||!asksComboDuration(parts[1]))return false;
-  const pricePart=parts[0]+"？";
-  // A conditional purchase confirmation may have a comma before the total.
-  // All other compound price clauses need an independent complete answer.
-  if(require("./verifiedPriceReply").hasAdditionalPriceFallbackQuestion(pricePart)&&
-     !/^(?:如果|假如)(?:选择|選擇)?(?:购买|購買|买|買)\s*(?:这|這)?\s*3\s*d\s*[+＋]\s*9\s*d\s*(?:配套|套餐|组合|組合)[,，]\s*(?:所有消费|所有消費|总共|總共|总价|總價|一共)\s*(?:只需|只要|是|需要)\s*(?:RM|MYR)\s*\d{2,6}\s*[?？]$/iu.test(pricePart))return false;
-  return timing(parts[1]);
+  const parts=value.split(/[?？。;；!！\n]+/u).map(q=>q.trim()).filter(Boolean);
+  if(parts.length>5)return null;
+  const classified=parts.map(part=>decompose(part));
+  if(classified.some(q=>!q))return null;
+  const obligations=classified.flat();
+  if(obligations.length<2||obligations.length>5||
+     new Set(obligations.map(q=>q.kind)).size!==obligations.length||
+     !obligations.some(q=>q.kind==="price"))return null;
+  return Object.freeze(Object.fromEntries(obligations.map(q=>[q.kind,q.text])));
+}
+function isComboTimingOnlyRemainder(text){
+  const questions=splitSelectedSpecialQuestions(text,{allowTiming:true});
+  return Boolean(questions&&(questions.duration||questions.scheduling)&&!questions.hours&&!questions.location);
+}
+function specialBusinessFacts({questions,branches=[],hours,language="zh"}={}){
+  const b=require("./verifiedPricingBusinessFacts");
+  const location=questions?.location?b.confirmedSingleBranchLocationAnswer({
+    customerText:questions.location,branches,language,resolvedLanguage:language,omitInvitation:true}):null;
+  const schedule=questions?.hours?b.confirmedBusinessHoursAnswer({customerText:questions.hours,hours,language}):null;
+  if(questions?.location&&!location||questions?.hours&&!schedule)return null;
+  return {location,schedule,reply:[location?.reply,schedule?.reply].filter(Boolean).join("\n\n")};
 }
 
 // Revalidate the already-selected special offer independently of whether
 // fallback wording is eligible. Null is never permission to send a stale
 // price. Reuse the original resolvers, including the facial-menu sources.
 function currentSpecialPricingDecision({authority,customerText,conversationHistory=[],services=[],
-  serviceAliases=[],promotions=[],language="zh",approvedRegularDecision=null,now=Date.now()}={}){
+  serviceAliases=[],promotions=[],language="zh",approvedRegularDecision=null,now=Date.now(),inboundAt=null}={}){
   if(!authority)return null;
   const {kind,decision}=authority;
-  const inputs={customerText,conversationHistory,services,serviceAliases,promotions,language,now};
-  const session=()=>require("./shadowPriceException").recentVerifiedPricingSession(conversationHistory,customerText,now);
+  const inputs={customerText,conversationHistory,services,serviceAliases,promotions,language,now,inboundAt};
+  const contextAt=pricingContextAt({customerText,conversationHistory,inboundAt,now});
+  const session=(at=now)=>require("./shadowPriceException").recentVerifiedPricingSession(conversationHistory,customerText,at);
   let fresh=null;
   if(kind==="combo"){
     const resolver=require("./neutroComboOfferReply");
-    fresh=decision.mode==="direct"?resolver.resolveNeutroComboOfferReply({...inputs,session:session()}):
+    fresh=decision.mode==="direct"?resolver.resolveNeutroComboOfferReply({...inputs,session:session(contextAt)}):
       resolver.resolveContextualNeutroComboQuestion({...inputs,history:conversationHistory});
   }else if(kind==="pelvic"){
     fresh=require("./neutroPelvicPackageComparison").resolveNeutroPelvicPackageComparison(inputs);
@@ -134,6 +174,14 @@ function selectedSpecialPriceCurrent(inputs){
   return Boolean(currentSpecialPricingDecision(inputs));
 }
 
+// One validity gate for all monetary delivery routes, including a durable
+// information-review text reply. An ordinary amount-free acknowledgement
+// is allowed only when the caller has independently validated that wording.
+function selectedPricingFactsCurrent({authority,promotions=[],now=Date.now(),...inputs}={}){
+  if(authority?.kind==="ordinary")return approvedPackagePricesCurrent(authority.decision,promotions,now);
+  return selectedSpecialPriceCurrent({authority,promotions,now,...inputs});
+}
+
 // Recheck the selected contract against the current facts. It is never
 // reconstructed from arbitrary model wording or a previously rejected draft.
 // Current clinical/staff/booking/ownership vetoes are enforced by the caller
@@ -141,27 +189,35 @@ function selectedSpecialPriceCurrent(inputs){
 function verifiedProtectedPricingReply({authority,customerText,conversationHistory=[],services=[],
   serviceAliases=[],promotions=[],language="zh",approvedRegularDecision=null,
   engagementHistory=conversationHistory,additionalQuestion=false,resultMedia=[],
-  assessmentEnabled=false,now=Date.now(),inboundAt=null}={}){
+  assessmentEnabled=false,now=Date.now(),inboundAt=null,branches=[],hours}={}){
   if(!authority||hasClinicalMediaRisk(customerText))return null;
   const {kind,decision}=authority;
   const inputs={customerText,conversationHistory,services,serviceAliases,promotions,language,now,inboundAt};
-  if(additionalQuestion&&!(kind==="combo"&&isComboTimingOnlyRemainder(customerText)))return null;
+  const questions=kind!=="ordinary"?splitSelectedSpecialQuestions(customerText,{allowTiming:kind==="combo"}):null;
+  if(additionalQuestion&&!questions)return null;
+  const business=specialBusinessFacts({questions,branches,hours,language});
+  if(!business)return null;
+  const compose=quote=>[quote,business.reply].filter(Boolean).join("\n\n");
+  // A classified extra timing question must actually be answered by the
+  // selected quote, not merely recognized by the parser.
+  if(questions?.duration&&!decision.durationRequired&&!decision.durationConfirmationRequired||
+     questions?.scheduling&&!decision.timingConfirmationRequired)return null;
   if(kind==="combo"||kind==="pelvic"||kind==="two_treatments"){
     // Keep the prior fallback scope; other facial-menu cases still use
     // their existing wording rules, but all special quotes recheck facts.
-    if(kind==="two_treatments"&&!["verified_discussed_treatment_price_options","verified_two_separate_treatments"].includes(decision.source))return null;
+    if(kind==="two_treatments"&&!questions&&!["verified_discussed_treatment_price_options","verified_two_separate_treatments"].includes(decision.source))return null;
     const fresh=currentSpecialPricingDecision({...inputs,authority});
     if(fresh&&(kind==="combo"?comboDraftMatches(fresh.reply,fresh):
-      kind==="pelvic"?packageComparisonMatches(fresh.reply,fresh):true))return fresh.reply;
+      kind==="pelvic"?packageComparisonMatches(fresh.reply,fresh):true))return compose(fresh.reply);
   }else if(kind==="subsequent"){
     if(["before_promo","suggest_package"].includes(decision.mode)&&
       require("./repeatVisitPriceReply").hasExplicitSubsequentPriceEvidence(customerText)){
       const canonical=require("../services/neutroSubsequentPricingService").textForStage(decision.treatment,language,decision.mode);
-      if(canonical===decision.reply)return canonical;
+      if(canonical===decision.reply&&!questions)return canonical;
     }
-    if(decision.mode==="regular_quote"){
+    if(decision.mode==="regular_quote"||decision.mode==="trial_scope"&&questions){
       const fresh=currentSpecialPricingDecision({...inputs,authority,approvedRegularDecision});
-      if(fresh)return fresh.reply;
+      if(fresh)return compose(fresh.reply);
     }
   }else if(kind==="ordinary"&&decision.prices?.length&&approvedPackagePricesCurrent(decision,promotions,now)){
     const course=decision.source==="customer_adjacent_course_price";
@@ -199,19 +255,37 @@ function verifiedProtectedPricingReply({authority,customerText,conversationHisto
 // their additional qualification; timing-sensitive combo replies cannot omit
 // the unknown scheduling detail.
 function specialPricingDraftMatches({authority,draft,customerText,conversationHistory,
-  services,serviceAliases,promotions}={}){
+  services,serviceAliases,promotions,branches=[],hours,language="zh"}={}){
   if(!authority)return false;
   const {kind,decision}=authority;
-  if(kind==="combo")return comboDraftMatches(draft,decision);
-  if(kind==="pelvic")return packageComparisonMatches(draft,decision);
-  if(kind==="subsequent")return subsequentDraftMatches(draft,decision);
-  if(kind==="two_treatments")return require("./verifiedPriceReply").preserveVerifiedTwoTreatmentDraft({
-    reply:draft,quote:decision,customerText,conversationHistory,services,serviceAliases,promotions});
-  return false;
+  const questions=splitSelectedSpecialQuestions(customerText,{allowTiming:kind==="combo"});
+  const business=specialBusinessFacts({questions,branches,hours,language});
+  if(!business)return false;
+  if(questions?.duration&&!decision.durationRequired&&!decision.durationConfirmationRequired||
+     questions?.scheduling&&!decision.timingConfirmationRequired)return false;
+  const validatePrice=value=>{
+    if(kind==="combo")return comboDraftMatches(value,decision);
+    if(kind==="pelvic")return packageComparisonMatches(value,decision);
+    if(kind==="subsequent")return subsequentDraftMatches(value,decision)||value===decision.reply;
+    if(kind==="two_treatments")return value===decision.reply||require("./verifiedPriceReply").preserveVerifiedTwoTreatmentDraft({
+      reply:value,quote:decision,customerText,conversationHistory,services,serviceAliases,promotions});
+    return false;
+  };
+  const b=require("./verifiedPricingBusinessFacts");
+  let validate=validatePrice;
+  if(business.location){
+    const remaining=validate;
+    validate=value=>b.verifyMixedPriceAdditionalDraft(value,part=>b.verifyLocationDraft(part,business.location,{allowNeutralCourtesy:true})==="verified_address_only",remaining);
+  }
+  if(business.schedule){
+    const remaining=validate;
+    validate=value=>b.verifyMixedPriceAdditionalDraft(value,part=>b.verifyBusinessHoursDraft(part,business.schedule,{allowNeutralCourtesy:true}),remaining);
+  }
+  return Boolean(validate(draft));
 }
 function protectedPricingDraftMatches({authority,draft,canonical,...inputs}={}){
   if(!authority||!canonical)return false;
   return draft===canonical||specialPricingDraftMatches({authority,draft,...inputs});
 }
 module.exports={selectReactivePricingAuthority,contextualCourseFeeQuestion,resolveAdjacentCoursePrice,
-  isComboTimingOnlyRemainder,selectedSpecialPriceCurrent,verifiedProtectedPricingReply,protectedPricingDraftMatches,specialPricingDraftMatches};
+  isComboTimingOnlyRemainder,splitSelectedSpecialQuestions,selectedSpecialPriceCurrent,selectedPricingFactsCurrent,verifiedProtectedPricingReply,protectedPricingDraftMatches,specialPricingDraftMatches};

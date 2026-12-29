@@ -161,3 +161,58 @@ test("only a bounded duration or scheduling question may accompany the combo pri
     assert.equal(R.isComboTimingOnlyRemainder(text),false,text);
   }
 });
+
+test("selected special quote must answer every independently verified business and timing question",()=>{
+  const hours={weekly:{monday:null,tuesday:{open:"10:00",close:"20:00"},wednesday:{open:"10:00",close:"20:00"},
+    thursday:{open:"10:00",close:"20:00"},friday:{open:"10:00",close:"20:00"},
+    saturday:{open:"10:00",close:"18:00"},sunday:{open:"10:00",close:"18:00"}}};
+  const a={...input("3D+9D多少钱？需要多久？两项护理一起做吗？营业时间？地址？"),hours,
+    branches:[{name:"Fixture Clinic",address:"1 Test Road, Petaling Jaya"}]};
+  const decision=resolveNeutroComboOfferReply({...a,session:a.conversationHistory});
+  assert.ok(decision);
+  const authority=R.selectReactivePricingAuthority({comboOfferDecision:decision});
+  const canonical=reply(a,authority);
+  assert.match(canonical,/RM488[\s\S]*2小时30分钟[\s\S]*安排方式还需要门店确认[\s\S]*1 Test Road[\s\S]*10:00-20:00/u);
+  const matches=draft=>R.protectedPricingDraftMatches({...a,authority,canonical,draft});
+  assert.equal(matches(canonical),true);
+  // Audit uses the same fact matcher even when the accepted composite is
+  // not identical to the standalone special-price reference.
+  assert.equal(R.specialPricingDraftMatches({...a,authority,draft:canonical}),true);
+  assert.equal(matches(decision.reply),false);
+  assert.equal(matches(canonical.replace("RM488","RM499")),false);
+  assert.equal(matches(canonical.replace("10:00-20:00","09:00-20:00")),false);
+  assert.equal(matches(canonical.replace("1 Test Road","2 Test Road")),false);
+  assert.equal(matches(canonical.replace(/[^\n]*安排方式[^\n]*/u,"")),false);
+  assert.equal(reply({...a,hours:null},authority),null);
+  assert.equal(reply({...a,branches:[]},authority),null);
+  assert.equal(reply({...a,promotions:expired},authority),null);
+  for(const q of [
+    "3D+9D多少钱？营业时间？哪里可以停车？",
+    "How much for 3D + 9D? Opening hours? Can I book tomorrow?",
+    "3D+9D多少钱？营业时间？腿痛能做吗？",
+    "3D+9D多少钱？营业时间？押金多少？",
+    "3D+9D多少钱？营业时间？我不想做"
+  ]){
+    assert.equal(R.splitSelectedSpecialQuestions(q,{allowTiming:true}),null,q);
+    assert.equal(reply({...a,...input(q)},authority),null,q);
+  }
+});
+
+test("contextual combo uses the saved customer arrival for continuity, not promotion validity",()=>{
+  const {resolveContextualNeutroComboQuestion}=require("../src/utils/neutroComboOfferReply");
+  const question="两个一起做多少钱？需要多久？";
+  const a=input("我想了解脸部护理",bot("我们有3D小颜术和9D逆龄抗衰"),bot("9D逆龄抗衰是仪器类护理"),question);
+  const received=a.conversationHistory.at(-1).pricingCreatedAtMs;
+  const request={...a,history:a.conversationHistory,inboundAt:new Date(received).toISOString()};
+  const original=resolveContextualNeutroComboQuestion(request);
+  assert.ok(original);
+  const authority=R.selectReactivePricingAuthority({comboOfferDecision:original});
+  const later=now+6*60*1000;
+  assert.equal(resolveContextualNeutroComboQuestion({...request,inboundAt:null,now:later}),null);
+  assert.deepEqual(resolveContextualNeutroComboQuestion({...request,now:later}),original);
+  assert.equal(R.selectedPricingFactsCurrent({...a,inboundAt:request.inboundAt,authority,now:later}),true);
+  assert.equal(R.selectedPricingFactsCurrent({...a,inboundAt:request.inboundAt,authority,now:later,promotions:expired}),false);
+  assert.equal(R.selectedPricingFactsCurrent({...a,inboundAt:new Date(received-120000).toISOString(),authority,now:later}),false);
+  assert.equal(R.selectedPricingFactsCurrent({...a,inboundAt:request.inboundAt,authority,now:later,
+    conversationHistory:[...a.conversationHistory,bot("另一个话题")] }),false);
+});

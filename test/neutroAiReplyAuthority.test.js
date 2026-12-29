@@ -1359,7 +1359,9 @@ test("actual server final wording boundary holds backend output and never bypass
       finalizePricingMediaAuthority:require("../src/utils/finalPricingMediaAuthority").finalizePricingMediaAuthority,
       resolveAiReplyAuthorityMode:authority.resolveAiReplyAuthorityMode,
       sendTrackedText:async(_contact,_reply,_origin,options)=>{
-        ctx.clinicConfig.promotions=ctx.clinicConfig.promotions.map(p=>({...p,validUntil:"2000-01-01"}));
+        if(providerBeforeSend==="hours")ctx.clinicConfig.hours={weekly:{...ctx.clinicConfig.hours.weekly,
+          tuesday:{open:"11:00",close:"20:00"}}};
+        else ctx.clinicConfig.promotions=ctx.clinicConfig.promotions.map(p=>({...p,validUntil:"2000-01-01"}));
         assert.equal(await options.latePreSendCheck(),false);
         return {sendResult:{cancelled:true,success:false,code:"late_check_rejected"}};
       }});
@@ -1443,7 +1445,12 @@ test("actual server final wording boundary holds backend output and never bypass
    ["zh","3D+9D多少钱？做多久？"],
    ["en","What is the price for the 3D + 9D combo? Are both treatments performed at the same time?"],
    ["zh","3D+9D多少钱？两项护理一起做吗？"],
-   ["ms","Berapa harga pakej 3D + 9D? Adakah kedua-dua rawatan dilakukan serentak?"]
+   ["ms","Berapa harga pakej 3D + 9D? Adakah kedua-dua rawatan dilakukan serentak?"],
+   ["en","How much for the 3D + 9D combo? How long does it take? Are both treatments performed at the same time?"],
+   ["zh","3D+9D多少钱？需要多久？两项护理一起做吗？"],
+   ["ms","Berapa harga pakej 3D + 9D? Berapa lama rawatan? Adakah kedua-dua rawatan dilakukan serentak?"],
+   ["zh","3D+9D多少钱？大概需要多少时间完成？"],
+   ["en","How much for the 3D + 9D combo? How long is the session?"]
  ]){
    const result=await run({consolidatedCase:ctx=>{
      const scenario=replayCase("combo")(ctx),now=Date.now();
@@ -1455,8 +1462,66 @@ test("actual server final wording boundary holds backend output and never bypass
        commercialHistory,history:commercialHistory,comboOfferDecision:decision,languageCheckedModelReply:null};
    },correctionExhausted:true});
    assert.match(result.result.reply,/RM488/u,customerText);
+   if(result.ctx.comboOfferDecision.durationRequired)assert.match(result.result.reply,/2(?:小时| hours? | jam )30\s*(?:分钟|minutes?|minit)/u,customerText);
+   if(result.ctx.comboOfferDecision.timingConfirmationRequired)assert.match(result.result.reply,/门店确认|clinic needs to confirm|pusat perlu mengesahkan/u,customerText);
    assert.equal(result.reviews,0,customerText);
  }
+ // A price-only model answer cannot satisfy a verified price + hours turn,
+ // even when no correction budget remains. All hours come from settings.
+ for(const [language,customerText] of [
+   ["zh","3D+9D多少钱？营业时间？"],
+   ["zh","3D+9D多少钱？营业时间是几点？"],
+   ["en","How much for the 3D + 9D combo? Opening hours?"],
+   ["en","3D + 9D price? Opening hours?"],
+   ["ms","Berapa harga pakej 3D + 9D? Waktu operasi?"]
+ ]){
+   const mixedCase=authoredModel=>ctx=>{
+     const scenario=replayCase("combo")(ctx),now=Date.now();
+     const commercialHistory=[{role:"user",content:customerText,pricingCreatedAtMs:now-1000}];
+     const decision=require("../src/utils/neutroComboOfferReply").resolveNeutroComboOfferReply({
+       ...scenario.clinicConfig,customerText,session:commercialHistory,language,now});
+     assert.ok(decision,customerText);
+     return {...scenario,reply:decision.reply,authoredPricingReply:authoredModel?decision.reply:null,
+       text:customerText,mediaLanguage:language,commercialHistory,history:commercialHistory,comboOfferDecision:decision,
+       languageCheckedModelReply:authoredModel?decision.reply:null,
+       savedInbound:{...ctx.savedInbound,created_at:new Date(now-1000).toISOString()}};
+   };
+   for(const authoredModel of [false,true]){
+     const result=await run({businessContext:true,consolidatedCase:mixedCase(authoredModel),correctionExhausted:true});
+     assert.match(result.result.reply,/RM488[\s\S]*10:00-20:00[\s\S]*10:00-18:00/u,customerText);
+     assert.match(result.result.reply,/星期一: 休息|Monday: Closed|Isnin: Tutup/u,customerText);
+     assert.equal(result.reviews,0,customerText);
+   }
+   if(language==="en"){
+     const changedHours=await run({businessContext:true,consolidatedCase:mixedCase(true),providerBeforeSend:"hours",correctionExhausted:true});
+     assert.equal(changedHours.result.reply,undefined);
+     assert.equal(changedHours.reviews,1);
+     assert.deepEqual(changedHours.pricingStages,[[null,"selected_price_facts_changed","held_before_send"]]);
+   }
+   const pending=await run({businessContext:true,consolidatedCase:mixedCase(true),pendingClinical:true,correctionExhausted:true});
+   assert.equal(pending.result.reply,undefined,customerText);
+   const taken=await run({businessContext:true,consolidatedCase:mixedCase(true),takeover:true,correctionExhausted:true});
+   assert.equal(taken.result.reply,undefined,customerText);
+ }
+ // Both initial resolution and the real final reply boundary use the
+ // saved inbound anchor when a worker spends more than five minutes on it.
+ const delayedCombo=await run({consolidatedCase:ctx=>{
+   const scenario=replayCase("combo")(ctx),received=Date.now()-6*60*1000;
+   const text="两个一起做多少钱？需要多久？";
+   const commercialHistory=[
+     {role:"user",content:"我想了解脸部护理",pricingCreatedAtMs:received-3000},
+     {role:"assistant",content:"我们有3D小颜术和9D逆龄抗衰",pricingDeliveredBotMessage:true,pricingCreatedAtMs:received-2000},
+     {role:"assistant",content:"9D逆龄抗衰是仪器类护理",pricingDeliveredBotMessage:true,pricingCreatedAtMs:received-1000},
+     {role:"user",content:text,pricingCreatedAtMs:received}];
+   const inboundAt=new Date(received).toISOString();
+   const comboOfferDecision=require("../src/utils/neutroComboOfferReply").resolveContextualNeutroComboQuestion({
+     ...scenario.clinicConfig,customerText:text,history:commercialHistory,language:"zh",inboundAt});
+   assert.ok(comboOfferDecision);
+   return {...scenario,text,commercialHistory,history:commercialHistory,comboOfferDecision,
+     reply:comboOfferDecision.reply,languageCheckedModelReply:null,savedInbound:{...ctx.savedInbound,created_at:inboundAt}};
+ },correctionExhausted:true});
+ assert.match(delayedCombo.result.reply,/RM488[\s\S]*2小时30分钟/u);
+ assert.equal(delayedCombo.reviews,0);
  const delayed=await run({consolidatedCase:ctx=>{
    const scenario=replayCase("course")(ctx);
    const commercialHistory=scenario.commercialHistory.map(t=>({...t,pricingCreatedAtMs:t.pricingCreatedAtMs-6*60*1000}));
@@ -2608,7 +2673,7 @@ test("late repair reflects lifestyle details without making factual or clinical 
  }
 });
 
-test("postpartum timing answers preserve only the verified pelvic price in information review",()=>{
+test("postpartum timing answers preserve only the verified pelvic price in information review",async()=>{
  const {pelvicPriceReview}=require("../src/utils/pelvicPriceReview");
  const {services,serviceAliases}=require("./fixtures/neutroPricingIncidents20261212");
  const config={services,serviceAliases,automatedFollowUp:{complimentaryAssessmentExperienceEnabled:true},
@@ -2634,6 +2699,50 @@ test("postpartum timing answers preserve only the verified pelvic price in infor
    assert.equal(pelvicPriceReview({...input,history:history.map((t,j)=>j===i?{...t,...patch}:t)}),null);
  }
  assert.equal(pelvicPriceReview({...input,config:{...config,promotions:[]}}),null);
+ // Execute the actual early server review branch, not just its fact producer.
+ // An already-recorded information review must not authorize a stale quote.
+ const fs=require("node:fs"),vm=require("node:vm");
+ const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
+ const start=source.indexOf("      let reviewPrice=null,reviewPriceAuthority=null;");
+ const end=source.indexOf("    } else if (flagged) {",start);
+ assert.ok(start>=0&&end>start);
+ const authority=require("../src/utils/neutroAiReplyAuthority");
+ for(const transition of ["unchanged","owner_expiry","provider_expiry","takeover"]){
+   const clinicConfig={...structuredClone(config),businessType:"tcm_clinic",businessName:"Neutro Sense",aiReplyAuthorityMode:"enabled",aiPricingIntentMode:"enabled"};
+   const sent=[],audits=[];
+   const expire=()=>{clinicConfig.promotions=clinicConfig.promotions.map(p=>({...p,validUntil:"2000-01-01"}));};
+   const ctx={knownPriceReview:false,category:"information",recordedReview:{ai_review_id:1},naturalReplyAuthority:true,aiPricingEnabled:true,
+     keywordReason:null,urgentSafety:false,marketingStopQuestion:false,bookingReady:false,languageReviewRequired:false,aftercarePlan:null,
+     acceptedStaffOffer:null,staffPriceConflict:false,rm68ClinicalConcern:false,isActiveSafetyConcern:()=>false,hasClinicalMediaRisk:()=>false,
+     isExplicitStaffRequest:()=>false,modelPricingIntent:null,modelPricingStage:null,details:{},
+     hasExplicitPriceRequest:require("../src/utils/customerEnquiryEvidence").hasExplicitPriceRequest,text:customerText,
+     readRoutineReviewEvidence:async()=>({pendingClinicalReview:false}),require:p=>require(p.replace("./utils/","../src/utils/")),
+     clinicConfig,commercialHistory:history,mediaLanguage:"zh",clinicalAcknowledgement:null,verifiedReviewFallback:false,
+     replyOverrideAudit:authority.createReplyOverrideAudit(()=>{}),modelOwnedOutgoingDecision:authority.modelOwnedOutgoingDecision,
+     clearReplyLanguageMismatch:require("../src/utils/replyLanguageGuard").clearReplyLanguageMismatch,
+     contact:{id:1},savedInbound:{id:2,created_at:new Date(history.at(-1).pricingCreatedAtMs).toISOString()},
+     originalModelReply:"请稍等",channel:"whatsapp",from:"test",wasFirstMessage:false,canSendAutomatedReply:()=>true,responseAttempted:false,
+     processingJobId:null,deferPendingCheck:()=>{},getAiOwnedContact:async c=>{
+       if(transition==="owner_expiry")expire();
+       return transition==="takeover"?null:c;
+     },sendTrackedText:async(c,message,origin,options)=>{
+       assert.equal(typeof options.latePreSendCheck,"function");
+       if(transition==="provider_expiry")expire();
+       const allowed=await options.latePreSendCheck();
+       if(allowed)sent.push(message);
+       return {sendResult:{success:allowed,cancelled:!allowed}};
+     },recordPricingStage:(...args)=>audits.push(args),console:{info(){},warn(){}}};
+   await vm.runInNewContext("(async()=>{"+source.slice(start,end)+"})()",ctx);
+   assert.equal(ctx.recordedReview.ai_review_id,1);
+   if(transition==="unchanged"){
+     assert.equal(sent.length,1);
+     assert.match(sent[0],/RM388[\s\S]*RM268/u);
+     assert.equal(audits[0][2],"verified_review_price_quoted");
+   }else{
+     assert.equal(sent.length,0,transition);
+     if(transition!=="takeover")assert.deepEqual(audits[0].slice(0,3),[null,"selected_price_facts_changed","held_before_send"]);
+   }
+ }
 });
 
 test("a partial price review updates the exact secondary reply before reservation, preserving takeover checks",async()=>{

@@ -9,7 +9,7 @@ const { getActivePromotions, getPricePromotionBundle } = require("./activePromot
 const { verifiedPricesForService, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, verifiedComboDurationMinutes, asksComboDuration, asksComboScheduling, comboTimingAnswers, separateDurationQuestion } = require("./verifiedPriceReply");
 const {hasMyrAmount}=require("./myrAmountClaims");
 const {comboDraftMatches}=require("./verifiedSpecialReply");
-const { isVerifiedStaffTurn } = require("./priceFollowUpContext");
+const { isVerifiedStaffTurn, pricingContextAt } = require("./priceFollowUpContext");
 const { serviceCandidates, findServicesInText } = require("./conversationPromptContext");
 
 const COMBO_SERVICE = "3D + 9D 组合";
@@ -72,14 +72,15 @@ function verifiedComboOffer(promotions, now, current, session) {
 // combo price alone and never silently adds two standalone prices.
 function resolveNeutroComboOfferReply({
   customerText, session = [], promotions = [], services = [], serviceAliases = [],
-  language = "zh", verifiedIndividualQuote = false, now = Date.now(),
+  language = "zh", verifiedIndividualQuote = false, now = Date.now(), inboundAt = null,
 } = {}) {
   const current = String(customerText || "").trim();
   if (!current || !hasExplicitPriceRequest(current) || ADMIN_PRICE.test(current) ||
       BROAD.test(current) || NO_COMBO.test(current) || NO_INDIVIDUAL.test(current) ||
       REJECT.test(current) ||
       hasClinicalMediaRisk(current)) return null;
-  const turns = safeRecentSession(session, current, now);
+  const contextAt=pricingContextAt({customerText:current,conversationHistory:session,inboundAt,now});
+  const turns = safeRecentSession(session, current, contextAt);
   if (!turns) return null;
 
   const currentNames = named3D9D(current);
@@ -189,7 +190,7 @@ function resolveNeutroComboOfferReply({
 // be inferred from the two standalone services.
 function resolveContextualNeutroComboQuestion({
  customerText,history=[],services=[],serviceAliases=[],promotions=[],
- language="zh",now=Date.now(),
+ language="zh",now=Date.now(),inboundAt=null,
 }={}){
  const current=String(customerText||"").trim();
  if(!current||current.length>150||!hasExplicitPriceRequest(current)||
@@ -197,18 +198,20 @@ function resolveContextualNeutroComboQuestion({
    !asksComboDuration(current)||separateDurationQuestion(current)||
    REJECT.test(current)||NO_COMBO.test(current)||hasClinicalMediaRisk(current)||
    !Array.isArray(history)||history.length<3)return null;
+ const contextAt=pricingContextAt({customerText:current,conversationHistory:history,inboundAt,now});
+ if(!Number.isFinite(contextAt))return null;
  const last=history.at(-1);
  if(last?.role!=="user"||String(last.content||"").trim()!==current ||
    !Number.isFinite(last.pricingCreatedAtMs) ||
-   Math.abs(last.pricingCreatedAtMs-now)>5*60_000)return null;
+   Math.abs(last.pricingCreatedAtMs-contextAt)>5*60_000)return null;
  const named=findServicesInText(current,serviceCandidates(services,serviceAliases));
  if(named.some(n=>!INDIVIDUAL_SERVICES.has(n)&&n!==COMBO_SERVICE))return null;
  const prior=history.slice(0,-1).filter(t=>t?.role==="assistant"&&
    Number.isFinite(t.pricingCreatedAtMs)&&
-   t.pricingCreatedAtMs<=now&&t.pricingCreatedAtMs>=now-24*3600_000);
+   t.pricingCreatedAtMs<=contextAt&&t.pricingCreatedAtMs>=contextAt-24*3600_000);
  const compared=prior.some(t=>/3\s*d/iu.test(String(t.content||""))&&
    /9\s*d/iu.test(String(t.content||"")));
- const current9d=prior.some(t=>t.pricingCreatedAtMs>=now-2*3600_000&&
+ const current9d=prior.some(t=>t.pricingCreatedAtMs>=contextAt-2*3600_000&&
    /9\s*d/iu.test(String(t.content||"")));
  if(!compared||!current9d)return null;
  const offer=verifiedComboOffer(promotions,now,current,history);
