@@ -93,6 +93,12 @@ async function processClaimedBatch(
         .map((item) => repository.markCompleted(item.processingJobId))
     );
   } catch (err) {
+    // On a late target mutation, an earlier suppressed turn whose review
+    // could not be persisted must remain recoverable, not completed.
+    for (const id of Array.isArray(err?.retrySuppressedJobIds) ? err.retrySuppressedJobIds : []) {
+      processed.delete(id);
+      progressByJob.delete(id);
+    }
     // Persist the processed prefix and retry context atomically.
     if (processed.size && typeof repository.markPartialBatchFailed === "function") {
       let prefix = {};

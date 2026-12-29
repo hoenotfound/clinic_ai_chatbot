@@ -51,7 +51,7 @@ function harness({ failDelivery = false, now = null } = {}) {
     inbound: [], outgoing: [], accepted: [], reviews: [], errors: [],
     mode: "ai", pending: false, cancelOnReview: false, allowSend: true,
     failDelivery, deliveryFailures: 0, finalizations: [], cancellations: 0,
-    fakeHistory: null, id: 0, generationCalls: 0,
+    fakeHistory: null, id: 0, generationCalls: 0, mutation: null, missingPersistedInbound: false,
   };
   const contactsRepo = {
     getContactById: async () => ({ id: 7, channel: "whatsapp", whatsapp_number: "0123456789", mode: state.mode }),
@@ -117,6 +117,8 @@ function harness({ failDelivery = false, now = null } = {}) {
     contactsRepo,
     messagesRepo: {
       hasStaffReplyAfter: async () => false,
+      getInboundMutationStatesForContact: async (_contactId, ids) => state.missingPersistedInbound
+        ? [] : ids.map(id => ({ id, whatsapp_customer_mutation: state.mutation })),
       socialProviderAliasRecorder: () => null,
     },
     automatedRepliesEnabled: () => true,
@@ -269,9 +271,32 @@ for (const history of [
   test("missing current inbound does not generate or send: " + history.map(m => m.role).join(","), async () => {
     const { state, receive } = harness();
     state.fakeHistory = history;
-    await receive("deleted question", 42);
+    state.mutation = "revoke";
+    const result = await receive("deleted question", 42);
+    assert.equal(result.replyTargetInvalidated, true);
     assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.reviews, []);
     assert.equal(state.generationCalls, 0);
     assert.equal(state.outgoing.length, 0);
   });
 }
+
+test("unexpected unreadable current inbound is reviewed, never answered as an earlier message", async () => {
+  const { state, receive } = harness();
+  state.fakeHistory = [{ role: "user", content: "Earlier question", contextMessageId: 40 }];
+  await receive("How much?", 42);
+  assert.equal(state.generationCalls, 0);
+  assert.equal(state.outgoing.length, 0);
+  assert.equal(state.reviews.length, 1);
+  assert.equal(state.reviews[0].inboundId, 42);
+  assert.equal(state.reviews[0].category, "information");
+});
+
+test("an unexpectedly absent persisted inbound remains recoverable instead of being completed", async () => {
+  const { state, receive } = harness();
+  state.fakeHistory = [];
+  state.missingPersistedInbound = true;
+  await assert.rejects(() => receive("How much?", 42), { code: "AI_REPLY_HISTORY_MISSING" });
+  assert.equal(state.generationCalls, 0);
+  assert.equal(state.outgoing.length, 0);
+});

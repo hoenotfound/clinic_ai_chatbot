@@ -42,6 +42,7 @@ async function excludedIncoming({scopedIngress = true, customerText = "Hi, I cam
         calls.testException++;return false;
       },
       aiReplyCancellation:{
+        inboundMessageCanSend:()=>true,
         keyForWhatsAppNumber:()=> "neutro_secondary:example",
         snapshot:()=>0,
         safeToSend:()=>true,
