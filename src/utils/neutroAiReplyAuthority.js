@@ -781,6 +781,32 @@ function routineTextRecoveryContract({customerText,history,language="zh",locatio
   const locale=String(language).slice(0,2);
   const neutral=require("./neutralReplyWording");
   if(isActiveSafetyConcern(customerText)||hasClinicalMediaRisk(customerText)||isExplicitStaffRequest(customerText))return null;
+  const unverifiedOffer=business.splitUnverifiedOfferLocationQuestion(customerText);
+  const mixed=business.splitPriceLocationQuestion(customerText)||business.splitPriceHoursQuestion(customerText)||unverifiedOffer;
+  const amountText=mixed?.priceText||customerText;
+  const currentVerified=Array.isArray(history)&&history.at(-1)?.role==="user"&&String(history.at(-1)?.content||"").trim()===String(customerText||"").trim();
+  const genericPrice=evidence.isStandalonePriceQuestion(amountText)||(currentVerified&&evidence.isGenericChineseFeeQuestion(amountText))||
+    evidence.isUnscopedPriceDetailsQuestion(amountText)||
+    /^(?:berapa (?:harga|kos|caj)|(?:harga|kos|caj) berapa)(?: rawatan)?[\s?!.]*$/iu.test(String(amountText||"").normalize("NFKC").trim());
+  const packageQuestion=currentVerified&&evidence.hasExplicitPackageOptionsRequest(amountText)&&
+    !require("./conversationPromptContext").findServicesInText(amountText,
+      require("./conversationPromptContext").serviceCandidates(services,serviceAliases)).length;
+  if(allowPriceClarification&&!evidence.hasFuturePromotionPermissionWithoutPrice(customerText)&&
+      (genericPrice&&evidence.hasExplicitPriceRequest(amountText)||packageQuestion||currentVerified&&unverifiedOffer)&&
+      (!locationFacts&&!hoursFacts||Boolean(mixed&&((locationFacts&&mixed.locationText)||(hoursFacts&&mixed.hoursText))))) {
+    const askPackage=Boolean(unverifiedOffer||packageQuestion&&!genericPrice);
+    const clarification=locale==="en"?(askPackage?"Which treatment's package options would you like to know about?":"Which treatment would you like the price for?"):
+      locale==="ms"?(askPackage?"Pakej untuk rawatan yang mana satu ya?":"Harga untuk rawatan yang mana satu ya?"):
+      askPackage?"请问你想了解哪项疗程的配套呢？":"请问你想了解哪项疗程的价格呢？";
+    const admin=[locationFacts?.reply,hoursFacts?.reply].filter(Boolean);
+    if(admin.length||askPackage||!evidence.isStandalonePriceQuestion(amountText)&&!evidence.isUnscopedPriceDetailsQuestion(amountText)){
+      const fallback=[...admin,clarification].join("\n\n");
+      // Exact configured admin facts and the zero-price clarification are
+      // the only approved outputs here; no guessed price or service action.
+      return {kind:"price_clarification",fallback,validate:value=>value===fallback};
+    }
+  }
+  if(mixed&&(locationFacts||hoursFacts))return null;
   if(locationFacts&&!hoursFacts){
     return {kind:"location",fallback:locationFacts.reply,validate:value=>
       business.verifyLocationDraft(value,locationFacts,{allowNeutralCourtesy:true,allowNeutralFollowUp:true})==="verified_address_only"};

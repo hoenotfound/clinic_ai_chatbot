@@ -1772,6 +1772,15 @@ test("actual server final wording boundary holds backend output and never bypass
    assert.match(mixed.result.reply,/C-12-6, Dataran 3 Two/u);
    assert.equal(mixed.reviews,0);
  }
+ // Dec 29: an ordinary hours question must not be mistaken for surgery;
+ // both current configured prices and hours must survive final wording.
+ for(const mode of ["observe","enabled"]){
+   const recovered=await run({verified:true,semantic:true,pelvicCase:"delivered",customerText:"Operation hours, price ?",businessContext:true,language:"en",correctionExhausted:true,senderId:2,mode});
+   assert.match(recovered.result.reply,/RM388/u);
+   assert.match(recovered.result.reply,/RM268/u);
+   assert.match(recovered.result.reply,/Tuesday|Tue/u);
+   assert.equal(recovered.reviews,0);
+ }
  // Direct first-message enquiries have no result-photo or ad context to rely on.
  for(const mode of ["observe","enabled"])for(const [channel,senderId] of [["whatsapp",1],["whatsapp",2],["facebook",1]]){
    const args={verified:true,semantic:true,pelvicCase:"first",durableJob:true,mode,channel,senderId,customerText:"嗨，想了解调骨盆会多久，收费多少？谢谢"};

@@ -176,7 +176,8 @@ const ADMIN_ONLY = /^(?:(?:where\s+(?:are|is)|what\s+(?:are|is)\s+(?:your|the)|c
 // Require positive option-list evidence in the customer's own CURRENT text.
 function hasExplicitPackageOptionsRequest(customerText) {
   const current = String(customerText || "").trim();
-  return PACKAGE_OPTIONS_REQUEST.test(current) ||
+  return /^(?:is there|are there|do you have)\s+(?:any|a)\s+(?:packages?|pakej)(?:\s+(?:available|ya|ah|please))?[\s?？.!！]*$/iu.test(current) ||
+    PACKAGE_OPTIONS_REQUEST.test(current) ||
     /(?:有(?:什么|什麼|哪些|没有|沒有).{0,16}(?:优惠|優惠|促销|促銷)|(?:哪些|什么|什麼)(?:优惠|優惠|促销|促銷)|(?:优惠|優惠|促销|促銷).{0,12}(?:有哪些|有什[么麼]|有哪[些种種])|\b(?:what|which|any|show|list|available|have)\b.{0,30}\b(?:offers?|promos?|promotions?|deals?)\b|\b(?:ada|apa|senarai|pilihan)\b.{0,25}\b(?:promosi|tawaran)\b)/iu.test(current);
 }
 
@@ -235,6 +236,9 @@ function isFirstTrialAmountQuestion(customerText) {
 // objections, future offers and questions about duration or recovery.
 function isGenericEnglishAmountQuestion(value) {
   const text=String(value||"").normalize("NFKC").trim();
+  // A bounded local English session-amount question: the courtesy and
+  // conversational particles are not separate enquiry obligations.
+  if (/^(?:(?:please|pls|plz)\s+(?:share|tell me)[,.…\s]+)?(?:one|1|a)\s+session\s+(?:(?:around|about|approximately)\s+)?how much(?:\s+(?:ya|ah|lah|please))?[\s?？.!！]*$/iu.test(text)) return true;
   // A repeat request is still a current amount question, not a subsequent-session quote.
   if(text.length<=115 && /^(?:what(?:['’]?s| is| are)\s+(?:(?:the|your)\s+)?(?:price|cost|fee|rate)s?|(?:the\s+)?(?:price|cost|fee|rate)s?|how much(?: is it)?)\s+again[\s?？.!！]*$/iu.test(text))return true;
   return text.length<=115 &&
@@ -315,7 +319,11 @@ function hasCustomerServiceEnquiry(customerText) {
 
 // Shared, anchored generic amount question for paid and introductory offers.
 const GENERIC_CHINESE_FEE = /^(?:(?:那样|那樣|那么|那麼|那|所以|请问|請問|想问|想問|请告诉我|請告訴我|(?:(?:想|可以|能否)?先?)了解(?:一下|下)?|你们|你們|贵店|貴店)\s*){0,3}(?:(?:什么|什麼|甚么|甚麼)\s*)?(?:价格|價格|价钱|價錢|价位|價位|收费|收費|费用|費用)(?:\s*(?:方面|是|要|大概|多少|几多|幾多|如何|怎么|怎麼|算|呢|吗|嗎|呀|啊)){0,6}[\s?？。.!！]*$/u;
-function isGenericChineseFeeQuestion(text) { return GENERIC_CHINESE_FEE.test(String(text||"").normalize("NFKC").trim()); }
+function isGenericChineseFeeQuestion(text) {
+  const value=String(text||"").normalize("NFKC").trim();
+  return GENERIC_CHINESE_FEE.test(value) ||
+    /^(?:(?:请问|請問|你们|你們|想问|想問)\s*){0,2}(?:收费|收費|费用|費用|价格|價格|价钱|價錢)\s*(?:是)?(?:怎样|怎樣|怎么样|怎麼樣)(?:的|呢|呀|啊)?[\s?？。!！]*$/u.test(value);
+}
 
 // An answer selecting all offered areas is not a new topic. Only use it
 // when the preceding readable prompt actually asked about the scope of care.

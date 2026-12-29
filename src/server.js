@@ -4793,9 +4793,10 @@ async function processIncomingMessage(
       const expectedQuote=priceDecision?finalApprovedQuoteStatus(reference,priceDecision,quoteContext):null;
       const livePrice=priceDecision&&approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now());
       const businessFacts=require("./utils/verifiedPricingBusinessFacts");
-      const mixedPriceLocation=priceDecision?businessFacts.splitPriceLocationQuestion(text):null;
-      const mixedPriceHours=priceDecision?businessFacts.splitPriceHoursQuestion(text):null;
-      const locationFacts=confirmedSingleBranchLocationAnswer({customerText:mixedPriceLocation?.locationText||text,branches:clinicConfig.branches,
+      const mixedPriceLocation=businessFacts.splitPriceLocationQuestion(text);
+      const mixedPriceHours=businessFacts.splitPriceHoursQuestion(text);
+      const unverifiedOfferLocation=!priceDecision?businessFacts.splitUnverifiedOfferLocationQuestion(text):null;
+      const locationFacts=confirmedSingleBranchLocationAnswer({customerText:mixedPriceLocation?.locationText||unverifiedOfferLocation?.locationText||text,branches:clinicConfig.branches,
         language:mediaLanguage,resolvedLanguage:mediaLanguage,omitInvitation:true,
         modelLocationOnly:!priceDecision&&((typeof modelLocationOnly!=="undefined"&&modelLocationOnly)||
           replyOverrideAudit.correctionReasons().includes("verifyLocationDraft"))});
@@ -4829,12 +4830,14 @@ async function processIncomingMessage(
         !/(?:\b(?:and|or|also|plus|but|then|dan|atau|juga|serta|tetapi|kemudian)\b|还有|還有|以及|并且|並且|而且|另外|或者|还是|還是|同时|同時)/iu.test(singleFallbackQuestion));
       const currentCommercialEvidence=Boolean(currentPriceEvidence.hasExplicitPriceRequest(text,{treatment:priceDecision?.treatment})||
         currentPriceEvidence.isStandalonePriceQuestion(text)||
+        currentPriceEvidence.hasExplicitPackageOptionsRequest(text)||mixedPriceLocation||mixedPriceHours||
         require("./utils/currentOfferEnquiry").isCurrentOfferEnquiry(text));
       const appointmentGuard=require("./utils/appointmentHoursGuard");
       const appointmentAnchor=appointmentGuard.localParts(new Date(savedInbound.created_at||Date.now()))?.date;
       const independentCommercialTurn=Boolean(approvedOrdinaryRequest&&!flagged&&!currentAppointmentFacts&&
         currentCommercialEvidence&&!appointmentGuard.schedulingEvidence(text,appointmentAnchor));
-      const independentPriceOnly=Boolean(independentCommercialTurn&&standaloneFallbackQuestion&&
+      const independentPriceOnly=Boolean(independentCommercialTurn&&
+        (standaloneFallbackQuestion||currentPriceEvidence.isGenericEnglishAmountQuestion(text))&&
         !additionalPriceQuestion&&!locationFacts&&!hoursFacts&&!isBusinessLocationQuestion(text)&&
         !require("./utils/verifiedPricingBusinessFacts").standaloneBusinessHoursQuestion(text));
       const assessmentEnabled=clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true;
@@ -4864,7 +4867,8 @@ async function processIncomingMessage(
       const partialBusinessFacts=partialCommercialRecovery?businessFacts.independentReviewBusinessFacts({
         customerText:text,branches:clinicConfig.branches,hours:clinicConfig.hours,language:mediaLanguage}):null;
       const ignoreInheritedAppointment=Boolean(independentCommercialTurn&&
-        (independentPriceOnly||mediaProcessContext||durationContext||guidanceContext||partialCommercialRecovery||mixedPriceLocation&&locationFacts||mixedPriceHours&&hoursFacts));
+        (independentPriceOnly||mediaProcessContext||durationContext||guidanceContext||partialCommercialRecovery||mixedPriceLocation&&locationFacts||mixedPriceHours&&hoursFacts||
+         currentPriceEvidence.isStandalonePriceQuestion(text)||currentPriceEvidence.isGenericChineseFeeQuestion(text)));
       const finalAppointmentDetails=ignoreInheritedAppointment||(!priceDecision&&!currentAppointmentFacts&&
         (locationFacts||hoursFacts)&&!bookingReady&&!reviewRequired&&!priceQuery&&!packageQuery)?{}:details||{};
       const configuredOrdinaryPrice=()=>{
@@ -4883,7 +4887,8 @@ async function processIncomingMessage(
         if(!approvedPriceIntent||prices.length>4||
           new Set(prices.map(p=>p.name)).size!==prices.length||
           (named&&prices.some(p=>p.name==="Main offer"))||
-          (priceDecision.type==="package_options"&&!named)||
+          (priceDecision.type==="package_options"&&!named&&
+           !require("./utils/verifiedPriceReply").verifiedSharedFacialOffer(clinicConfig.promotions)?.services.includes(priceDecision.treatment))||
           prices.some(p=>p.sessionsIncluded!=null&&(!Number.isSafeInteger(p.sessionsIncluded)||p.sessionsIncluded<1||p.sessionsIncluded>20)))
           return unavailable("scope_not_ordinary");
         // Named or voucher quotes need the configured terms, not just an
@@ -5046,13 +5051,15 @@ async function processIncomingMessage(
       const ordinaryTextCandidate=ordinaryTextEligible?require("./utils/neutroAiReplyAuthority").routineTextRecoveryContract({
         customerText:text,history:commercialHistory,language:mediaLanguage,
         services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
-        locationFacts:pureAdministrative?locationFacts:null,hoursFacts:pureAdministrative?hoursFacts:null,
+        locationFacts:pureAdministrative||mixedPriceLocation||unverifiedOfferLocation?locationFacts:null,
+        hoursFacts:pureAdministrative||mixedPriceHours?hoursFacts:null,
         allowScope:commercialCleanup&&!currentCommercialEvidence&&!currentPriceEvidence.hasCustomerPriceEnquiry(text)&&
           !locationFacts&&!hoursFacts&&!contact.needs_attention&&
           !(commercialHistory||[]).filter(t=>t?.role==="user").slice(-6).some(t=>
             hasClinicalMediaRisk(t.content)||isActiveSafetyConcern(t.content)||isExplicitStaffRequest(t.content)),
-        allowPriceClarification:(commercialCleanup||rejectedModelPricing||currentPriceEvidence.isUnscopedPriceDetailsQuestion(text))&&
-          !locationFacts&&!hoursFacts&&!contact.needs_attention&&
+        allowPriceClarification:(commercialCleanup||rejectedModelPricing||currentPriceEvidence.isUnscopedPriceDetailsQuestion(text)||
+          currentPriceEvidence.isGenericChineseFeeQuestion(text)||currentPriceEvidence.hasExplicitPackageOptionsRequest(text)||mixedPriceLocation||mixedPriceHours||unverifiedOfferLocation)&&
+          (!locationFacts&&!hoursFacts||mixedPriceLocation||mixedPriceHours||unverifiedOfferLocation)&&!contact.needs_attention&&
           !(commercialHistory||[]).filter(t=>t?.role==="user").slice(-6).some(t=>
             hasClinicalMediaRisk(t.content)||isActiveSafetyConcern(t.content)||isExplicitStaffRequest(t.content))
       }):null;
@@ -5080,8 +5087,41 @@ async function processIncomingMessage(
         (typeof readRoutineReviewEvidence==="function"&&(await readRoutineReviewEvidence())?.pendingClinicalReview===false))
         ?textCandidate:null;
       if(ordinaryTextContract)replyOverrideAudit.note("ordinary_text_contract_"+ordinaryTextContract.kind);
+      // Re-resolve independently verified text-only quotes rather than
+      // comparing them against an unrelated single-treatment price decision.
+      // These are existing domain decisions, not new price/booking authority.
+      const protectedPriceCandidate=()=>{
+        if(reviewRequired||bookingReady||staffPriceConflict||rejectedModelPricing||
+           unresolvedAssessmentPrice||fixedAdFirstReply||rm68CampaignContinuationTextOnly||
+           currentAppointmentFacts||appointmentGuard.schedulingEvidence(text,appointmentAnchor)||
+           hasClinicalMediaRisk(text)||isActiveSafetyConcern(text)||isExplicitStaffRequest(text)||
+           mixedPriceLocation||mixedPriceHours||additionalPriceQuestion)return null;
+        const inputs={customerText:text,conversationHistory:commercialHistory,
+          services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
+          promotions:clinicConfig.promotions,language:mediaLanguage};
+        if(twoTreatmentQuote&&["verified_discussed_treatment_price_options","verified_two_separate_treatments"].includes(twoTreatmentQuote.source)){
+          const session=require("./utils/shadowPriceException").recentVerifiedPricingSession(commercialHistory,text);
+          const fresh=twoTreatmentQuote.source==="verified_discussed_treatment_price_options"?
+            require("./utils/neutroPostpartumBudgetQuote").resolveNeutroPostpartumBudgetQuote({...inputs,session}):
+            require("./utils/priceConversationRecovery").resolveTwoTreatmentPriceReply({...inputs,session});
+          if(fresh?.source===twoTreatmentQuote.source&&fresh.reply===twoTreatmentQuote.reply&&
+             JSON.stringify(fresh.prices)===JSON.stringify(twoTreatmentQuote.prices))return fresh.reply;
+        }
+        if(repeatVisitPriceReply&&["before_promo","suggest_package"].includes(repeatVisitPriceReply.mode)&&
+           require("./utils/repeatVisitPriceReply").hasExplicitSubsequentPriceEvidence(text)){
+          const {textForStage}=require("./services/neutroSubsequentPricingService");
+          const canonical=textForStage(repeatVisitPriceReply.treatment,mediaLanguage,repeatVisitPriceReply.mode);
+          if(canonical===repeatVisitPriceReply.reply)return canonical;
+        }
+        return null;
+      };
+      const protectedPriceReference=protectedPriceCandidate();
+      const protectedPriceFallback=protectedPriceReference&&
+        typeof readRoutineReviewEvidence==="function"&&
+        (await readRoutineReviewEvidence())?.pendingClinicalReview===false?protectedPriceReference:null;
       const verifiedRoutineFallback=()=>{
         if(ordinaryTextContract)return ordinaryTextContract.fallback;
+        if(protectedPriceFallback)return protectedPriceFallback;
         if(verifiedAdministrativeReply)return locationFacts?.reply||hoursFacts?.reply;
         if(verifiedRoutineGuidance)return verifiedRoutineGuidance;
         if(verifiedRoutineDiscomfortPrompt)return verifiedRoutineDiscomfortPrompt;
@@ -5190,6 +5230,7 @@ async function processIncomingMessage(
           // This checks the exact outgoing reply, including AI-authored
           // candidates, against a complete independent text contract.
           if(ordinaryTextContract)return ordinaryTextContract.validate(draft);
+          if(protectedPriceFallback&&draft===protectedPriceFallback&&protectedPriceCandidate()===draft)return true;
           if(verifiedRoutineGuidance&&draft===verifiedRoutineGuidance)return true;
           if(verifiedRoutineDiscomfortPrompt&&draft===verifiedRoutineDiscomfortPrompt)
             return require("./utils/verifiedPriceReply").validateRoutineConversationalRepair(draft,text,mediaLanguage);
@@ -5197,6 +5238,8 @@ async function processIncomingMessage(
             return priceReject("offer_changed");
           const ordinary=priceDecision?configuredOrdinaryPrice():null;
           if(ordinary){
+            const configuredReply=verifiedPriceFallback();
+            if(configuredReply&&draft===configuredReply&&finalApprovedQuoteStatus(draft,priceDecision,quoteContext)==="quoted")return true;
             // Keep a genuinely authored, unchanged quote that already passed
             // the upstream fact/action guards. Independent recovery must not
             // impose a new wording whitelist on normal accepted replies.

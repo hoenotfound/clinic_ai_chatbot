@@ -72,6 +72,13 @@ const DIRECT_PRICE_LOOKUP =
 
 function hasCurrentPriceAmountRequest(customerText) {
   const current = String(customerText || "").trim();
+  // A directly separable business question may use a compact keyboard
+  // separator. Do not treat its administrative clause as treatment intent.
+  if (/[?,，？。;；\n]|地址[iI]/u.test(current)) {
+    const business=require("./verifiedPricingBusinessFacts");
+    const mixed=business.splitPriceLocationQuestion(current)||business.splitPriceHoursQuestion(current);
+    if(mixed)return hasExplicitPriceRequest(mixed.priceText);
+  }
   // This shared customer-evidence gate prevents an AI priceQuery hint from
   // turning "一次多少人/部位" or benefit questions into a paid quote.
   return hasExplicitPriceRequest(current) && (
@@ -772,13 +779,27 @@ function staleCommercialIntent({customerText,conversationHistory=[],services=[],
 // separate. Historical symptoms can only support a text-only factual quote.
 const ENGAGED_BRIDGE = /^(?:(?:请问|請問)\s*)?(?:想了解这个|想了解這個|想了解|全身|整体|整體|全部都有|都有|全部|有|好的明白|好明白|好的|明白了?|了解了?|可以|ok(?:ay)?|yes|noted|baik|faham|(?:平日|周末|週末|weekday|weekend)(?:吧|呢|可以|方便)?|(?:可以|能)(?:先)?(?:尝试|嘗試|体验|體驗|试做|試做)(?:吗|嗎|呢)?|(?:can|could)\s+i\s+(?:try|book)(?:\s+it)?|(?:nak|boleh)\s+cuba)[\s?？。!！😊]*$/iu;
 const PERIOD_HISTORY = /(?:月经|月經|经期|經期|来例假|來例假|menstruat|on (?:my|the) period|haid)/iu;
+// Project only a proven two-clause administrative + monetary enquiry
+// onto the existing price-context resolvers. The original inbound remains
+// unchanged for approval, clinical checks, final wording and media.
+function mixedPriceContext(customerText,history){
+  const business=require("./verifiedPricingBusinessFacts");
+  const mixed=business.splitPriceLocationQuestion(customerText)||business.splitPriceHoursQuestion(customerText);
+  if(!mixed||hasClinicalMediaRisk(customerText)||!Array.isArray(history)||
+     history.at(-1)?.role!=="user"||pricingMessageText(history.at(-1)).trim()!==String(customerText||"").trim())return null;
+  return {customerText:mixed.priceText,conversationHistory:[...history.slice(0,-1),{...history.at(-1),content:mixed.priceText}]};
+}
 function isolatedVerifiedAmountQuestion(text) {
   const value=String(text||"").normalize("NFKC").trim();
+  const business=require("./verifiedPricingBusinessFacts");
+  if(!hasClinicalMediaRisk(value)&&(business.splitPriceLocationQuestion(value)||business.splitPriceHoursQuestion(value)))return true;
   return Boolean(value && value.length<=70 && hasExplicitPriceRequest(value) &&
     (isGenericChineseFeeQuestion(value) || (isStandalonePriceQuestion(value) && hasCurrentPriceAmountRequest(value))));
 }
 function resolveEngagedSingleServiceContext({customerText,conversationHistory=[],services=[],serviceAliases=[],promotions=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}) {
   const current=String(customerText||"").trim();
+  const mixed=mixedPriceContext(current,conversationHistory);
+  if(mixed)return resolveEngagedSingleServiceContext({...mixed,services,serviceAliases,promotions,complimentaryAssessmentExperienceEnabled,now});
   if((!isolatedVerifiedAmountQuestion(current) && !require("./neutroPriceContinuity").recoveryQuestion(current)) || hasClinicalMediaRisk(current) ||
      isPurePriceObjection(current) || REFUSAL.test(current) || RESET.test(current) ||
      SPECIFIC_ADMIN_FEE.test(current) || hasFuturePromotionPermissionWithoutPrice(current) ||
@@ -963,6 +984,8 @@ function resolveEngagedSingleServicePrice({now=Date.now(),onContext,...input}={}
 
 function directDeliveredPriceReference({customerText,conversationHistory=[],services=[],serviceAliases=[],resultMedia=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}) {
   const current=String(customerText||"").trim();
+  const mixed=mixedPriceContext(current,conversationHistory);
+  if(mixed)return directDeliveredPriceReference({...mixed,services,serviceAliases,resultMedia,complimentaryAssessmentExperienceEnabled,now});
   if (!isStandalonePriceQuestion(current) || !hasCurrentPriceAmountRequest(current) ||
       hasClinicalMediaRisk(current) || SPECIFIC_ADMIN_FEE.test(current) ||
       REFUSAL.test(current) || RESET.test(current) || AD_BROAD_TOPIC.test(current)) return null;
@@ -1105,6 +1128,8 @@ function isDeliveredResultAmountQuestion(text){
 function resolveDeliveredResultPrice({customerText,conversationHistory=[],services=[],serviceAliases=[],
   promotions=[],resultMedia=[],complimentaryAssessmentExperienceEnabled=false,now=Date.now()}={}){
   const current=String(customerText||"").trim();
+  const mixed=mixedPriceContext(current,conversationHistory);
+  if(mixed)return resolveDeliveredResultPrice({...mixed,services,serviceAliases,promotions,resultMedia,complimentaryAssessmentExperienceEnabled,now});
   if(!isDeliveredResultAmountQuestion(current)||
      require("./repeatVisitPriceReply").hasExplicitSubsequentPriceEvidence(current)||
      hasClinicalMediaRisk(current)||SPECIFIC_ADMIN_FEE.test(current)||REFUSAL.test(current)||
@@ -1248,7 +1273,7 @@ function resolveModelLedPricingDecision({
   // the later customer-history, package and safety checks remain mandatory.
   if (directReference && intent?.structured===true && intent.outcome==="normal" &&
       intent.pricingStage!=="subsequent_session" && intent.promotionOption==null &&
-      intent.packageQuery!==true) {
+      (intent.packageQuery!==true||isolatedVerifiedAmountQuestion(original))) {
     intent={...intent,priceQuery:true,treatment:directReference.treatment};
   }
   if(routineService&&intent?.structured===true&&intent.outcome==="normal"&&intent.priceQuery===true&&
@@ -1630,7 +1655,7 @@ function hasCustomerRequestedPriceReply({
   return Boolean(current) &&
     !hasFuturePromotionPermissionWithoutPrice(current) &&
     !isPurePriceObjection(current) &&
-    ((allowOfferEnquiries===true && (isGenericCurrentCommercialQuestion(current)||isBroadCommercialQuestion(current))) ||
+    ((allowOfferEnquiries===true && (isGenericCurrentCommercialQuestion(current)||isBroadCommercialQuestion(current)||hasExplicitPackageOptionsRequest(current))) ||
       require("./customerEnquiryEvidence").isUnscopedPriceDetailsQuestion(current) ||
       hasCurrentPriceAmountRequest(current) || isDeliveredResultAmountQuestion(current) ||
       (isContinuedTreatmentPriceQuestion(current) && hasExplicitPriceRequest(current)) ||

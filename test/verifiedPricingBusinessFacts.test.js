@@ -354,3 +354,49 @@ test("compound and natural aftercare requests require confirmation; symptoms ret
   assert.equal(hasAftercareEnquiry(customerText),false,customerText);
  }
 });
+
+test("Dec 29 operational hours and multilingual mixed price requests stay administrative",()=>{
+  const b=require("../src/utils/verifiedPricingBusinessFacts");
+  const policy=require("../src/utils/aiReviewPolicy");
+  const price=require("../src/utils/aiPricingIntentDecision");
+  const evidence=require("../src/utils/customerEnquiryEvidence");
+  const question="Operation hours, price ?";
+  assert.equal(policy.hasClinicalMediaRisk(question),false);
+  assert.equal(policy.categorizeAiReview(question,"clinical",{trustStructuredInformation:true}),"information");
+  const split=b.splitPriceHoursQuestion(question);
+  assert.equal(split.priceText,"price");
+  assert.match(b.confirmedBusinessHoursAnswer({customerText:split.hoursText,hours:{weekly:{monday:null,tuesday:{open:"10:00",close:"20:00"},wednesday:{open:"10:00",close:"20:00"},thursday:{open:"10:00",close:"20:00"},friday:{open:"10:00",close:"20:00"},saturday:{open:"10:00",close:"18:00"},sunday:{open:"10:00",close:"18:00"}}},language:"en"}).reply,/Tuesday/u);
+  for(const q of ["I had an operation yesterday, price?","Operation hours, I have a fibroid","I had surgery, operation hours and price?"]){
+    assert.equal(policy.hasClinicalMediaRisk(q),true,q);
+    assert.equal(policy.categorizeAiReview(q,"clinical",{trustStructuredInformation:true}),"clinical",q);
+  }
+  for(const q of ["请问你们在哪里的？ 收费？","地址i價錢","Where is your location ?\nHow much per section ?"]){
+    assert.ok(b.splitPriceLocationQuestion(q),q);
+    assert.equal(price.hasCurrentPriceAmountRequest(q),true,q);
+  }
+  for(const q of ["收费是怎样的？","pls share... 1 session around how much ya","可以先了解价格？"]){
+    assert.equal(price.hasCurrentPriceAmountRequest(q),true,q);
+  }
+  assert.equal(evidence.hasExplicitPackageOptionsRequest("Is there any package ?"),true);
+  assert.equal(b.splitPriceLocationQuestion("Where is your location? How much deposit?"),null);
+  assert.equal(b.splitPriceLocationQuestion("Where is your location? How much? Can I book?"),null);
+});
+
+test("Dec 29 unknown numbered offer asks for clarification rather than inventing a price",()=>{
+  const b=require("../src/utils/verifiedPricingBusinessFacts");
+  const {routineTextRecoveryContract}=require("../src/utils/neutroAiReplyAuthority");
+  const customerText="地址在哪裡？7+1什麼價格？";
+  assert.equal(b.splitPriceLocationQuestion(customerText),null);
+  const split=b.splitUnverifiedOfferLocationQuestion(customerText);
+  assert.ok(split);
+  const locationFacts=b.confirmedSingleBranchLocationAnswer({customerText:split.locationText,branches:configured.branches,language:"zh",omitInvitation:true});
+  const args={customerText,history:[{role:"user",content:customerText}],locationFacts,language:"zh",allowPriceClarification:true};
+  const contract=routineTextRecoveryContract(args);
+  assert.equal(contract.kind,"price_clarification");
+  assert.match(contract.fallback,/Dataran 3 Two/);
+  assert.match(contract.fallback,/配套/);
+  assert.doesNotMatch(contract.fallback,/RM\s*\d/);
+  assert.equal(contract.validate(contract.fallback+" RM999"),false);
+  assert.equal(routineTextRecoveryContract({...args,allowPriceClarification:false}),null);
+  assert.equal(b.splitUnverifiedOfferLocationQuestion(customerText+" 我怀孕了"),null);
+});
