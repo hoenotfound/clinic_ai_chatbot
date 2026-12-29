@@ -108,7 +108,8 @@ function isBreastLumpConcern(customerText) {
   return BREAST_LUMP_CONCERN.test(String(customerText || ""));
 }
 function hasClinicalMediaRisk(customerText) {
-  const value = String(customerText || "");
+  // Only mask independently complete administrative hours clauses.
+  const value = require("./verifiedPricingBusinessFacts").normalizeBusinessHoursClinicalText(customerText);
   return isBreastLumpConcern(value) ||
     isUrinaryLeakageConcern(value) ||
     CLINICAL_MEDIA_SUITABILITY.test(value) ||
@@ -160,6 +161,13 @@ function categorizeAiReview(customerText, proposedCategory,{trustStructuredInfor
   if (SAFE_SHORT_ADMIN_QUESTION.test(text) && !CLINICAL_QUESTION.test(text) &&
       !hasClinicalMediaRisk(text) && !MEDICAL_HISTORY.test(text) &&
       !checkKeywordTriggers(text)) return "information";
+  // Explicitly bounded administrative question(s) cannot become a
+  // clinical task because the model misunderstood "operation hours".
+  const business = require("./verifiedPricingBusinessFacts");
+  if (!hasClinicalMediaRisk(text) && !CLINICAL_QUESTION.test(text) &&
+      !MEDICAL_HISTORY.test(text) && !checkKeywordTriggers(text) &&
+      (business.standaloneBusinessHoursQuestion(text) ||
+       business.splitPriceBusinessQuestion(text)||business.splitUnverifiedOfferLocationQuestion(text))) return "information";
   if (proposedCategory !== "information") return "clinical";
   // Generic practitioner titles alone do not constitute a clinical concern.
   // Only accept an explicit structured information decision when independent

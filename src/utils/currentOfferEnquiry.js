@@ -4,7 +4,7 @@
 // explicit monetary question. This only supplies customer-led intent and a
 // bounded, independently selected treatment. It never supplies prices or media.
 const { stripFutureFollowUpPermission, hasExplicitPackageOptionsRequest, hasExplicitPriceRequest,
-  hasFuturePromotionPermissionWithoutPrice, isGenericEnglishAmountQuestion, isGenericChineseFeeQuestion,
+  hasFuturePromotionPermissionWithoutPrice, hasDeclinedCommercialEnquiry, isGenericEnglishAmountQuestion, isGenericChineseFeeQuestion,
   isStandalonePriceQuestion } = require("./customerEnquiryEvidence");
 const { safeServiceFromCustomer } = require("./initialOfferReplyGuard");
 const { serviceCandidates, findServicesInText } = require("./conversationPromptContext");
@@ -39,6 +39,7 @@ function currentOfferRequestText(message, { modelOfferQuery = false } = {}) {
   const original = String(message || "").normalize("NFKC").trim();
   if (!original || original.length > 450 || hasClinicalMediaRisk(original)) return "";
   if (!FUTURE_ONLY.test(original)&&!DECLINE.test(original)&&!COMMENT_ONLY.test(original)&&!RESET.test(original)&&explicitOfferDetailsRequest(original))return original;
+  if(hasDeclinedCommercialEnquiry(original))return "";
   const clauses = original.split(/[，,。.!！;；\n?？]+/u).map(s => s.trim()).filter(Boolean);
   const current = clauses.filter((clause) => {
     if (FUTURE_ONLY.test(clause) || DECLINE.test(clause) ||

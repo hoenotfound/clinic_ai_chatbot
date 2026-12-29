@@ -354,3 +354,182 @@ test("compound and natural aftercare requests require confirmation; symptoms ret
   assert.equal(hasAftercareEnquiry(customerText),false,customerText);
  }
 });
+
+test("Dec 29 operational hours and multilingual mixed price requests stay administrative",()=>{
+  const b=require("../src/utils/verifiedPricingBusinessFacts");
+  const policy=require("../src/utils/aiReviewPolicy");
+  const price=require("../src/utils/aiPricingIntentDecision");
+  const evidence=require("../src/utils/customerEnquiryEvidence");
+  const question="Operation hours, price ?";
+  assert.equal(policy.hasClinicalMediaRisk(question),false);
+  assert.equal(policy.categorizeAiReview(question,"clinical",{trustStructuredInformation:true}),"information");
+  const split=b.splitPriceHoursQuestion(question);
+  assert.equal(split.priceText,"price");
+  assert.match(b.confirmedBusinessHoursAnswer({customerText:split.hoursText,hours:{weekly:{monday:null,tuesday:{open:"10:00",close:"20:00"},wednesday:{open:"10:00",close:"20:00"},thursday:{open:"10:00",close:"20:00"},friday:{open:"10:00",close:"20:00"},saturday:{open:"10:00",close:"18:00"},sunday:{open:"10:00",close:"18:00"}}},language:"en"}).reply,/Tuesday/u);
+  for(const q of ["I had an operation yesterday, price?","Operation hours, I have a fibroid","I had surgery, operation hours and price?"]){
+    assert.equal(policy.hasClinicalMediaRisk(q),true,q);
+    assert.equal(policy.categorizeAiReview(q,"clinical",{trustStructuredInformation:true}),"clinical",q);
+  }
+  for(const q of ["请问你们在哪里的？ 收费？","地址i價錢","Where is your location ?\nHow much per section ?"]){
+    assert.ok(b.splitPriceLocationQuestion(q),q);
+    assert.equal(price.hasCurrentPriceAmountRequest(q),true,q);
+  }
+  for(const q of ["收费是怎样的？","pls share... 1 session around how much ya","可以先了解价格？"]){
+    assert.equal(price.hasCurrentPriceAmountRequest(q),true,q);
+  }
+  assert.equal(evidence.hasExplicitPackageOptionsRequest("Is there any package ?"),true);
+  assert.equal(b.splitPriceLocationQuestion("Where is your location? How much deposit?"),null);
+  assert.equal(b.splitPriceLocationQuestion("Where is your location? How much? Can I book?"),null);
+});
+
+test("Dec 29 unknown numbered offer asks for clarification rather than inventing a price",()=>{
+  const b=require("../src/utils/verifiedPricingBusinessFacts");
+  const {routineTextRecoveryContract}=require("../src/utils/neutroAiReplyAuthority");
+  const customerText="地址在哪裡？7+1什麼價格？";
+  assert.equal(b.splitPriceLocationQuestion(customerText),null);
+  const split=b.splitUnverifiedOfferLocationQuestion(customerText);
+  assert.ok(split);
+  const locationFacts=b.confirmedSingleBranchLocationAnswer({customerText:split.locationText,branches:configured.branches,language:"zh",omitInvitation:true});
+  const args={customerText,history:[{role:"user",content:customerText}],locationFacts,language:"zh",allowPriceClarification:true};
+  const contract=routineTextRecoveryContract(args);
+  assert.equal(contract.kind,"price_clarification");
+  assert.match(contract.fallback,/Dataran 3 Two/);
+  assert.match(contract.fallback,/配套/);
+  assert.doesNotMatch(contract.fallback,/RM\s*\d/);
+  assert.equal(contract.validate(contract.fallback+" RM999"),false);
+  assert.equal(routineTextRecoveryContract({...args,allowPriceClarification:false}),null);
+  assert.equal(b.splitUnverifiedOfferLocationQuestion(customerText+" 我怀孕了"),null);
+});
+
+test("Dec 29 review: one parser retains every bounded admin plus price obligation",()=>{
+  const business=require("../src/utils/verifiedPricingBusinessFacts");
+  const policy=require("../src/utils/aiReviewPolicy");
+  const pricing=require("../src/utils/aiPricingIntentDecision");
+  const quote=require("../src/utils/verifiedPriceReply");
+  for(const customerText of ["Operation hours, price ?","Operation hours and how much per session?",
+    "Opening hours, price, location?","Working hours, price?","营业时间？价钱？地址？","Waktu operasi, berapa harga, alamat?"]){
+    const parsed=business.splitPriceBusinessQuestion(customerText);
+    assert.ok(parsed?.priceText&&parsed.hoursText,customerText);
+    assert.equal(pricing.hasCurrentPriceAmountRequest(customerText),true,customerText);
+    assert.equal(quote.hasAdditionalPriceFallbackQuestion(customerText),true,customerText);
+    assert.equal(policy.categorizeAiReview(customerText,"clinical"),"information",customerText);
+  }
+  for(const customerText of ["Operation hours please?","Your operation hours?","Working hours?"]){
+    assert.equal(policy.hasClinicalMediaRisk(customerText),false,customerText);
+    assert.equal(policy.categorizeAiReview(customerText,"clinical"),"information",customerText);
+  }
+  for(const q of ["I had an operation yesterday, price?","Opening hours, price, can I book?",
+    "Operation hours, price, I have a fibroid","Opening hours, how much deposit?","Opening hours, price, parking?"]){
+    assert.equal(business.splitPriceBusinessQuestion(q),null,q);
+  }
+});
+
+test("Dec 29 review: refusals and additional non-price questions never authorize sales clarification",()=>{
+  const evidence=require("../src/utils/customerEnquiryEvidence");
+  const pricing=require("../src/utils/aiPricingIntentDecision");
+  const offer=require("../src/utils/currentOfferEnquiry");
+  const {routineTextRecoveryContract}=require("../src/utils/neutroAiReplyAuthority");
+  for(const customerText of ["Don't show me any promotions","No need to show me any offers","Any promo? I am not interested",
+    "不要发优惠","Tidak mahu promosi"]){
+    assert.equal(evidence.hasDeclinedCommercialEnquiry(customerText),true,customerText);
+    assert.equal(evidence.hasExplicitPackageOptionsRequest(customerText),false,customerText);
+    assert.equal(offer.isCurrentOfferEnquiry(customerText),false,customerText);
+    assert.equal(evidence.hasCustomerPriceEnquiry(customerText),false,customerText);
+    assert.equal(pricing.hasCustomerRequestedPriceReply({customerText,allowOfferEnquiries:true,pricingDecision:{type:"package_options",prices:[{price:"RM388"}]}}),false,customerText);
+    assert.equal(routineTextRecoveryContract({customerText,history:[{role:"user",content:customerText}],allowPriceClarification:true}),null,customerText);
+  }
+  for(const customerText of ["Any promotions? Do you have parking?","Are there any packages? How long does it take?"]){
+    assert.equal(routineTextRecoveryContract({customerText,history:[{role:"user",content:customerText}],allowPriceClarification:true}),null,customerText);
+  }
+  const customerText="Is there any package ?";
+  assert.equal(evidence.hasExplicitPackageOptionsRequest(customerText),true);
+  assert.equal(routineTextRecoveryContract({customerText,history:[{role:"user",content:customerText}],allowPriceClarification:true}).kind,"price_clarification");
+});
+
+test("Dec 29 review: original raw clinical model flag is reclassified BEFORE price recovery",async()=>{
+  const vm=require("node:vm"),path=require("node:path");
+  const src=fs.readFileSync(path.join(__dirname,"../src/server.js"),"utf8");
+  const start=src.indexOf('    const businessPriceReviewFacts=require("./utils/verifiedPricingBusinessFacts");');
+  const end=src.indexOf("    // This explicit clinic opt-in",start);
+  assert.ok(start>0&&end>start);
+  const nextStart=src.indexOf("    const deliveredResultInformationReview =",end);
+  const nextEnd=src.indexOf("    let deliveredResultPriceCandidate=",nextStart);
+  assert.ok(nextStart>0&&nextEnd>nextStart);
+  const policy=require("../src/utils/aiReviewPolicy");
+  const run=async(overrides={})=>{
+    const ctx={require:require("node:module").createRequire(path.join(__dirname,"../src/server.js")),
+      aiPricingEnabled:true,flagged:true,reviewRequired:true,reviewType:"clinical",
+      modelPricingIntent:{structured:true,outcome:"review_required",reviewType:"clinical"},
+      languageReviewRequired:false,clinicalAcknowledgement:null,acceptedStaffOffer:null,
+      contact:{mode:"ai",needs_attention:false},keywordReason:null,urgentSafety:false,
+      marketingStopQuestion:false,bookingReady:false,isActiveSafetyConcern:()=>false,
+      isExplicitStaffRequest:()=>false,hasClinicalMediaRisk:policy.hasClinicalMediaRisk,
+      categorizeAiReview:policy.categorizeAiReview,rm68ClinicalConcern:false,needsUnverifiedPulseDepthReview:()=>false,
+      clinicConfig:{businessType:"tcm_clinic",businessName:"Neutro Sense",automatedFollowUp:{}},
+      text:"Operation hours, price ?",canSendAutomatedReply:()=>true,
+      readRoutineReviewEvidence:async()=>({pendingClinicalReview:false}),replyOverrideAudit:{note(){}},
+      commercialHistory:[],fixedAdFirstReply:null,verifiedFirstReadableAd:false,
+      twoTreatmentQuote:null,numberedPricingSelection:null,scopedPackagePrice:null,...overrides};
+    return vm.runInNewContext("(async()=>{"+src.slice(start,end)+src.slice(nextStart,nextEnd)+";return {reviewType,modelType:modelPricingIntent.reviewType,deliveredResultEligible};})()",ctx);
+  };
+  for(const text of ["Operation hours, price ?","Operation hours and how much per session?","Opening hours, price, location?"]){
+    const result=await run({text});
+    assert.equal(result.reviewType,"information",text);
+    assert.equal(result.modelType,"information",text);
+    assert.equal(result.deliveredResultEligible,true,text);
+  }
+  for(const overrides of [{readRoutineReviewEvidence:async()=>({pendingClinicalReview:true})},
+    {readRoutineReviewEvidence:async()=>null},{contact:{mode:"human",needs_attention:false}},
+    {canSendAutomatedReply:()=>false},{text:"I had an operation yesterday, price?"},{text:"Operation hours, price, I have a fibroid"}]){
+    const result=await run(overrides);
+    assert.equal(result.reviewType,"clinical",JSON.stringify(overrides));
+    assert.equal(result.deliveredResultEligible,false,JSON.stringify(overrides));
+  }
+});
+
+test("Dec 29 review: late mixed enquiry recovers verified facts without inventing a rate",async()=>{
+  const vm=require("node:vm"),b=require("../src/utils/verifiedPricingBusinessFacts"),policy=require("../src/utils/aiReviewPolicy");
+  const src=fs.readFileSync(path.join(__dirname,"../src/server.js"),"utf8");
+  const start=src.indexOf("    // A bounded mixed enquiry with no verified quote");
+  const end=src.indexOf("    // Only a still-unresolved",start);
+  assert.ok(start>0&&end>start);
+  const hours={weekly:{monday:null,tuesday:{open:"10:00",close:"20:00"},wednesday:{open:"10:00",close:"20:00"},thursday:{open:"10:00",close:"20:00"},friday:{open:"10:00",close:"20:00"},saturday:{open:"10:00",close:"18:00"},sunday:{open:"10:00",close:"18:00"}}};
+  const run=async(overrides={})=>{
+    const ctx={
+      require:require("node:module").createRequire(path.join(__dirname,"../src/server.js")),
+      naturalReplyAuthority:true,aiPricingEnabled:true,flagged:true,reviewRequired:true,reviewType:"information",
+      languageReviewRequired:false,clinicalAcknowledgement:null,approvedPricingDecision:null,staffPriceConflict:false,
+      unresolvedAssessmentPrice:null,unresolvedKnownPrice:null,fixedAdFirstReply:null,twoTreatmentQuote:null,comboOfferDecision:null,
+      repeatVisitPriceReply:null,pelvicPackageComparison:null,regularPriceReply:null,bookingReady:false,acceptedStaffOffer:null,
+      keywordReason:null,urgentSafety:false,marketingStopQuestion:false,rm68ClinicalConcern:false,
+      isActiveSafetyConcern:()=>false,hasClinicalMediaRisk:policy.hasClinicalMediaRisk,isExplicitStaffRequest:()=>false,
+      needsUnverifiedPulseDepthReview:()=>false,contact:{mode:"ai",needs_attention:false},
+      clinicConfig:{...configured,hours,businessType:"tcm_clinic",businessName:"Neutro Sense"},
+      canSendAutomatedReply:()=>true,commercialHistory:[],mediaLanguage:"en",
+      businessPriceReviewFacts:b,confirmedBusinessHoursAnswer:b.confirmedBusinessHoursAnswer,
+      confirmedSingleBranchLocationAnswer:b.confirmedSingleBranchLocationAnswer,
+      readRoutineReviewEvidence:async()=>({pendingClinicalReview:false}),
+      replyOverrideAudit:{change(_reason,_old,value){return value},note(){}},reply:null,
+      priceQuery:true,packageQuery:false,serviceQuery:false,serviceQuerySource:null,details:null,
+      modelPricingIntent:{structured:true,outcome:"review_required",reviewType:"information"},modelPricingStage:null,
+      text:"Operation hours and how much per session?",...overrides};
+    return vm.runInNewContext("(async()=>{"+src.slice(start,end)+";return {flagged,reviewRequired,reviewType,reply,priceQuery};})()",ctx);
+  };
+  for(const text of ["Operation hours and how much per session?","Operation hours please?","Opening hours, price, location?"]){
+    const result=await run({text});
+    assert.equal(result.flagged,false,text);
+    assert.equal(result.reviewRequired,false,text);
+    assert.match(result.reply,/Tuesday/u,text);
+    assert.doesNotMatch(result.reply,/RM\s*\d/u,text);
+    if(text.includes("location"))assert.match(result.reply,/Dataran 3 Two/u,text);
+    if(text.includes("per session"))assert.match(result.reply,/first trial|subsequent|later session/i,text);
+  }
+  for(const overrides of [{readRoutineReviewEvidence:async()=>({pendingClinicalReview:true})},
+    {readRoutineReviewEvidence:async()=>null},{contact:{mode:"human",needs_attention:false}},
+    {approvedPricingDecision:{type:"price"}},{commercialHistory:[{role:"user",content:"I had an operation yesterday"}]},
+    {text:"Operation hours, price, I have a fibroid"}]){
+    const result=await run(overrides);
+    assert.equal(result.flagged,true);
+    assert.equal(result.reply,null);
+  }
+});

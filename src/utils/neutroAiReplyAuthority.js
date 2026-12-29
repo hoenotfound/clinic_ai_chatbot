@@ -781,6 +781,45 @@ function routineTextRecoveryContract({customerText,history,language="zh",locatio
   const locale=String(language).slice(0,2);
   const neutral=require("./neutralReplyWording");
   if(isActiveSafetyConcern(customerText)||hasClinicalMediaRisk(customerText)||isExplicitStaffRequest(customerText))return null;
+  const unverifiedOffer=business.splitUnverifiedOfferLocationQuestion(customerText);
+  const mixed=business.splitPriceBusinessQuestion(customerText)||unverifiedOffer;
+  const amountText=mixed?.priceText||customerText;
+  const currentVerified=Array.isArray(history)&&history.at(-1)?.role==="user"&&String(history.at(-1)?.content||"").trim()===String(customerText||"").trim();
+  const genericPrice=evidence.isStandalonePriceQuestion(amountText)||evidence.isUnscopedPriceDetailsQuestion(amountText)||
+    (currentVerified&&evidence.isGenericChineseFeeQuestion(amountText))||
+    /^(?:berapa (?:harga|kos|caj)|(?:harga|kos|caj) berapa)(?: rawatan)?[\s?!.]*$/iu.test(String(amountText||"").normalize("NFKC").trim());
+  // A broad package detector must not turn a refusal or a second unanswered
+  // question into a standalone commercial clarification.
+  const packageQuestion=currentVerified&&evidence.hasExplicitPackageOptionsRequest(amountText)&&
+    !price.hasAdditionalPriceFallbackQuestion(amountText)&&
+    !require("./conversationPromptContext").findServicesInText(amountText,
+      require("./conversationPromptContext").serviceCandidates(services,serviceAliases)).length;
+  const requestedAdminComplete=!mixed||Boolean((!mixed.locationText||locationFacts)&&(!mixed.hoursText||hoursFacts));
+  if(allowPriceClarification&&!evidence.hasDeclinedCommercialEnquiry(customerText)&&
+      !evidence.hasFuturePromotionPermissionWithoutPrice(customerText)&&
+      (genericPrice&&evidence.hasExplicitPriceRequest(amountText)||packageQuestion||currentVerified&&unverifiedOffer)&&
+      requestedAdminComplete&&(!locationFacts&&!hoursFacts||Boolean(mixed))) {
+    const askPackage=Boolean(unverifiedOffer||packageQuestion&&!genericPrice);
+    const details=evidence.isUnscopedPriceDetailsQuestion(amountText)&&/\b(?:details?|info(?:rmation)?)\b/iu.test(amountText);
+    const subsequent=genericPrice&&require("./repeatVisitPriceReply").hasExplicitSubsequentPriceEvidence(amountText);
+    const clarification=subsequent?(locale==="en"?"Which treatment do you mean, and are you asking about the first trial or the later-session rate?":locale==="ms"?"Rawatan yang mana satu, dan adakah anda bertanya tentang harga percubaan pertama atau sesi seterusnya?":"请问你想了解哪项疗程，以及首次体验还是之后单次的收费呢？"):locale==="en"?(askPackage?"Which treatment's package options would you like to know about?":details?"Which treatment would you like the price and details for?":"Which treatment would you like the price for?"):
+      locale==="ms"?(askPackage?"Pakej untuk rawatan yang mana satu ya?":"Harga untuk rawatan yang mana satu ya?"):
+      askPackage?"请问你想了解哪项疗程的配套呢？":"请问你想了解哪项疗程的价格呢？";
+    const admin=[locationFacts?.reply,hoursFacts?.reply].filter(Boolean);
+    const fallback=[...admin,clarification].join("\n\n");
+    const labels=neutral.verifiedServiceLabels(services,serviceAliases,language,price.localizedPriceServiceName);
+    const validateQuestion=value=>subsequent?value===clarification:(price.isSafeUnquotedReply(value)&&
+      (value===clarification||require("./repeatedPriceClarification").isPriceClarification(value,true)))||
+      neutral.treatmentClarification(value,language,labels,price.isSafeUnquotedReply);
+    // Preserve natural verified treatment-selection questions in all three
+    // languages. Mixed responses must also contain EVERY requested fact.
+    const withHours=value=>hoursFacts?business.verifyMixedPriceAdditionalDraft(value,part=>
+      business.verifyBusinessHoursDraft(part,hoursFacts,{allowNeutralCourtesy:true}),validateQuestion):validateQuestion(value);
+    return {kind:"price_clarification",fallback,validate:value=>value===fallback||
+      (locationFacts?business.verifyMixedPriceAdditionalDraft(value,part=>
+        business.verifyLocationDraft(part,locationFacts,{allowNeutralCourtesy:true})==="verified_address_only",withHours):withHours(value))};
+  }
+  if(mixed)return null;
   if(locationFacts&&!hoursFacts){
     return {kind:"location",fallback:locationFacts.reply,validate:value=>
       business.verifyLocationDraft(value,locationFacts,{allowNeutralCourtesy:true,allowNeutralFollowUp:true})==="verified_address_only"};
@@ -788,19 +827,6 @@ function routineTextRecoveryContract({customerText,history,language="zh",locatio
   if(hoursFacts&&!locationFacts){
     return {kind:"hours",fallback:hoursFacts.reply,validate:value=>
       business.verifyBusinessHoursDraft(value,hoursFacts,{allowNeutralCourtesy:true,allowNeutralFollowUp:true})};
-  }
-  if(allowPriceClarification&&!locationFacts&&!hoursFacts&&
-      !evidence.hasFuturePromotionPermissionWithoutPrice(customerText)&&
-      (evidence.isStandalonePriceQuestion(customerText)||evidence.isUnscopedPriceDetailsQuestion(customerText)||
-       /^(?:berapa (?:harga|kos|caj)|(?:harga|kos|caj) berapa)(?: rawatan)?[\s?!.]*$/iu.test(String(customerText||"").normalize("NFKC").trim()))&&
-      evidence.hasExplicitPriceRequest(customerText)){
-    const details=evidence.isUnscopedPriceDetailsQuestion(customerText)&&/\b(?:details?|info(?:rmation)?)\b/iu.test(customerText);
-    const fallback=locale==="en"?(details?"Which treatment would you like the price and details for?":"Which treatment would you like the price for?"):
-      locale==="ms"?"Harga untuk rawatan yang mana satu ya?":"请问你想了解哪项疗程的价格呢？";
-    const labels=neutral.verifiedServiceLabels(services,serviceAliases,language,price.localizedPriceServiceName);
-    return {kind:"price_clarification",fallback,validate:value=>
-      (price.isSafeUnquotedReply(value)&&(value===fallback||require("./repeatedPriceClarification").isPriceClarification(value,true)))||
-      neutral.treatmentClarification(value,language,labels,price.isSafeUnquotedReply)};
   }
   if(!allowScope||!evidence.isTreatmentScopeAnswer(customerText)||locationFacts||hoursFacts||
       /^(?:whole body|full body|全身|整体|整體|seluruh badan)[\s.!！。]*$/iu.test(String(customerText||"").normalize("NFKC").trim()))return null;

@@ -524,6 +524,11 @@ function hasSeparateNonPriceEnquiry(customerText){
 // recovery enquiry must also retain its independent answer requirements.
 function hasAdditionalPriceFallbackQuestion(customerText){
   const text=String(customerText||"");
+  const business=require("./verifiedPricingBusinessFacts");
+  if(business.splitPriceBusinessQuestion(text))return true;
+  // Standalone hours appearing in another price question still require an
+  // answer even if the full set of clauses cannot be independently approved.
+  if(hasExplicitPriceRequest(text)&&text.normalize("NFKC").split(/[?？。;；\n，,]+|\b(?:and|dan|also)\b/iu).some(business.standaloneBusinessHoursQuestion))return true;
   // Reuse the existing clause classifier for comma-separated questions too.
   // Leave the general explanation path unchanged and preserve commas inside
   // monetary amounts (e.g. RM1,288). A courtesy prefix/suffix is not an enquiry.

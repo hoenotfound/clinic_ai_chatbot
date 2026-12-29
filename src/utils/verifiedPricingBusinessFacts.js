@@ -16,7 +16,7 @@ const BUSINESS_LOCATION_MS =
   /\b(?:alamat|lokasi\s+(?:klinik|pusat|cawangan|kedai|anda|awak|kamu)|(?:klinik|pusat|cawangan|kedai)\s+(?:di\s+mana|dimana|kat\s+mana)|(?:di\s+mana|dimana|kat\s+mana)\s+(?:klinik|pusat|cawangan|kedai))\b/iu;
 
 const HOURS_QUESTION =
-  /(?:营业时间|營業時間|营业到几点|營業到幾點|几点开|幾點開|几点关|幾點關|几时开|幾時開|几时关|幾時關|开门时间|開門時間|\b(?:opening hours|business hours|operating hours|what time (?:do you )?(?:open|close)|when (?:do you )?(?:open|close)|waktu operasi|waktu buka|jam buka|masa operasi|pukul berapa (?:buka|tutup))\b)/iu;
+  /(?:营业时间|營業時間|营业到几点|營業到幾點|几点开|幾點開|几点关|幾點關|几时开|幾時開|几时关|幾時關|开门时间|開門時間|\b(?:opening hours|business hours|operating hours|operation hours|working hours|what time (?:do you )?(?:open|close)|when (?:do you )?(?:open|close)|waktu operasi|waktu buka|jam buka|masa operasi|pukul berapa (?:buka|tutup))\b)/iu;
 
 function isBusinessLocationQuestion(customerText) {
   const value = String(customerText || "");
@@ -44,7 +44,7 @@ function standaloneLocationQuestion(customerText, modelLocationOnly = false) {
   const first=q.match(/^([^.!?。！？,，:：]+)[.!?。！？,，:：]\s*(.+)$/su);
   if(first && detectExplicitLanguagePreference(first[1])) q=first[2].trim();
   q=q.replace(/[?？。.!！\s]+$/gu,"").trim();
-  const zh=/^(?:请问|請問|想问|想問|你好|您好)?[\s，,]*(?:(?:你们|你們|你家|贵店|貴店|(?:你们|你們)?(?:的)?(?:诊所|診所|门店|門店|中心|分行|店面|店铺|店舖|店))?(?:的)?(?:地址|地点|地點)(?:是(?:什么|甚麼)|在哪(?:里|裡|儿|兒)?|在哪里|在哪裡|呢|在哪里呢)?|(?:你们|你們|你家|贵店|貴店|(?:你们|你們)?(?:的)?(?:诊所|診所|门店|門店|中心|分行|店面|店铺|店舖|店))(?:是)?(?:在哪(?:里|裡|儿|兒)?|哪里|哪裡|怎么去|怎麼去)(?:呢|呀|啊)?|(?:可以|能)(?:给|給|发|發)(?:我)?(?:你们的|你們的)?地址(?:吗|嗎)?)$/u;
+  const zh=/^(?:请问|請問|想问|想問|你好|您好)?[\s，,]*(?:(?:你们|你們|你家|贵店|貴店|(?:你们|你們)?(?:的)?(?:诊所|診所|门店|門店|中心|分行|店面|店铺|店舖|店))?(?:的)?(?:地址|地点|地點)(?:是(?:什么|甚麼)|在哪(?:里|裡|儿|兒)?|在哪里|在哪裡|呢|在哪里呢)?|(?:你们|你們|你家|贵店|貴店|(?:你们|你們)?(?:的)?(?:诊所|診所|门店|門店|中心|分行|店面|店铺|店舖|店))(?:是)?(?:在哪(?:里|裡|儿|兒)?|哪里|哪裡|怎么去|怎麼去)(?:的|呢|呀|啊)?|(?:可以|能)(?:给|給|发|發)(?:我)?(?:你们的|你們的)?地址(?:吗|嗎)?)$/u;
   const en=/^(?:hi[, ]+|hello[, ]+)?(?:(?:please |can you |could you )?(?:share|send|give)(?: me)? (?:your |the |clinic )?address(?: please)?|(?:your |the |clinic |our )?(?:address|location)(?: please)?|where (?:are you(?: located)?|is (?:your |the |this )?(?:clinic|centre|center|branch|outlet|shop|store|business)(?: located)?|is your (?:location|address)|can i find you)(?: please)?)$/iu;
   const ms=/^(?:(?:boleh (?:tahu|share|bagi|beri|hantar) )?(?:alamat|lokasi)(?: (?:klinik|clinic|pusat|cawangan|kedai|anda|awak|kamu))?|(?:klinik|clinic|pusat|cawangan|kedai) (?:di mana|dimana|kat mana)|(?:di mana|dimana|kat mana) (?:lokasi |alamat )?(?:klinik|clinic|pusat|cawangan|kedai))$/iu;
   if(zh.test(q)||en.test(q)||ms.test(q)) return true;
@@ -67,7 +67,7 @@ function standaloneBusinessHoursQuestion(value){
   const text=String(value||"").trim().replace(/[?？。.!！\s]+$/gu,"");
   if(!text||text.length>130)return false;
   return /^(?:请问|請問|想问|想問)?[\s，,]*(?:(?:你们|你們|店|门店|門店|诊所|診所|中心)(?:的)?\s*)?(?:营业时间|營業時間|开门时间|開門時間|几点开门|幾點開門|几点关门|幾點關門|营业到几点|營業到幾點|开到几点|開到幾點|几时开门|幾時開門|几时关门|幾時關門)(?:是几点|是幾點|呢|呀|啊)?$/u.test(text)||
-    /^(?:(?:hi|hello|please)[, ]+)?(?:(?:your |clinic |business )?(?:opening|operating|business) hours|(?:what time|when) (?:do you|does (?:the|your) (?:clinic|centre|center|shop)) (?:open|close))(?: please| ya| ah)?$/iu.test(text)||
+    /^(?:(?:hi|hello|please)[, ]+)?(?:(?:your |clinic |business )?(?:opening|operating|operation|business|working) hours|(?:what time|when) (?:do you|does (?:the|your) (?:clinic|centre|center|shop)) (?:open|close))(?: please| ya| ah)?$/iu.test(text)||
     /^(?:boleh tahu )?(?:waktu operasi|waktu buka|masa operasi|jam buka|pukul berapa (?:buka|tutup))(?: (?:klinik|pusat|kedai))?(?: ya)?$/iu.test(text);
 }
 function confirmedBusinessHoursAnswer({customerText,hours,language="zh"}={}){
@@ -145,40 +145,73 @@ function singleBranchLocationFacts(branches, language = "zh") {
 function stripIndependentQuestionConnector(value){
   return String(value||"").trim().replace(/^(?:(?:还有|還有|另外|以及|并且|並且|and\b|also\b|dan\b|juga\b)\s*)/iu,"").trim();
 }
-function splitPriceLocationQuestion(value){
+// Resolve all independently complete obligations together. A third clause
+// is accepted only when it is the OTHER verified administrative fact;
+// never discard any unrecognised question, refusal or clinical disclosure.
+function splitBusinessQuestionClauses(value){
   const text=String(value||"").normalize("NFKC").trim();
-  if(!text||text.length>180)return null;
-  const clauses=(text.match(/[^?。;\n]+[?。;\n]*/gu)||[]).map(s=>stripIndependentQuestionConnector(s.trim().replace(/[;\n]+$/gu,""))).filter(Boolean);
-  if(clauses.length!==2)return null;
-  const location=clauses.filter(q=>standaloneLocationQuestion(q));
-  if(location.length!==1)return null;
-  const price=clauses.find(q=>q!==location[0]);
+  if(!text||text.length>180)return [];
+  const compact=text.replace(/^(地址|地點|地点)[iI](?=(?:价钱|價錢|价格|價格)[?？\s]*$)/u,"$1，");
+  return compact.split(/(?<=[?？。！!])\s*|[;；\n]+|(?<!\d)[,，]|[,，](?!\d)|\b(?:and|dan|also)\b|(?:以及|还有|還有|和)|\s+&\s+/iu)
+    .map(stripIndependentQuestionConnector).filter(q=>q&&/[^?？。!！\s]/u.test(q));
+}
+function splitPriceBusinessQuestion(value){
+  const clauses=splitBusinessQuestionClauses(value);
+  if(clauses.length<2||clauses.length>3)return null;
+  const result={};
   const evidence=require("./customerEnquiryEvidence");
-  if(!evidence.hasExplicitPriceRequest(price)||
-     !require("./aiPricingIntentDecision").hasCurrentPriceAmountRequest(price)||
-     require("./verifiedPriceReply").hasAdditionalPriceFallbackQuestion(price)||
-     isBusinessLocationQuestion(price)||HOURS_QUESTION.test(price)||
-     /(?:预约|預約|订金|訂金|押金|\b(?:appointment|booking|deposit|refund|cancel|parking|payment)\b)/iu.test(price))return null;
-  // Do not interpret an arbitrary question appended to a price phrase as
-  // a complete amount request. A narrow per-session form also covers the
-  // familiar speech/typing error "per section".
-  const amountOnly=evidence.isStandalonePriceQuestion(price)||
-    evidence.isGenericChineseFeeQuestion(price)||
-    /^(?:how much(?: is it)?(?: (?:per|for) (?:one |a |1 )?(?:session|section|treatment))?)[\s?!.]*$/iu.test(price);
-  return amountOnly?{priceText:price,locationText:location[0]}:null;
+  for(const clause of clauses){
+    if(standaloneLocationQuestion(clause)){
+      if(result.locationText)return null;
+      result.locationText=clause;
+    }else if(standaloneBusinessHoursQuestion(clause)){
+      if(result.hoursText)return null;
+      result.hoursText=clause;
+    }else{
+      const amountOnly=evidence.isStandalonePriceQuestion(clause)||
+        evidence.isGenericChineseFeeQuestion(clause)||evidence.isGenericEnglishAmountQuestion(clause)||
+        /^(?:berapa|brapa|brp)\s+(?:caj|harga|kos)[\s?？.!！]*$/iu.test(clause);
+      if(result.priceText||!amountOnly||!evidence.hasExplicitPriceRequest(clause)||
+        evidence.hasDeclinedCommercialEnquiry(clause)||
+        /(?:预约|預約|订金|訂金|押金|\b(?:appointment|booking|deposit|refund|cancel|parking|payment)\b)/iu.test(clause))return null;
+      result.priceText=clause;
+    }
+  }
+  return result.priceText&&(result.locationText||result.hoursText)?result:null;
+}
+function splitPriceLocationQuestion(value){
+  const mixed=splitPriceBusinessQuestion(value);
+  return mixed?.locationText?{priceText:mixed.priceText,locationText:mixed.locationText}:null;
+}
+
+// A numbered offer reference that cannot establish a verified price may
+// support clarification only. Never pass this result to a quote resolver.
+function splitUnverifiedOfferLocationQuestion(value){
+  const text=String(value||"").normalize("NFKC").trim();
+  if(!text||text.length>130)return null;
+  const clauses=text.split(/[?？。;；\n，,]+/u).map(stripIndependentQuestionConnector).filter(Boolean);
+  if(clauses.length!==2)return null;
+  const locations=clauses.filter(q=>standaloneLocationQuestion(q));
+  if(locations.length!==1)return null;
+  const priceText=clauses.find(q=>q!==locations[0]);
+  if(!/^(?:\d{1,2}\s*\+\s*\d{1,2})\s*(?:什么|什麼|多少|的)?\s*(?:价格|價格|价钱|價錢|多少钱|多少錢|price|cost|harga)(?:呢|吗|嗎)?$/iu.test(priceText))return null;
+  return {locationText:locations[0],priceText};
 }
 
 // A separately complete hours question may share a turn with an already
 // approved price. Reuse the standalone hours and price evidence checks.
 function splitPriceHoursQuestion(value){
-  const clauses=String(value||"").normalize("NFKC").split(/[?？。;；\n，,]+|(?:和|以及)|\b(?:and|dan)\b/iu).map(x=>x.trim()).filter(Boolean);
-  if(clauses.length!==2)return null;
-  const hours=clauses.filter(standaloneBusinessHoursQuestion);
-  if(hours.length!==1)return null;
-  const priceText=clauses.find(x=>x!==hours[0]),evidence=require("./customerEnquiryEvidence");
-  if(!priceText||!(evidence.isStandalonePriceQuestion(priceText)||evidence.isGenericChineseFeeQuestion(priceText)||
-    evidence.isGenericEnglishAmountQuestion(priceText)||/^(?:berapa|brapa|brp)\s+(?:caj|harga|kos)$/iu.test(priceText)))return null;
-  return {priceText,hoursText:hours[0]};
+  const mixed=splitPriceBusinessQuestion(value);
+  const strip=value=>value.replace(/[?？。!！\s]+$/u,"").trim();
+  return mixed?.hoursText?{priceText:strip(mixed.priceText),hoursText:strip(mixed.hoursText)}:null;
+}
+// Only mask the ambiguous word "operation" when the entire clause is a
+// verified business-hours question. Leave every other clause untouched.
+function normalizeBusinessHoursClinicalText(value){
+  const text=String(value||"").normalize("NFKC");
+  if(!/\boperation\s+hours\b/iu.test(text))return text;
+  return text.split(/([?？。!！;；\n，,]|\b(?:and|also|dan)\b|(?:以及|还有|還有|和))/iu)
+    .map(part=>standaloneBusinessHoursQuestion(part)?part.replace(/\boperation\s+hours\b/iu,"opening hours"):part).join("");
 }
 // Review and commercial paths share these independently bounded facts.
 // Do not infer clinic location from a body-part or treatment question.
@@ -487,4 +520,4 @@ function correctUnsupportedBranchReply({customerText="",reply="",branches=[],lan
 }
 
 module.exports = { composeIndependentReviewReply, independentReviewBusinessFacts, appendRequestedBusinessFacts, correctUnsupportedBranchReply,
-  isBusinessLocationQuestion, splitPriceLocationQuestion, splitPriceHoursQuestion, verifyMixedPriceAdditionalDraft, confirmedSingleBranchLocationAnswer, verifyLocationDraft, verifyMixedPriceLocationDraft, standaloneLocationQuestion, singleBranchLocationFacts, standaloneBusinessHoursQuestion, confirmedBusinessHoursAnswer, verifyBusinessHoursDraft };
+  isBusinessLocationQuestion, splitPriceBusinessQuestion, splitPriceLocationQuestion, splitUnverifiedOfferLocationQuestion, splitPriceHoursQuestion, normalizeBusinessHoursClinicalText, verifyMixedPriceAdditionalDraft, confirmedSingleBranchLocationAnswer, verifyLocationDraft, verifyMixedPriceLocationDraft, standaloneLocationQuestion, singleBranchLocationFacts, standaloneBusinessHoursQuestion, confirmedBusinessHoursAnswer, verifyBusinessHoursDraft };
