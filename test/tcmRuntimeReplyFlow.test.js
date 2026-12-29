@@ -51,7 +51,7 @@ function harness({ failDelivery = false, now = null } = {}) {
     inbound: [], outgoing: [], accepted: [], reviews: [], errors: [],
     mode: "ai", pending: false, cancelOnReview: false, allowSend: true,
     failDelivery, deliveryFailures: 0, finalizations: [], cancellations: 0,
-    fakeHistory: [], id: 0,
+    fakeHistory: null, id: 0, generationCalls: 0,
   };
   const contactsRepo = {
     getContactById: async () => ({ id: 7, channel: "whatsapp", whatsapp_number: "0123456789", mode: state.mode }),
@@ -121,9 +121,8 @@ function harness({ failDelivery = false, now = null } = {}) {
     },
     automatedRepliesEnabled: () => true,
     conversationStore: {
-      getHistoryForContact: async () => state.fakeHistory.length
-        ? state.fakeHistory
-        : [{ role: "user", content: state.inbound.at(-1).text }],
+      getHistoryForContact: async () => state.fakeHistory
+        ?? [{ role: "user", content: state.inbound.at(-1).text, contextMessageId: state.id }],
     },
     detectConversationLanguage, detectReplyConversationLanguage,
     isGreetingOrLanguageOnly, detectExplicitLanguagePreference, languageRequestCandidate, verifiedModelLanguageRequest, latestExplicitLanguageTurn,
@@ -137,10 +136,13 @@ function harness({ failDelivery = false, now = null } = {}) {
     resolveMetaAdCreativeService: () => null,
     resolveFixedAdFirstReply: () => null,
     ai: {
-      getReply: async () => JSON.stringify({
-        reply: "This needs checking.", outcome: "review_required",
-        reviewType: "clinical", serviceQuery: false, priceQuery: false,
-      }),
+      getReply: async () => {
+        state.generationCalls++;
+        return JSON.stringify({
+          reply: "This needs checking.", outcome: "review_required",
+          reviewType: "clinical", serviceQuery: false, priceQuery: false,
+        });
+      },
       isRecoverableAiReplyFailure: () => false,
     },
     appointmentRecognitionEnabled: require("../src/utils/aiLedAppointmentEvidence").appointmentRecognitionEnabled,
@@ -257,3 +259,19 @@ test("actual primary reply and tracked provider send execute during Malaysia mid
     assert.ok(state.finalizations.every(r=>r.outcome==="accepted"));
   }
 });
+
+for (const history of [
+  [{ role: "user", content: "Earlier question", contextMessageId: 40 },
+   { role: "assistant", content: "Earlier answer", contextMessageId: 41 }],
+  [{ role: "user", content: "Earlier question", contextMessageId: 40 }],
+  [],
+]) {
+  test("missing current inbound does not generate or send: " + history.map(m => m.role).join(","), async () => {
+    const { state, receive } = harness();
+    state.fakeHistory = history;
+    await receive("deleted question", 42);
+    assert.deepEqual(state.errors, []);
+    assert.equal(state.generationCalls, 0);
+    assert.equal(state.outgoing.length, 0);
+  });
+}

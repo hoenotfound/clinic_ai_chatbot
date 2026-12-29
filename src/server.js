@@ -1447,6 +1447,15 @@ async function processIncomingMessage(
     const history = await conversationStore.getHistoryForContact(contact.id, {
       throughMessageId: savedInbound.id,
     });
+    // A customer may delete their message during the typing debounce or
+    // while the job is starting. The history loader deliberately excludes
+    // revoked/unreadable turns; never reply to an older message in their place.
+    const currentTurn = history.at(-1);
+    if (currentTurn?.role !== "user" ||
+        Number(currentTurn.contextMessageId) !== Number(savedInbound.id)) {
+      console.info("[AI reply] Skipping generation: current inbound is absent from readable history.");
+      return { wasFirstMessage, keywordReason };
+    }
     // A genuine 131060 first inbound can be followed by an accepted menu
     // before Meta delivers a readable, verified CTWA referral. Do not use
     // history.length === 2 as the proof boundary: the durable ad proof

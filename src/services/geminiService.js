@@ -2,6 +2,7 @@ const { GoogleGenAI } = require("@google/genai");
 const { buildSystemPrompt, normalizeOptions } = require("../utils/systemPrompt");
 const { buildConversationPromptContext } = require("../utils/conversationPromptContext");
 const { generateGeminiContent } = require("./aiUsageService");
+const { assertReplyHistory } = require("../utils/aiReplyHistory");
 
 // Customer-facing replies default to the current stable Gemini Flash model.
 // The higher-level AI service still owns primary/fallback routing and can pass
@@ -9,6 +10,7 @@ const { generateGeminiContent } = require("./aiUsageService");
 const MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
 function buildContents(messages) {
+  assertReplyHistory(messages);
   return messages.map((m) => {
     const role = m.role === "assistant" ? "model" : "user";
 
