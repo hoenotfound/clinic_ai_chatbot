@@ -86,6 +86,9 @@ function harness({ failDelivery = false, now = null } = {}) {
     ...require("../src/utils/neutroAiReplyAuthority"),
     ...require("../src/utils/appointmentHoursGuard"),
     console: { error: (...args) => state.errors.push(args.join(" ")), log: () => {}, warn: () => {}, info: () => {} },
+    // Match the CommonJS module resolution of the extracted production handler.
+    // External provider and database calls remain mocked in this harness.
+    require: require("node:module").createRequire(require.resolve("../src/server.js")),
     process, setTimeout, clearTimeout, Buffer, Date: RuntimeDate,
     resolveContactPricingMode: args => require("../src/utils/pricingTestContact").resolveContactPricingMode({...args,env:{}}),
     scopeForPersistedContact,
