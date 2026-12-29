@@ -436,7 +436,7 @@ function resolveAiPricingDecision({
   serviceAliases = [], promotions = [], allowOfferEnquiries = false,
   complimentaryAssessmentExperienceEnabled = false, metaAdContext = null,
   allowVerifiedAdPricing = false, allowStaffResultPriceContext = false,
-  allowAdjacentCoursePrice = false, now = Date.now(),
+  allowAdjacentCoursePrice = false, now = Date.now(), inboundAt = null,
 } = {}) {
   const original = String(customerText || "").trim();
   // A different treatment's refused quotation cannot veto a clearly
@@ -454,7 +454,7 @@ function resolveAiPricingDecision({
   const currentNamedService = safeServiceFromCustomer(current, services, serviceAliases);
   if(allowAdjacentCoursePrice&&!independentRequest&&(priceQuery||packageQuery)){
     const adjacent=require("./reactivePricingAuthority").resolveAdjacentCoursePrice({
-      customerText:current,conversationHistory,services,serviceAliases,promotions,now});
+      customerText:current,conversationHistory,services,serviceAliases,promotions,now,inboundAt});
     if(adjacent)return adjacent;
   }
   // A new, explicitly named treatment plus a CURRENT pricing question is

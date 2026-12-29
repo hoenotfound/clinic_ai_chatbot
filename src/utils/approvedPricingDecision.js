@@ -70,7 +70,7 @@ function resolveApprovedPricingAssessment({
   marketingStopQuestion = false, allowOfferEnquiries = false,
   allowVerifiedAdPricing = false, metaAdContext = null, promotions = [],
   complimentaryAssessmentExperienceEnabled = false,
-  now = Date.now(),
+  now = Date.now(), inboundAt = null,
 } = {}) {
   const rejected = reason => ({ decision: null, reason });
   if (!["shadow", "enabled"].includes(mode)) return rejected("mode_off");
@@ -140,7 +140,7 @@ function resolveApprovedPricingAssessment({
   // price/package selection at the final text/media authorization boundary.
   if(candidate.source==="customer_adjacent_course_price"){
     const proof=mode==="enabled"&&require("./reactivePricingAuthority").resolveAdjacentCoursePrice({
-      customerText,conversationHistory,services,serviceAliases,promotions,now});
+      customerText,conversationHistory,services,serviceAliases,promotions,now,inboundAt});
     if(!proof||proof.treatment!==candidate.treatment||candidate.type!==proof.type||
        JSON.stringify(proof.prices)!==JSON.stringify(prices))
       return rejected("adjacent_course_price_context_unverified");

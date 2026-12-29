@@ -1100,7 +1100,7 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.ok(end<src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end));
  assert.ok(src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end)<src.indexOf("const sendOutcome = await sendTrackedText(",end));
  const reply="Please ask our centre about the current price.";
- async function run({verifiedRate=null,authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,closedTurn=false,closedTurnAttention=false,closedTurnAction=false,pelvicCase=null,selectedPackage=null,packageOnly=false,revokedPrice=false,noncommercialExcerpt=false,routineGuidanceCase=false,staleAppointmentMetadata=false,actualAppointment=false,recentCustomerPrice=false,flaggedCase=false,durableJob=false,recovering=false,businessContext=false,contextualGoal=null,extraCleanup=false,pendingClinical=false,pulseCase=false,contextualLocation=false,ambiguousPriceCase=false,rejectedPrice=false,missingClinicalEvidence=false,acceptedNaturalDraft=null,unresolvedAssessmentCase=false,consolidatedCase=null}={}){
+ async function run({verifiedRate=null,authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,closedTurn=false,closedTurnAttention=false,closedTurnAction=false,pelvicCase=null,selectedPackage=null,packageOnly=false,revokedPrice=false,noncommercialExcerpt=false,routineGuidanceCase=false,staleAppointmentMetadata=false,actualAppointment=false,recentCustomerPrice=false,flaggedCase=false,durableJob=false,recovering=false,businessContext=false,contextualGoal=null,extraCleanup=false,pendingClinical=false,pulseCase=false,contextualLocation=false,ambiguousPriceCase=false,rejectedPrice=false,missingClinicalEvidence=false,acceptedNaturalDraft=null,unresolvedAssessmentCase=false,consolidatedCase=null,providerBeforeSend=false}={}){
   let calls=0,reviews=0,technical=0;
   const pricingStages=[];
   const audit=authority.createReplyOverrideAudit(()=>{});
@@ -1335,19 +1335,38 @@ test("actual server final wording boundary holds backend output and never bypass
    readRoutineReviewEvidence:async()=>missingClinicalEvidence?null:({pendingClinicalReview:pendingClinical}),
    contactsRepo:{setAiReviewAttention:async()=>{reviews++;return recorded?{ai_review_id:1}:null;},setAiReplyValidationAttention:async()=>{technical++;}}};
   if(verifiedRate){
-    Object.assign(ctx,{text:"Normal price how much",reply:verifiedRate.reply,repeatVisitPriceReply:verifiedRate,
+    const text="What is the normal price for Pulse Wave treatment?";
+    const commercialHistory=[{role:"user",content:text,pricingCreatedAtMs:Date.now()-1000}];
+    Object.assign(ctx,{text,reply:verifiedRate.reply,repeatVisitPriceReply:verifiedRate,
+      commercialHistory,history:commercialHistory,
+      clinicConfig:{...ctx.clinicConfig,services:[{name:verifiedRate.treatment,priceRange:"Regular price RM688"}],
+        serviceAliases:[{alias:"Pulse Wave treatment",officialService:verifiedRate.treatment}]},
       reviewContinuationTextOnly:true,priceQuery:false,packageQuery:false,serviceQuery:false});
     audit.change("resolveRepeatVisitPriceReply","Let me check",verifiedRate.reply);
   }
   if(consolidatedCase){
     const scenario=consolidatedCase(ctx);
     Object.assign(ctx,scenario);
-    audit.modelText("我帮你向门店确认一下。");
-    audit.change("resolveVerifiedPricingAuthority","我帮你向门店确认一下。",scenario.reply);
+    const authored=scenario.authoredPricingReply||"我帮你向门店确认一下。";
+    audit.modelText(authored);
+    audit.change("resolveVerifiedPricingAuthority",authored,scenario.reply);
   }
   if(correctionExhausted){for(let i=0;i<2;i++){try{await ctx.modelGetReply([],{});}catch{}}calls=0;}
+  if(providerBeforeSend){
+    Object.assign(ctx,{pricingAuthorityRequired:true,processingJobId:null,deferPendingCheck:()=>{},replyBatchPrefixJobIds:[],
+      resolveNeutroComboMediaPricingDecision:require("../src/utils/neutroComboOfferReply").resolveNeutroComboMediaPricingDecision,
+      recentVerifiedPricingSession:require("../src/utils/shadowPriceException").recentVerifiedPricingSession,
+      finalizePricingMediaAuthority:require("../src/utils/finalPricingMediaAuthority").finalizePricingMediaAuthority,
+      resolveAiReplyAuthorityMode:authority.resolveAiReplyAuthorityMode,
+      sendTrackedText:async(_contact,_reply,_origin,options)=>{
+        ctx.clinicConfig.promotions=ctx.clinicConfig.promotions.map(p=>({...p,validUntil:"2000-01-01"}));
+        assert.equal(await options.latePreSendCheck(),false);
+        return {sendResult:{cancelled:true,success:false,code:"late_check_rejected"}};
+      }});
+  }
   let result,retryCode;
-  try {result=await vm.runInNewContext("(async()=>{"+src.slice(start,end)+"\nreturn {reply};})()",ctx);}
+  const fragmentEnd=providerBeforeSend?src.indexOf("    // Reopening sales is a positive action:",end):end;
+  try {result=await vm.runInNewContext("(async()=>{"+src.slice(start,fragmentEnd)+"\nreturn {reply};})()",ctx);}
   catch(error){if(!durableJob||error?.code!=="AI_REPLY_FINAL_WORDING_RETRY")throw error;retryCode=error.code;result={};}
   return {result,calls,reviews,technical,ctx,decision,mediaAuthority,facts,pricingStages,retryCode};
  }
@@ -1400,6 +1419,52 @@ test("actual server final wording boundary holds backend output and never bypass
      approvedPackagePricesCurrent:realMedia.approvedPackagePricesCurrent,finalApprovedQuoteStatus:realMedia.finalApprovedQuoteStatus,
      reviewContinuationTextOnly:kind==="clinical",...extra};
  };
+ // A stale canonical answer is unsafe even if the model wrote it verbatim.
+ for(const change of ["expired","amount","duration"]){
+   const stale=await run({consolidatedCase:ctx=>{
+     const scenario=replayCase("combo")(ctx);
+     const promotions=scenario.clinicConfig.promotions.map(p=>p.sharedOfferKey?
+       change==="expired"?{...p,validUntil:"2000-01-01"}:
+       change==="amount"?{...p,pricing:{...p.pricing,offer:499},caption:p.caption.replace("RM488","RM499")}:
+       {...p,caption:p.caption.replace("2小时30分钟","3小时")}:p);
+     return {...scenario,authoredPricingReply:scenario.reply,clinicConfig:{...scenario.clinicConfig,promotions}};
+   },correctionExhausted:true});
+   assert.equal(stale.result.reply,undefined,change);
+   assert.equal(stale.reviews,1,change);
+   assert.ok(stale.pricingStages.some(stage=>JSON.stringify(stage).includes("selected_price_facts_changed")),change);
+ }
+ const late=await run({consolidatedCase:replayCase("combo"),providerBeforeSend:true,correctionExhausted:true});
+ assert.equal(late.result.reply,undefined);
+ assert.equal(late.reviews,1);
+ assert.deepEqual(late.pricingStages,[[null,"selected_price_facts_changed","held_before_send"]]);
+ for(const [language,customerText] of [
+   ["en","How much for the 3D + 9D combo? How long does it take?"],
+   ["ms","Berapa harga pakej 3D + 9D? Berapa lama rawatan?"],
+   ["zh","3D+9D多少钱？做多久？"],
+   ["en","What is the price for the 3D + 9D combo? Are both treatments performed at the same time?"],
+   ["zh","3D+9D多少钱？两项护理一起做吗？"],
+   ["ms","Berapa harga pakej 3D + 9D? Adakah kedua-dua rawatan dilakukan serentak?"]
+ ]){
+   const result=await run({consolidatedCase:ctx=>{
+     const scenario=replayCase("combo")(ctx),now=Date.now();
+     const commercialHistory=[{role:"user",content:customerText,pricingCreatedAtMs:now-1000}];
+     const decision=require("../src/utils/neutroComboOfferReply").resolveNeutroComboOfferReply({
+       ...scenario.clinicConfig,customerText,session:commercialHistory,language,now});
+     assert.ok(decision,customerText);
+     return {...scenario,reply:decision.reply,text:customerText,mediaLanguage:language,
+       commercialHistory,history:commercialHistory,comboOfferDecision:decision,languageCheckedModelReply:null};
+   },correctionExhausted:true});
+   assert.match(result.result.reply,/RM488/u,customerText);
+   assert.equal(result.reviews,0,customerText);
+ }
+ const delayed=await run({consolidatedCase:ctx=>{
+   const scenario=replayCase("course")(ctx);
+   const commercialHistory=scenario.commercialHistory.map(t=>({...t,pricingCreatedAtMs:t.pricingCreatedAtMs-6*60*1000}));
+   return {...scenario,commercialHistory,history:commercialHistory,
+     savedInbound:{...ctx.savedInbound,created_at:new Date(commercialHistory.at(-1).pricingCreatedAtMs).toISOString()}};
+ },correctionExhausted:true});
+ assert.match(delayed.result.reply,/RM388[\s\S]*完整疗程/u);
+ assert.equal(delayed.reviews,0);
  for(const kind of ["combo","clinical","course"]){
    for(const [channel,senderId] of [["whatsapp",1],["whatsapp",2],["messenger",1]]){
      const replay=await run({consolidatedCase:replayCase(kind),channel,senderId,correctionExhausted:true});

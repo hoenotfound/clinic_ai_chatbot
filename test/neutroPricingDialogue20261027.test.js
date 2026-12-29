@@ -350,7 +350,7 @@ test("two-treatment decisions are audited as approved text-only and never select
   assert.ok(source.includes('const promoBundle = finalPricingPlan.reason ? null'));
   assert.match(source,/replyStatus: replyStatusOverride \|\| \(sendOutcome\.sendResult\.cancelled \? "cancelled_before_send"\s*:\s*!sendOutcome\.sendResult\.success \? "text_not_accepted"/u);
   assert.match(source,/selectedKind==="two_treatments"\?"verified_two_treatment_prices_quoted"/u);
-  assert.match(source,/if \(sendOutcome\.sendResult\.cancelled\) \{\s*recordPricingStage\(null,"cancelled_before_send"\);/u);
+  assert.match(source,/if \(sendOutcome\.sendResult\.cancelled\) \{\s*if\(latePriceFactsChanged\)\{\s*await holdChangedPrice\(\);\s*return \{wasFirstMessage,keywordReason\};\s*\}\s*recordPricingStage\(null,"cancelled_before_send"\);/u);
 });
 
 

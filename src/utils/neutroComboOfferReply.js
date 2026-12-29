@@ -6,7 +6,7 @@
 const { hasExplicitPriceRequest } = require("./customerEnquiryEvidence");
 const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 const { getActivePromotions, getPricePromotionBundle } = require("./activePromotion");
-const { verifiedPricesForService, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer } = require("./verifiedPriceReply");
+const { verifiedPricesForService, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, verifiedComboDurationMinutes, asksComboDuration, asksComboScheduling, comboTimingAnswers, separateDurationQuestion } = require("./verifiedPriceReply");
 const {hasMyrAmount}=require("./myrAmountClaims");
 const {comboDraftMatches}=require("./verifiedSpecialReply");
 const { isVerifiedStaffTurn } = require("./priceFollowUpContext");
@@ -111,10 +111,11 @@ function resolveNeutroComboOfferReply({
     const shared = verifiedSharedFacialOffer(promotions, now);
     if (!shared || !jointlyNamed || SEPARATE_INTENT.test(current)) return null;
     const durationRequired=Boolean(shared.durationMinutes&&asksComboDuration(current)&&!separateDurationQuestion(current));
-    const timingConfirmationRequired=/(?:同一时间|同一時間|同时|同時)\s*(?:做|进行|進行|安排)|\bat the same time\b/iu.test(current);
+    const timingConfirmationRequired=asksComboScheduling(current)&&!separateDurationQuestion(current);
     return {...offer, mode:"direct", mediaAllowed:true, sharedOfferKey:shared.key,
       ...(durationRequired?{durationRequired:true,durationMinutes:shared.durationMinutes}:{}),
       ...(timingConfirmationRequired?{timingConfirmationRequired:true}:{}),
+      ...(!shared.durationMinutes&&asksComboDuration(current)&&!separateDurationQuestion(current)?{durationConfirmationRequired:true}:{}),
       reply:sharedFacialOfferReply(shared,language,current)};
   }
 
@@ -154,7 +155,12 @@ function resolveNeutroComboOfferReply({
       : locale.startsWith("en")
         ? `The current 3D + 9D combination offer is ${offer.price}${gift} 😊 Our practitioner will assess whether both treatments are suitable.`
         : `3D + 9D 组合目前的体验优惠是 ${offer.price}${gift} 😊 是否适合一起安排，还是需要先让中医师评估哦。`;
-    return { ...offer, mode: "direct", mediaAllowed:true, reply };
+    const timing=comboTimingAnswers(offer,language,current);
+    return { ...offer, mode: "direct", mediaAllowed:true,
+      ...(timing.length&&offer.durationMinutes?{durationRequired:true}:{}),
+      ...(timing.length&&!offer.durationMinutes?{durationConfirmationRequired:true}:{}),
+      ...(timing.length&&asksComboScheduling(current)?{timingConfirmationRequired:true}:{}),
+      reply:[reply,...timing].join("\n\n") };
   }
 
   const userTurns = turns.filter(turn => turn.role === "user");
@@ -213,8 +219,9 @@ function resolveContextualNeutroComboQuestion({
  if(sharedMarker&&!shared)return null;
  if(!separateDurationQuestion(current)&&offer.durationMinutes){
    const quote=shared?sharedFacialOfferReply(shared,language,current):
-     [sharedFacialOfferReply(offer,language),comboDurationAnswer(offer.durationMinutes,language)].join("\n\n");
-   return {...offer,mode:"contextual",durationRequired:true,reply:quote};
+     sharedFacialOfferReply(offer,language,current);
+   return {...offer,mode:"contextual",durationRequired:true,
+     ...(asksComboScheduling(current)?{timingConfirmationRequired:true}:{}),reply:quote};
  }
  const isMS=/^ms/iu.test(language),isEN=/^en/iu.test(language);
  const reply=isMS
@@ -225,7 +232,9 @@ function resolveContextualNeutroComboQuestion({
       " 😊 The clinic needs to confirm the total combined session duration. Our practitioner will first assess whether both treatments are suitable together."
     : "3D + 9D 组合目前核实的体验优惠是 "+offer.price+
       " 😊 两项一起做的实际总时长还需要请门店确认，不能直接把两项单独护理时间相加。中医师也会先评估是否适合一起安排。";
- return {...offer,mode:"contextual",reply};
+ return {...offer,mode:"contextual",durationConfirmationRequired:true,
+   ...(asksComboScheduling(current)?{timingConfirmationRequired:true}:{}),
+   reply:[reply,...(asksComboScheduling(current)?comboTimingAnswers(offer,language,current).slice(-1):[])].join("\n\n")};
 }
 
 // Media is authorized independently of the model and the reply formatter.

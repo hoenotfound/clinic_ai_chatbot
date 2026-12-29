@@ -2857,6 +2857,7 @@ async function processIncomingMessage(
           metaAdContext,
           allowVerifiedAdPricing: aiPricingEnabled && allowVerifiedAdPricing,
           allowStaffResultPriceContext: allowVerifiedAdPricing,
+          inboundAt:savedInbound.created_at,
           allowAdjacentCoursePrice: aiPricingEnabled && modelPricingStage!=="subsequent_session" &&
             modelPricingIntent?.promotionOption==null && clinicConfig.businessType==="tcm_clinic" &&
             /^neutro\s+sense\b/iu.test(String(clinicConfig.businessName||clinicConfig.clinicName||"")),
@@ -2893,7 +2894,7 @@ async function processIncomingMessage(
     const protectedReturningOffer=legacyPricingCandidate?.source==="customer_returning_current_offer";
     const protectedOfferClarification=legacyPricingCandidate?.source==="customer_current_offer_clarification";
     const legacyPricingApproval = resolveApprovedPricingAssessment({
-      mode: aiPricingMode, aiDecision: legacyPricingCandidate,
+      mode: aiPricingMode, aiDecision: legacyPricingCandidate,inboundAt:savedInbound.created_at,
       shadowException: shadowPriceException,
       scopedPackageDecision: scopedPackagePrice,
       numberedMenuDecision: numberedPricingDecision,
@@ -2939,7 +2940,7 @@ async function processIncomingMessage(
             clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true,
         });
         const semanticApproval = resolveApprovedPricingAssessment({
-          mode:"enabled",aiDecision:semanticCandidate,customerText:text,
+          mode:"enabled",aiDecision:semanticCandidate,customerText:text,inboundAt:savedInbound.created_at,
           conversationHistory: commercialHistory,services:clinicConfig.services,
           serviceAliases:clinicConfig.serviceAliases,resultMedia:clinicConfig.resultMedia,
           promotions:clinicConfig.promotions,flagged,bookingReady,keywordReason,
@@ -4854,7 +4855,35 @@ async function processIncomingMessage(
     var reactivePricingAuthority=naturalReplyAuthority?reactivePricing.selectReactivePricingAuthority({
       approvedDecision:approvedPricingDecision,comboOfferDecision,twoTreatmentQuote,
       pelvicPackageComparison,repeatVisitPriceReply}):null;
+    // Offer validity and fallback eligibility are different questions.
+    // An unavailable fallback never authorizes the original stale text.
+    const currentSelectedPriceFacts=()=>reactivePricing.selectedSpecialPriceCurrent({
+      authority:reactivePricingAuthority,customerText:text,conversationHistory:commercialHistory,
+      services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
+      promotions:clinicConfig.promotions,language:mediaLanguage,
+      approvedRegularDecision:typeof selectedPricingApproval!=="undefined"?selectedPricingApproval.decision:null});
+    const currentOutboundPriceFacts=outbound=>{
+      if(!currentSelectedPriceFacts())return false;
+      const selected=reactivePricingAuthority;
+      // The existing stale ordinary-offer acknowledgement is allowed, but
+      // no currency claim may escape if its approved terms have changed.
+      return selected?.kind!=="ordinary"||
+        approvedPackagePricesCurrent(selected.decision,clinicConfig.promotions,Date.now())||
+        !require("./utils/myrAmountClaims").monetaryClaims(outbound).length;
+    };
+    const holdChangedPrice=async()=>{
+      if(canSendAutomatedReply&&!canSendAutomatedReply())return;
+      recordPricingStage(null,"selected_price_facts_changed","held_before_send");
+      await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,String(text||"").slice(0,350),
+        "information",{unansweredOnly:true,adAttentionOnly:true});
+      replyOverrideAudit.note("selected_price_facts_changed");
+      replyOverrideAudit.flush({contactId:contact.id,inboundId:savedInbound.id,original:originalModelReply,outcome:"review_required"});
+    };
     if(naturalReplyAuthority&&!flagged&&!urgentSafety&&!keywordReason&&!marketingStopQuestion){
+      if(!currentSelectedPriceFacts()){
+        await holdChangedPrice();
+        return {wasFirstMessage,keywordReason};
+      }
       const reference=reply;
       const quoteContext={promotions:clinicConfig.promotions,services:clinicConfig.services,
         serviceAliases:clinicConfig.serviceAliases};
@@ -5175,7 +5204,7 @@ async function processIncomingMessage(
           promotions:clinicConfig.promotions,language:mediaLanguage,resultMedia:clinicConfig.resultMedia,
           engagementHistory:typeof engagedPriceHistory!=="undefined"?engagedPriceHistory:commercialHistory,
           approvedRegularDecision:typeof selectedPricingApproval!=="undefined"?selectedPricingApproval.decision:null,
-          assessmentEnabled,additionalQuestion:additionalPriceQuestion});
+          assessmentEnabled,additionalQuestion:additionalPriceQuestion,inboundAt:savedInbound.created_at});
       };
       const protectedPriceReference=protectedPriceCandidate();
       const protectedPriceFallback=protectedPriceReference&&
@@ -5276,6 +5305,7 @@ async function processIncomingMessage(
           requiresInformationReview:staleOrdinaryQuote},
         validate:(draft,origin)=>{
           // Validate the actual outgoing text, not its authorship marker.
+          if(!currentSelectedPriceFacts())return priceReject("special_offer_changed");
           if(isUrinaryLeakageConcern(text)&&!canDiscussUrinaryCare({customerText:text,reply:draft,language:mediaLanguage}))
             return priceReject("draft_urinary_clinical_boundary");
           if(require("./utils/aiSilentReviewPolicy").isIncompleteAnswer(draft,text))return priceReject("draft_incomplete");
@@ -5392,6 +5422,10 @@ async function processIncomingMessage(
         }});
       if(!chosen.reply){
         if(canSendAutomatedReply&& !canSendAutomatedReply())return {wasFirstMessage,keywordReason};
+        if(!currentSelectedPriceFacts()){
+          await holdChangedPrice();
+          return {wasFirstMessage,keywordReason};
+        }
         if(!priceDecision&&!currentCommercialEvidence&&
           (replyOverrideAudit.correctionReasons().includes("supersededOptionalAppointmentInvite")||canCloseOptionalTurn)){
           if(canCloseOptionalTurn)replyOverrideAudit.note("verified_social_closure_after_wording_hold");
@@ -5508,6 +5542,10 @@ async function processIncomingMessage(
         if(chosen.source==="model_regenerated")replyOverrideAudit.note("final_model_wording_regenerated");
       }
     }
+    if(naturalReplyAuthority&&!flagged&&!urgentSafety&&!keywordReason&&!marketingStopQuestion&&!currentOutboundPriceFacts(reply)){
+      await holdChangedPrice();
+      return {wasFirstMessage,keywordReason};
+    }
     // The normal final quote validator has run. Existing unresolved clinical
     // review remains a text-only constraint, not a price authorization.
     if(approvedPricingDecision?.pendingClinicalContinuation===true)reviewContinuationTextOnly=true;
@@ -5531,15 +5569,26 @@ async function processIncomingMessage(
         flagged||bookingReady||urgentSafety||keywordReason||marketingStopQuestion?"safety_or_booking":null,
     });
     responseAttempted = true;
+    let latePriceFactsChanged=false;
     const sendOutcome = await sendTrackedText(
       contact,
       reply,
       "ai_reply",
       { canSend: canSendAutomatedReply, processingJobId,deferPendingCheck,
+        // The provider may await ownership/reservation checks before dispatch.
+        // Recheck the same selected facts at that final boundary as well.
+        latePreSendCheck:reactivePricingAuthority&&!flagged&&!bookingReady&&!urgentSafety&&!keywordReason&&!marketingStopQuestion?()=>{
+          latePriceFactsChanged=!currentOutboundPriceFacts(reply);
+          return !latePriceFactsChanged;
+        }:null,
         replyBatchPrefixJobIds, reviewReplyToInboundMessageId: savedInbound.id,
          onAudienceExcluded:owner=>preserveBlockedRecovery(owner,true) }
     );
     if (sendOutcome.sendResult.cancelled) {
+      if(latePriceFactsChanged){
+        await holdChangedPrice();
+        return {wasFirstMessage,keywordReason};
+      }
       recordPricingStage(null,"cancelled_before_send");
       const code=sendOutcome.sendResult.code;
       const reason=typeof code==="string"&&/^[a-z_]{2,64}$/i.test(code)?code:"dispatch_cancelled";

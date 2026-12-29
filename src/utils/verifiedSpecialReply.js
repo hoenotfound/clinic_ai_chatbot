@@ -113,7 +113,7 @@ function comboDurationDraftMatches(draft,decision){
 }
 function comboDraftMatches(draft,decision){
   if(decision?.afterVoucher)return false;
-  if(decision?.timingConfirmationRequired)return verifiedEquivalentReply(draft,decision.reply);
+  if(decision?.timingConfirmationRequired||decision?.durationConfirmationRequired)return verifiedEquivalentReply(draft,decision.reply);
   if(decision?.durationRequired)return comboDurationDraftMatches(draft,decision)||verifiedEquivalentReply(draft,decision.reply);
   if(Array.isArray(decision?.individualPrices)&&decision.individualPrices.length){
     if(verifiedEquivalentReply(draft,decision.reply))return true;

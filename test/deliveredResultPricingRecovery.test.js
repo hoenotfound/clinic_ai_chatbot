@@ -156,14 +156,14 @@ test("genuine subsequent-session evidence cannot be overwritten by result-image 
 test("actual cancelled send branch records once and never enters optional media",async()=>{
  const vm=require("node:vm"),fs=require("node:fs");
  const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
- const start=source.indexOf("    if (sendOutcome.sendResult.cancelled) {\n      recordPricingStage(null,");
+ const start=source.indexOf("    if (sendOutcome.sendResult.cancelled) {\n      if(latePriceFactsChanged)");
  const end=source.indexOf("    // If this turn recovered",start);
  const auditStart=source.indexOf("    var pricingStageRecorded;");
  const auditEnd=source.indexOf("    // No optional promotional",auditStart);
  assert.ok(start>0&&end>start&&auditStart>0&&auditEnd>auditStart);
  const writes=[],a=fixture(),d=resolveDeliveredResultPrice(a);
  const approval=resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:d});
- const ctx={sendOutcome:{sendResult:{cancelled:true,success:false}},channel:"whatsapp",from:"test",
+ const ctx={latePriceFactsChanged:false,sendOutcome:{sendResult:{cancelled:true,success:false}},channel:"whatsapp",from:"test",
   wasFirstMessage:false,keywordReason:null,hasCustomerRequestedPriceReply,text:a.customerText,clinicConfig:{aiPricingOfferEnquiriesEnabled:true},
   staleModelPricing:false,priceQuery:true,packageQuery:false,pricingDecision:d,approvedPricingDecision:approval.decision,
   twoTreatmentQuote:null,comboOfferDecision:null,shadowPriceException:null,scopedPackagePrice:null,numberedPricingSelection:null,
@@ -172,6 +172,11 @@ test("actual cancelled send branch records once and never enters optional media"
  await vm.runInNewContext("(async()=>{\n"+source.slice(start,end)+"\nthrow Error('cancelled branch did not return');\n"+source.slice(auditStart,auditEnd)+"\n})()",ctx);
  assert.equal(writes.length,1);assert.equal(writes[0].replyStatus,"cancelled_before_send");
  assert.equal(writes[0].mediaStatus,"skipped");assert.equal(writes[0].mediaReason,"cancelled_before_send");
+ const lateWrites=[];
+ await vm.runInNewContext("(async()=>{\n"+source.slice(start,end)+"\nthrow Error('late price cancellation did not return');\n})()",
+   {...ctx,latePriceFactsChanged:true,holdChangedPrice:async()=>lateWrites.push("held")});
+ assert.deepEqual(lateWrites,["held"]);
+ assert.equal(writes.length,1,"late price cancellation cannot record ordinary cancellation or enter media");
 });
 
 test("delivered photo price context survives a neutral closing and longer verified discussion",()=>{

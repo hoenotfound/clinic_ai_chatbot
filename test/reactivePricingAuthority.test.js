@@ -101,3 +101,63 @@ test("one selected contract preserves text-only special precedence and does not 
     approvedDecision:ordinary,comboOfferDecision:quote,comboMediaDecision:{treatment:combo}});
   assert.equal(plan.reason,"package_comparison_text_only");assert.equal(plan.decision,null);
 });
+
+test("a delayed worker uses the persisted customer arrival time, while offer validity uses the current clock",()=>{
+  const a=input(pelvicOpening,staff("骨盆调理 Package B RM268"),pulseOpening,qCourse);
+  const delayed={...a,now:now+6*60*1000,inboundAt:new Date(a.conversationHistory.at(-1).pricingCreatedAtMs).toISOString()};
+  const detected=A.resolveAiPricingDecision({...delayed,priceQuery:true,allowAdjacentCoursePrice:true});
+  const approved=approve(delayed,detected);
+  assert.equal(approved?.source,"customer_adjacent_course_price");
+  const authority=R.selectReactivePricingAuthority({approvedDecision:approved});
+  assert.match(reply(delayed,authority),/RM388[\s\S]*完整疗程/u);
+  assert.equal(R.resolveAdjacentCoursePrice({...delayed,inboundAt:null}),null);
+  assert.equal(R.resolveAdjacentCoursePrice({...delayed,inboundAt:"invalid"}),null);
+  assert.equal(R.resolveAdjacentCoursePrice({...delayed,inboundAt:new Date(delayed.now).toISOString()}),null);
+  assert.equal(R.resolveAdjacentCoursePrice({...delayed,promotions:expired}),null);
+  assert.equal(reply({...delayed,promotions:expired},authority),null);
+  assert.equal(R.resolveAdjacentCoursePrice({...delayed,conversationHistory:[...a.conversationHistory,
+    {role:"user",content:"我想了解9D",pricingCreatedAtMs:now}]}),null);
+});
+
+test("special pricing validity is independent of fallback eligibility and checks live terms",()=>{
+  const a=input("我想了解3D + 9D组合",qCombo);
+  const d=resolveNeutroComboOfferReply({...a,session:a.conversationHistory});
+  const authority=R.selectReactivePricingAuthority({comboOfferDecision:d});
+  assert.equal(R.selectedSpecialPriceCurrent({...a,authority,additionalQuestion:true}),true);
+  assert.equal(R.selectedSpecialPriceCurrent({...a,authority,promotions:expired}),false);
+  for(const change of [
+    p=>({...p,caption:p.caption.replace("2小时30分钟","3小时")}),
+    p=>({...p,pricing:{...p.pricing,offer:499},caption:p.caption.replace("RM488","RM499")}),
+  ]){
+    assert.equal(R.selectedSpecialPriceCurrent({...a,authority,
+      promotions:promotions.map(p=>p.sharedOfferKey?change(p):p)}),false);
+  }
+});
+
+test("only a bounded duration or scheduling question may accompany the combo price fallback",()=>{
+  for(const [language,customerText] of [
+    ["zh","3D+9D多少钱？做多久？"],
+    ["zh","3D+9D多少钱？两项护理一起做吗？"],
+    ["en","How much for the 3D + 9D combo? How long does it take?"],
+    ["en","What is the price for the 3D + 9D combo? Are both treatments performed at the same time?"],
+    ["ms","Berapa harga pakej 3D + 9D? Berapa lama rawatan?"],
+    ["ms","Berapa harga pakej 3D + 9D? Adakah kedua-dua rawatan dilakukan serentak?"],
+  ]){
+    const a={...input(customerText),language};
+    const d=resolveNeutroComboOfferReply({...a,session:a.conversationHistory});
+    assert.ok(d,customerText);
+    const authority=R.selectReactivePricingAuthority({comboOfferDecision:d});
+    assert.equal(R.isComboTimingOnlyRemainder(customerText),true,customerText);
+    assert.match(reply(a,authority),/RM488/u,customerText);
+    assert.equal(d.durationMinutes,150);
+    if(require("../src/utils/verifiedPriceReply").asksComboScheduling(customerText)){
+      assert.equal(d.timingConfirmationRequired,true);
+      assert.equal(R.specialPricingDraftMatches({...a,authority,draft:d.reply.split("\n\n").slice(0,-1).join("\n\n")}),false);
+    }
+    assert.equal(R.isComboTimingOnlyRemainder(customerText+"? Where can I park?"),false);
+  }
+  for(const text of ["3D+9D多少钱？多久见效？","3D+9D多少钱？可以做吗？","How much for 3D + 9D? How long is recovery?",
+    "Berapa harga pakej 3D + 9D? Berapa lama pemulihan?","3D+9D多少钱？做多久，还有什么项目？"]){
+    assert.equal(R.isComboTimingOnlyRemainder(text),false,text);
+  }
+});
