@@ -894,6 +894,8 @@ test("actual post-reply promotion boundary queues approved localized artwork thr
   assert.ok(planStart>0&&planEnd>planStart);
   context.verifiedUnquotedPricingReply=context.reply;
   context.validatedOrdinaryQuote=null;
+  // These ordinary price/media replays do not contain special-offer business questions.
+  context.specialBusinessReply=false;
   // The full handler selects this fact contract at the final wording boundary.
   // Reconstruct the same selected authority for this isolated media VM replay.
   context.reactivePricingAuthority=context.resolveAiReplyAuthorityMode(clinicConfig)!=="legacy"?
