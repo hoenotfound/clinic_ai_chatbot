@@ -138,6 +138,13 @@ function resolveApprovedPricingAssessment({
   }
   // Recheck the exact staff-image evidence and the current configured
   // price/package selection at the final text/media authorization boundary.
+  if(candidate.source==="customer_adjacent_course_price"){
+    const proof=mode==="enabled"&&require("./reactivePricingAuthority").resolveAdjacentCoursePrice({
+      customerText,conversationHistory,services,serviceAliases,promotions,now});
+    if(!proof||proof.treatment!==candidate.treatment||candidate.type!==proof.type||
+       JSON.stringify(proof.prices)!==JSON.stringify(prices))
+      return rejected("adjacent_course_price_context_unverified");
+  }
   if (candidate.source === "customer_staff_result_price") {
     const proof = resolveStaffResultPriceContext({
       customerText, conversationHistory, services, serviceAliases, now,

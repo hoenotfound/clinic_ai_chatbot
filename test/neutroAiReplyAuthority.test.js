@@ -1100,7 +1100,7 @@ test("actual server final wording boundary holds backend output and never bypass
  assert.ok(end<src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end));
  assert.ok(src.indexOf("const finalPricingPlan = finalizePricingMediaAuthority(",end)<src.indexOf("const sendOutcome = await sendTrackedText(",end));
  const reply="Please ask our centre about the current price.";
- async function run({verifiedRate=null,authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,closedTurn=false,closedTurnAttention=false,closedTurnAction=false,pelvicCase=null,selectedPackage=null,packageOnly=false,revokedPrice=false,noncommercialExcerpt=false,routineGuidanceCase=false,staleAppointmentMetadata=false,actualAppointment=false,recentCustomerPrice=false,flaggedCase=false,durableJob=false,recovering=false,businessContext=false,contextualGoal=null,extraCleanup=false,pendingClinical=false,pulseCase=false,contextualLocation=false,ambiguousPriceCase=false,rejectedPrice=false,missingClinicalEvidence=false,acceptedNaturalDraft=null,unresolvedAssessmentCase=false}={}){
+ async function run({verifiedRate=null,authored=false,regenerate=null,exception=false,stale=false,recorded=true,verified=false,unsafe=false,takeover=false,expired=false,changedReference=false,clinical=false,mixed=false,modelCandidate=false,mode="enabled",equivalent=false,wrongPrice=false,wrongTrial=false,correctionExhausted=false,customerText=null,channel="whatsapp",semantic=false,modelIntentOverride=null,language="zh",facialCase=null,senderId=1,engagedCase=false,naturalMixedDraft=null,returningPriceCase=false,referenceOverride=null,assessmentCase=false,assessmentEnabled=false,noApproval=false,finalModelIntentOverride=undefined,closedTurn=false,closedTurnAttention=false,closedTurnAction=false,pelvicCase=null,selectedPackage=null,packageOnly=false,revokedPrice=false,noncommercialExcerpt=false,routineGuidanceCase=false,staleAppointmentMetadata=false,actualAppointment=false,recentCustomerPrice=false,flaggedCase=false,durableJob=false,recovering=false,businessContext=false,contextualGoal=null,extraCleanup=false,pendingClinical=false,pulseCase=false,contextualLocation=false,ambiguousPriceCase=false,rejectedPrice=false,missingClinicalEvidence=false,acceptedNaturalDraft=null,unresolvedAssessmentCase=false,consolidatedCase=null}={}){
   let calls=0,reviews=0,technical=0;
   const pricingStages=[];
   const audit=authority.createReplyOverrideAudit(()=>{});
@@ -1339,6 +1339,12 @@ test("actual server final wording boundary holds backend output and never bypass
       reviewContinuationTextOnly:true,priceQuery:false,packageQuery:false,serviceQuery:false});
     audit.change("resolveRepeatVisitPriceReply","Let me check",verifiedRate.reply);
   }
+  if(consolidatedCase){
+    const scenario=consolidatedCase(ctx);
+    Object.assign(ctx,scenario);
+    audit.modelText("我帮你向门店确认一下。");
+    audit.change("resolveVerifiedPricingAuthority","我帮你向门店确认一下。",scenario.reply);
+  }
   if(correctionExhausted){for(let i=0;i<2;i++){try{await ctx.modelGetReply([],{});}catch{}}calls=0;}
   let result,retryCode;
   try {result=await vm.runInNewContext("(async()=>{"+src.slice(start,end)+"\nreturn {reply};})()",ctx);}
@@ -1351,6 +1357,59 @@ test("actual server final wording boundary holds backend output and never bypass
    assert.equal(regular.result.reply,rate.reply);
    const blocked=await run({verifiedRate:rate,mode,correctionExhausted:true,takeover:true});
    assert.equal(blocked.result.reply,undefined);
+ }
+ // Dec 29: replay the final, actual server wording boundary rather than
+ // just calling the fact resolver. Simulate a model that cannot regenerate.
+ const pricingUtils=require("../src/utils/reactivePricingAuthority");
+ const approvalUtils=require("../src/utils/approvedPricingDecision");
+ const aiPricingUtils=require("../src/utils/aiPricingIntentDecision");
+ const realMedia=require("../src/utils/finalPricingMediaAuthority");
+ const incidentServices=require("./fixtures/neutroPricingIncidents20261212");
+ const comboTreatment="3D + 9D 组合",pulseTreatment="脉冲波调理",pelvicTreatment="骨盆调理";
+ const livePromos=[
+   {name:"Pulse First Trial",linkedService:pulseTreatment,sendOnPriceQuery:true,imageUrl:"https://example.test/pulse",
+    caption:"首次体验只需 RM388",pricing:{currency:"MYR",offer:388,normal:688}},
+   {name:"Pelvic",linkedService:pelvicTreatment,sendOnPriceQuery:true,packages:[388,268].map((offer,i)=>({
+    name:i?"Package B":"Package A",caption:"RM100 优惠券\n原价 RM"+(offer+100)+"\n优惠后仅需 RM"+offer,
+    imageUrl:"https://example.test/pelvic-"+i,pricing:{currency:"MYR",offer,normal:offer+100}}))},
+   ...["3D 小颜术","9D 逆龄抗衰",comboTreatment].map(linkedService=>({
+    linkedService,name:"Facial",sendOnPriceQuery:true,sharedOfferKey:"shared",imageUrl:"https://example.test/combo",
+    caption:"3D + 9D BUY 1 FREE 1 RM488\n⏰ 两项护理总时长约2小时30分钟",
+    pricing:{currency:"MYR",offer:488,normal:1688}}))];
+ const replayCase=(kind,extra={})=>ctx=>{
+   const now=Date.now(),user=content=>({role:"user",content}),bot=content=>({role:"assistant",content,pricingDeliveredBotMessage:true});
+   const comboQ="如果选择购买这3D+9D配套，所有消费只需RM488？然后两项护理同一时间做吗";
+   const courseQ="如果疗程的话是怎么算？";
+   const rows=kind==="combo"?[user("我想了解3D + 9D组合"),user(comboQ)]:
+    kind==="clinical"?[user("我对 Neutro Sense TCM 骨盆调理有兴趣"),bot("骨盆调理是我们主要的体态护理项目。"),user("最近走路时脚有点肿和疼"),user("价钱")]:
+    [user("我想了解骨盆调理"),{role:"assistant",content:"骨盆调理 Package B RM268",pricingStaffAuthored:true,pricingVerifiedStaffText:true},
+      user("Hi～我对 Neutro Sense TCM 黄金脉冲技术有兴趣，可以跟进我，有优惠也发我看看 😊"),user(courseQ)];
+   const text=rows.at(-1).content,commercialHistory=rows.map((t,i)=>({...t,pricingCreatedAtMs:now-(rows.length-i)*1000}));
+   const inputs={...incidentServices,promotions:livePromos,customerText:text,conversationHistory:commercialHistory,language:"zh",now};
+   const comboOfferDecision=kind==="combo"?require("../src/utils/neutroComboOfferReply").resolveNeutroComboOfferReply({...inputs,session:commercialHistory}):null;
+   const candidate=kind==="course"?pricingUtils.resolveAdjacentCoursePrice(inputs):kind==="clinical"?aiPricingUtils.resolveEngagedSingleServicePrice(inputs):null;
+   const approvedPricingDecision=approvalUtils.resolveApprovedPricingAssessment({...inputs,mode:"enabled",aiDecision:candidate}).decision;
+   const selected=pricingUtils.selectReactivePricingAuthority({comboOfferDecision,approvedDecision:approvedPricingDecision});
+   const canonical=pricingUtils.verifiedProtectedPricingReply({...inputs,authority:selected,
+      additionalQuestion:require("../src/utils/verifiedPriceReply").hasAdditionalPriceFallbackQuestion(text)});
+   assert.ok(canonical,kind);
+   return {reply:canonical,text,mediaLanguage:"zh",commercialHistory,history:commercialHistory,
+     clinicConfig:{...ctx.clinicConfig,...incidentServices,promotions:livePromos,resultMedia:[]},
+     comboOfferDecision,approvedPricingDecision,priceQuery:kind!=="combo",packageQuery:false,
+     serviceQuery:false,serviceQuerySource:null,languageCheckedModelReply:"我帮你向门店确认一下。",
+     approvedPackagePricesCurrent:realMedia.approvedPackagePricesCurrent,finalApprovedQuoteStatus:realMedia.finalApprovedQuoteStatus,
+     reviewContinuationTextOnly:kind==="clinical",...extra};
+ };
+ for(const kind of ["combo","clinical","course"]){
+   for(const [channel,senderId] of [["whatsapp",1],["whatsapp",2],["messenger",1]]){
+     const replay=await run({consolidatedCase:replayCase(kind),channel,senderId,correctionExhausted:true});
+     assert.match(replay.result.reply,kind==="combo"?/RM488[\s\S]*2小时30分钟/u:kind==="clinical"?/RM388[\s\S]*RM268/u:/RM388[\s\S]*完整疗程/u,kind);
+     assert.equal(replay.reviews,0);
+   }
+   const pending=await run({consolidatedCase:replayCase(kind),pendingClinical:true,correctionExhausted:true});
+   assert.equal(pending.result.reply,undefined,kind+" unresolved clinical review");
+   const taken=await run({consolidatedCase:replayCase(kind),takeover:true,correctionExhausted:true});
+   assert.equal(taken.result.reply,undefined,kind+" staff takeover");
  }
  const combined=await run({verified:true,semantic:true,facialCase:"semantic",customerText:"多少钱呢？大概需要多少时间完成？"});
  assert.match(combined.result.reply,/RM488[\s\S]*2小时30分钟/u);

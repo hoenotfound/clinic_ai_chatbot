@@ -299,7 +299,7 @@ function verifiedComboDurationMinutes(promotion) {
 }
 function asksComboDuration(customerText) {
   const q=String(customerText||"");
-  return /(?:多久|多少时间|多少時間|多长时间|多長時間|几小时|幾小時|多少小时|多少小時|疗程时间|療程時間|护理时间|護理時間|\b(?:how long|duration|how many hours|berapa lama|berapa jam|tempoh rawatan)\b)/iu.test(q)&&
+  return /(?:多久|多少时间|多少時間|多长时间|多長時間|几小时|幾小時|多少小时|多少小時|疗程时间|療程時間|护理时间|護理時間|(?:同一时间|同一時間|同时|同時)\s*(?:做|进行|進行|安排)|\b(?:at the same time|how long|duration|how many hours|berapa lama|berapa jam|tempoh rawatan)\b)/iu.test(q)&&
     !/(?:恢复|恢復|多久见效|多久見效|downtime|recover|results?|pemulihan)/iu.test(q);
 }
 function separateDurationQuestion(customerText) {
@@ -325,7 +325,12 @@ function sharedFacialOfferReply(offer, language = "zh", customerText = "") {
       : `目前 3D + 9D 组合优惠价是 ${offer.price}，包含两项护理哦 😊`;
   const duration=asksComboDuration(customerText)&&!separateDurationQuestion(customerText)
     ?comboDurationAnswer(offer.durationMinutes,language):"";
-  return [quote,duration].filter(Boolean).join("\n\n");
+  // A configured total duration is not proof that both procedures run
+  // simultaneously. Answer the timing question without inventing scheduling.
+  const simultaneous=/(?:同一时间|同一時間|同时|同時)\s*(?:做|进行|進行|安排)|\bat the same time\b/iu.test(customerText);
+  const timing=simultaneous?(locale.startsWith("en")?"The clinic needs to confirm how the two treatments are scheduled.":locale.startsWith("ms")?
+    "Pihak pusat perlu mengesahkan bagaimana kedua-dua rawatan dijadualkan.":"具体两项护理的安排方式还需要门店确认哦。"):"";
+  return [quote,duration,timing].filter(Boolean).join("\n\n");
 }
 
 function clinicalPricingAcknowledgement(customerText, language = "zh") {

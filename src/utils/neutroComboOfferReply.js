@@ -111,8 +111,10 @@ function resolveNeutroComboOfferReply({
     const shared = verifiedSharedFacialOffer(promotions, now);
     if (!shared || !jointlyNamed || SEPARATE_INTENT.test(current)) return null;
     const durationRequired=Boolean(shared.durationMinutes&&asksComboDuration(current)&&!separateDurationQuestion(current));
+    const timingConfirmationRequired=/(?:同一时间|同一時間|同时|同時)\s*(?:做|进行|進行|安排)|\bat the same time\b/iu.test(current);
     return {...offer, mode:"direct", mediaAllowed:true, sharedOfferKey:shared.key,
       ...(durationRequired?{durationRequired:true,durationMinutes:shared.durationMinutes}:{}),
+      ...(timingConfirmationRequired?{timingConfirmationRequired:true}:{}),
       reply:sharedFacialOfferReply(shared,language,current)};
   }
 

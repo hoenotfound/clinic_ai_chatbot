@@ -435,7 +435,8 @@ function resolveAiPricingDecision({
   customerText, conversationHistory = [], services = [],
   serviceAliases = [], promotions = [], allowOfferEnquiries = false,
   complimentaryAssessmentExperienceEnabled = false, metaAdContext = null,
-  allowVerifiedAdPricing = false, allowStaffResultPriceContext = false, now = Date.now(),
+  allowVerifiedAdPricing = false, allowStaffResultPriceContext = false,
+  allowAdjacentCoursePrice = false, now = Date.now(),
 } = {}) {
   const original = String(customerText || "").trim();
   // A different treatment's refused quotation cannot veto a clearly
@@ -451,6 +452,11 @@ function resolveAiPricingDecision({
   const explicitAmount = hasCurrentPriceAmountRequest(current);
   const explicitOptions = hasExplicitPackageOptionsRequest(current);
   const currentNamedService = safeServiceFromCustomer(current, services, serviceAliases);
+  if(allowAdjacentCoursePrice&&!independentRequest&&(priceQuery||packageQuery)){
+    const adjacent=require("./reactivePricingAuthority").resolveAdjacentCoursePrice({
+      customerText:current,conversationHistory,services,serviceAliases,promotions,now});
+    if(adjacent)return adjacent;
+  }
   // A new, explicitly named treatment plus a CURRENT pricing question is
   // permitted after a topic switch. A reset without that evidence still
   // invalidates any older service or package context; stop/unsubscribe and
@@ -910,7 +916,15 @@ function resolveEngagedSingleServiceContext({customerText,conversationHistory=[]
       return Object.freeze({treatment:selected.name,clinicalHistory,packageCount:options.length});
     }
     if(hasFuturePromotionPermissionWithoutPrice(value))return null;
-    if(hasClinicalMediaRisk(value)||PERIOD_HISTORY.test(value)){clinicalHistory=true;continue;}
+    // A prior symptom statement is engagement only for an independent
+    // amount enquiry. Do not classify the customer's current health question
+    // as commercial, skip a safety/ownership trigger or permit price media.
+    const historicalSymptoms=/(?:疼痛|痛|酸痛|肿胀|腫脹|浮肿|浮腫|有点肿|有點腫|麻木|走路.{0,12}疼|\b(?:pain|aching|swelling|sore|numbness|sakit|bengkak|kebas)\b)/iu.test(value)
+      &&!/[?？]/u.test(value)&&!hasExplicitPriceRequest(value);
+    if(hasClinicalMediaRisk(value)||PERIOD_HISTORY.test(value)||historicalSymptoms){
+      if(require("./attentionTriggers").isActiveSafetyConcern(value))return null;
+      clinicalHistory=true;engaged=true;continue;
+    }
     if(isolatedVerifiedAmountQuestion(value))continue;
     // Ordinary answers to a delivered concern/scheduling prompt can carry
     // context without enumerating each possible answer. Independent questions
