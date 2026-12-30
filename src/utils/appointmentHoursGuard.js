@@ -164,10 +164,13 @@ function appointmentHistory({recentCustomerMessages,recentCustomerTexts,received
     current-item.timestamp<=maxAgeMs).sort((a,b)=>b.timestamp-a.timestamp).slice(0,APPOINTMENT_HISTORY_LIMIT);
 }
 function schedulingEvidence(content,anchorDate){
+  const original=String(content||"");
+  content=require("./verifiedPricingBusinessFacts").withoutStandaloneBusinessHoursQuestions(original);
+  if(!content.trim())return false;
   const visit=/(?:预约|預約|安排|过来|過來|来店|來店|有空|还有位置|還有位置|有位置|有位|空位|空档|空檔|方便|可以(?:吗|嗎)|几点|幾點|几时|幾時|\b(?:appointment|booking|book|visit|slot|available|come|temujanji|janji temu)\b)/iu;
   const promo=/(?:优惠|促销|价格|价钱|活动|promotion|discount|promo|price|offer|diskaun)/iu;
   return (!promo.test(content)||/(?:预约|預約|\b(?:appointment|book|visit)\b)/iu.test(content))&&
-    (visit.test(content)||isBareCalendarPreference(content,anchorDate)||isBareTimePreference(content));
+    (visit.test(content)||isBareCalendarPreference(original,anchorDate)||isBareTimePreference(original));
 }
 
 function parseCalendar(text,anchorDate){

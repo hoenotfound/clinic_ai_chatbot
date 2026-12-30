@@ -1987,6 +1987,61 @@ test("actual server final wording boundary holds backend output and never bypass
    const blocked=await run({verified:true,semantic:true,pelvicCase:"delivered",customerText,businessContext:true,language:"en",senderId:2,mode,takeover:true});
    assert.equal(blocked.result.reply,undefined,customerText);
  }
+ // Dec 30 live incident: the model already approved both named pelvic
+ // packages. The administrative clause must not become a booking request.
+ for(const mode of ["observe","enabled"])for(const [language,customerText] of [
+   ["zh","骨盆调理多少钱？营业时间是几点？"],
+   ["zh","骨盆调理的价格是多少？营业时间是几点？"],
+   ["en","How much is Pelvic Care? What are your opening hours?"],
+   ["ms","Berapa harga Pelvic Care? Waktu operasi?"],
+   ["zh","请问骨盆调理多少钱呀？营业时间是几点？"],
+   ["zh","骨盆调理多少钱？请问营业时间是几点到几点？"],
+   ["en","Pelvic Care how much ya? Opening hours?"],
+   ["ms","Berapa harga Pelvic Care ya? Waktu operasi?"],
+   ["en","How much is Pelvic Care? Open on Sunday?"]
+ ]){
+   const opts={verified:true,semantic:true,pelvicCase:"first",customerText,businessContext:true,language,
+     staleAppointmentMetadata:true,correctionExhausted:true,senderId:2,mode};
+   const recovered=await run(opts);
+   assert.match(recovered.result.reply,/RM388/u,customerText);
+   assert.match(recovered.result.reply,/RM268/u,customerText);
+   assert.match(recovered.result.reply,/星期二|Tuesday|Selasa/u,customerText);
+   assert.equal(recovered.reviews,0);
+   assert.equal(recovered.retryCode,undefined);
+   // Copy correction can repeat harmless, unused metadata. The original
+   // action decisions, not correction metadata, govern the send.
+   const corrected=await run({...opts,correctionExhausted:false,regenerate:{structured:true,outcome:"normal",
+     text:recovered.result.reply,details:{appointmentScheduling:true,appointmentPreference:"weekend",salesFollowUpIntent:"follow_up"}}});
+   assert.equal(corrected.result.reply,recovered.result.reply);
+   assert.equal(corrected.reviews,0);
+   assert.equal(corrected.calls,1);
+   assert.equal(corrected.ctx.replyOverrideAudit.modelAuthored(corrected.result.reply),true);
+   const naturalHours={
+     en:"We’re open Tuesday to Friday from 10am to 8pm, and Saturday and Sunday from 10am to 6pm. We're closed on Mondays.",
+     zh:"我们星期二到星期五早上10点到晚上8点，星期六和日早上10点到下午6点，星期一休息哦😊",
+     ms:"Kami buka Selasa hingga Jumaat dari 10am hingga 8pm, Sabtu dan Ahad dari 10am hingga 6pm. Isnin tutup."
+   }[language];
+   const configuredHours=require("../src/utils/verifiedPricingBusinessFacts").confirmedBusinessHoursAnswer({
+     customerText:"Opening hours?",hours:recovered.ctx.clinicConfig.hours,language}).reply;
+   const authored=recovered.result.reply.replace(configuredHours,naturalHours);
+   assert.notEqual(authored,recovered.result.reply,customerText);
+   const natural=await run({...opts,naturalMixedDraft:authored,correctionExhausted:false});
+   assert.equal(natural.result.reply,authored,customerText);
+   assert.equal(natural.calls,0,customerText);
+   assert.equal(natural.reviews,0,customerText);
+   const wrongHours=authored.replace(language==="zh"?"晚上8点":"8pm",language==="zh"?"晚上9点":"9pm");
+   const repaired=await run({...opts,naturalMixedDraft:wrongHours});
+   assert.notEqual(repaired.result.reply,wrongHours,customerText);
+   assert.equal(repaired.result.reply,recovered.result.reply,customerText);
+   if(language==="zh"&&customerText==="骨盆调理多少钱？营业时间是几点？"){
+     const changedHours=await run({...opts,providerBeforeSend:"hours"});
+     assert.equal(changedHours.reviews,1);
+   }
+   for(const bad of [{takeover:true},{clinical:true},{unsafe:true},{expired:true},{revokedPrice:true},{pendingClinical:true},{missingClinicalEvidence:true}]){
+     const held=await run({...opts,...bad});
+     assert.equal(held.result.reply,undefined,JSON.stringify(bad));
+   }
+ }
  // "Per session" is not proof that the First Trial rate applies to later visits.
  for(const mode of ["observe","enabled"]){
    const recovered=await run({verified:true,noApproval:true,ambiguousPriceCase:true,semantic:true,

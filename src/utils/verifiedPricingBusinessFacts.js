@@ -63,10 +63,23 @@ function standaloneLocationQuestion(customerText, modelLocationOnly = false) {
 // benchmark can verify a raw address claim without authorizing a reply rewrite.
 // Restrict this boundary to a complete question about BUSINESS hours.
 // Treatment length, event dates and booking requests remain in their own paths.
+const BUSINESS_DAY_EN = "(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun|today|tomorrow|weekdays?|weekends?)";
+const BUSINESS_DAY_MS = "(?:isnin|selasa|rabu|khamis|jumaat|sabtu|ahad|hari ini|esok|hujung minggu)";
+const BUSINESS_DAY_ZH = "(?:(?:星期|周|週|礼拜|禮拜)[一二三四五六日天]|今天|明天|周末|週末)";
+const BUSINESS_DAY = "(?:"+BUSINESS_DAY_EN+"|"+BUSINESS_DAY_MS+"|"+BUSINESS_DAY_ZH+")";
+function bareBusinessDay(value){
+  return new RegExp("^(?:"+BUSINESS_DAY+")[?？。.!！\\s]*$","iu").test(String(value||"").trim());
+}
 function standaloneBusinessHoursQuestion(value){
   const text=String(value||"").trim().replace(/[?？。.!！\s]+$/gu,"");
   if(!text||text.length>130)return false;
-  return /^(?:请问|請問|想问|想問)?[\s，,]*(?:(?:你们|你們|店|门店|門店|诊所|診所|中心)(?:的)?\s*)?(?:营业时间|營業時間|开门时间|開門時間|几点开门|幾點開門|几点关门|幾點關門|营业到几点|營業到幾點|开到几点|開到幾點|几时开门|幾時開門|几时关门|幾時關門)(?:是几点|是幾點|呢|呀|啊)?$/u.test(text)||
+  // A day qualifying opening hours is not a visit preference. The full
+  // weekly schedule can answer it without guessing today's date/holiday hours.
+  const qualified=text.match(/^(.+?)[?？,，;；]\s*(.+)$/u);
+  if(qualified&&bareBusinessDay(qualified[2])&&standaloneBusinessHoursQuestion(qualified[1]))return true;
+  if(new RegExp("^(?:(?:are you |is the clinic |do you )?open(?: on)? |(?:opening|business|operating) hours (?:on )?|(?:buka|waktu operasi)(?: pada)? )"+BUSINESS_DAY+"(?: please| ya)?$","iu").test(text)||
+     new RegExp("^"+BUSINESS_DAY+"(?:的)?\\s*(?:营业吗|營業嗎|开门吗|開門嗎|营业时间|營業時間|几点开门|幾點開門|几点关门|幾點關門|几点开到几点|幾點開到幾點|营业到几点|營業到幾點| opening hours| buka(?: tak)?)$","iu").test(text))return true;
+  return /^(?:请问|請問|想问|想問)?[\s，,]*(?:(?:你们|你們|店|门店|門店|诊所|診所|中心)(?:的)?\s*)?(?:营业时间|營業時間|开门时间|開門時間|几点开到几点|幾點開到幾點|几点开门|幾點開門|几点关门|幾點關門|营业到几点|營業到幾點|开到几点|開到幾點|几时开门|幾時開門|几时关门|幾時關門)(?:(?:是)?(?:几点|幾點)(?:(?:到|至)(?:几点|幾點))?)?(?:呢|呀|啊|吗|嗎)?$/u.test(text)||
     /^(?:(?:hi|hello|please)[, ]+)?(?:(?:(?:what (?:are|is) )?(?:your |the clinic(?:'s)? |clinic |business )?)(?:opening|operating|operation|business|working) hours|(?:what time|when) (?:do you|does (?:the|your) (?:clinic|centre|center|shop)) (?:open|close))(?: please| ya| ah)?$/iu.test(text)||
     /^(?:boleh tahu )?(?:waktu operasi|waktu buka|masa operasi|jam buka|pukul berapa (?:buka|tutup))(?: (?:klinik|pusat|kedai))?(?: ya)?$/iu.test(text);
 }
@@ -90,8 +103,88 @@ function confirmedBusinessHoursAnswer({customerText,hours,language="zh"}={}){
     return label+": "+(key==="closed"?({en:"Closed",ms:"Tutup",zh:"休息"}[locale]):key);
   });
   const reply=({en:"Opening hours:",ms:"Waktu operasi:",zh:"营业时间："}[locale])+"\n"+rows.join("\n");
-  return {kind:"verified_hours",reply,language:locale,rows};
+  return {kind:"verified_hours",reply,language:locale,rows,weekly:Object.fromEntries(days.map(d=>[d,weekly[d]?{open:weekly[d].open,close:weekly[d].close}:null]))};
 }
+// Compare the actual schedule, not the order or prose of its rows. This is
+// factual validation only: nothing in the draft establishes customer intent.
+// Require an explicit schedule for all seven days, each exactly once, and
+// consume every word. Unknown qualifiers, claims and exceptions fail closed.
+function verifiedNaturalWeeklySchedule(value,weekly){
+  const days=["monday","tuesday","wednesday","thursday","friday","saturday","sunday"];
+  if(!weekly||!days.every(d=>Object.prototype.hasOwnProperty.call(weekly,d)))return false;
+  const labels=[
+    ["monday","mon","isnin","一"],["tuesday","tue","selasa","二"],
+    ["wednesday","wed","rabu","三"],["thursday","thu","khamis","四"],
+    ["friday","fri","jumaat","五"],["saturday","sat","sabtu","六"],
+    ["sunday","sun","ahad","日","天"]
+  ];
+  const index=new Map(labels.flatMap((names,i)=>names.map(name=>[name,i])));
+  const normClock=(hour,minute,period)=>{
+    const h=Number(hour),m=Number(minute||0);
+    if(m>59||h>23||period&&(h<1||h>12))return null;
+    if((period==="中午"&&h!==12&&h!==1)||(/^(?:早上|上午)$/u.test(period||"")&&h===12))return null;
+    const adjusted=period==="晚上"&&h===12?0:period?h%12+(/^(?:pm|下午|晚上|中午)$/u.test(period)?12:0):h;
+    return String(adjusted).padStart(2,"0")+":"+String(m).padStart(2,"0");
+  };
+  let text=String(value||"").normalize("NFKC").toLowerCase().replace(/[😊☺️🙂💕]/gu,"").trim();
+  if(!text||text.length>1000||/[#@]/u.test(text))return false;
+  text=text.replace(/\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun|isnin|selasa|rabu|khamis|jumaat|sabtu|ahad)s?\b/gu,(_,day)=>"#"+index.get(day)+"#")
+    .replace(/(?:星期|周|週|礼拜|禮拜)([一二三四五六日天])/gu,(_,day)=>"#"+index.get(day)+"#")
+    // Chinese day lists/ranges may omit the second weekday prefix.
+    .replace(/(#\d#\s*(?:和|及|、|至|到)\s*)([一二三四五六日天])(?![一二三四五六日天])/gu,(_,before,day)=>before+"#"+index.get(day)+"#");
+  let invalidClock=false;
+  const clock=(hour,minute,period)=>{
+    const result=normClock(hour,minute,period);
+    if(!result){invalidClock=true;return "";}
+    return "@"+result+"@";
+  };
+  text=text.replace(/(?<![\p{L}\p{N}:])(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/gu,(_,h,m,p)=>clock(h,m,p))
+    .replace(/(上午|早上|下午|晚上|中午)\s*(\d{1,2})(?:点|點|时|時)(?:(半)|(\d{1,2})\s*分?)?/gu,(_,p,h,half,m)=>clock(h,half?"30":m,p))
+    .replace(/(?<![\d@:])(\d{1,2}):(\d{2})(?![\d@:])/gu,(_,h,m)=>clock(h,m,null));
+  if(invalidClock)return false;
+  const group=String.raw`(#\d#(?:\s*(?:[-–—]|to\b|hingga\b|sampai\b|至|到|and\b|dan\b|和|及|、|,)\s*#\d#)*)`;
+  const period=String.raw`@(\d{2}:\d{2})@\s*(?:[-–—]|to\b|until\b|hingga\b|sampai\b|至|到)\s*@(\d{2}:\d{2})@`;
+  const closed=String.raw`(?:closed|tutup|休息|不营业|不營業)`;
+  const openPrefix=String.raw`(?:(?:we(?:['’]re| are)?|our clinic is|the clinic is|kami|klinik kami)\s+)?(?:open(?:s)?|buka|beroperasi)(?:\s+(?:on|pada))?\s*`;
+  const subject=String.raw`(?:(?:我们|我們|本店|诊所|診所|中心)\s*|(?:kami|we)\s+)?`;
+  const from=String.raw`(?:\s*[:：]\s*|\s*(?:营业|營業|开门|開門|open(?:s)?|buka|beroperasi)?\s*(?:from\b|dari\b|从|從)?\s*)`;
+  const rangeAfter=new RegExp("^"+subject+group+from+period,"u");
+  const rangeBefore=new RegExp("^"+openPrefix+group+from+period,"u");
+  const closedAfter=new RegExp("^"+subject+group+String.raw`\s*[:：]?\s*(?:is |are )?`+closed,"u");
+  const closedBefore=new RegExp(String.raw`^(?:(?:we(?:['’]re| are)?|the clinic is|our clinic is|kami)\s+)?`+closed+String.raw`\s*(?:on\s+|pada\s+)?`+group,"u");
+  text=text.replace(/^(?:(?:hi|hello|hai|helo)[,\s]+|您好[，,\s]*|你好[，,\s]*)/u,"")
+    .replace(/^(?:(?:our )?(?:opening|business|operating|working) hours(?: are)?|waktu operasi|waktu buka|营业时间|營業時間)\s*[:：]?\s*/u,"");
+  const found=new Map();
+  function record(groupText,range){
+    const tokens=groupText.split(/(#\d#)/u).filter(Boolean);
+    let previous=null,connector=null;
+    for(const token of tokens){
+      const m=/^#([0-6])#$/u.exec(token);
+      if(!m){connector=token.trim();continue;}
+      const day=Number(m[1]);
+      const span=previous!=null&&/^(?:[-–—]|to|hingga|sampai|至|到)$/u.test(connector||"");
+      if(span&&previous>=day)return false;
+      const first=span?previous+1:day;
+      for(let i=first;i<=day;i++){
+        if(found.has(i))return false;
+        found.set(i,range);
+      }
+      previous=day;
+    }
+    return true;
+  }
+  while(text){
+    const m=rangeAfter.exec(text)||rangeBefore.exec(text)||closedAfter.exec(text)||closedBefore.exec(text);
+    if(!m||!record(m[1],m[2]?m[2]+"-"+m[3]:"closed"))return false;
+    text=text.slice(m[0].length).trim();
+    if(!text||/^(?:[,.!！。；;]*\s*)?(?:(?:thank you|thanks|terima kasih|谢谢|謝謝|哦|呀|呢|ya)[.!！。\s]*)?$/u.test(text))break;
+    const boundary=/^(?:[,，;；。.!！]+\s*(?:(?:and|dan)\s+)?|(?:and|dan)\s+|另外\s*|\n+)/u.exec(text);
+    if(!boundary)return false;
+    text=text.slice(boundary[0].length).trim();
+  }
+  return found.size===7&&days.every((day,i)=>found.get(i)===(weekly[day]?weekly[day].open+"-"+weekly[day].close:"closed"));
+}
+
 function verifyBusinessHoursDraft(reply,facts,{allowNeutralCourtesy=false,allowNeutralFollowUp=false}={}){
   if(allowNeutralFollowUp&&facts&&require("./neutralReplyWording").verifiedFactWithQuestion(reply,facts.language,"location",
     value=>verifyBusinessHoursDraft(value,facts,{allowNeutralCourtesy})))return true;
@@ -100,6 +193,7 @@ function verifyBusinessHoursDraft(reply,facts,{allowNeutralCourtesy=false,allowN
   let value=norm(reply), expected=norm(facts.reply);
   if(value===expected)return true;
   if(!allowNeutralCourtesy||!expected)return false;
+  if(verifiedNaturalWeeklySchedule(reply,facts.weekly))return true;
   // Compare equivalent clock/range notation, not prescribed typography.
   // The complete configured schedule must still match, including closed
   // days, every time, all day labels, and any additional text.
@@ -152,11 +246,63 @@ function splitBusinessQuestionClauses(value){
   const text=String(value||"").normalize("NFKC").trim();
   if(!text||text.length>180)return [];
   const compact=text.replace(/^(地址|地點|地点)[iI](?=(?:价钱|價錢|价格|價格)[?？\s]*$)/u,"$1，");
-  return compact.split(/(?<=[?？。！!])\s*|[;；\n]+|(?<!\d)[,，]|[,，](?!\d)|\b(?:and|dan|also)\b|(?:以及|还有|還有|和)|\s+&\s+/iu)
+  const clauses=compact.split(/(?<=[?？。！!])\s*|[;；\n]+|(?<!\d)[,，]|[,，](?!\d)|\b(?:and|dan|also)\b|(?:以及|还有|還有|和)|\s+&\s+/iu)
     .map(stripIndependentQuestionConnector).filter(q=>q&&/[^?？。!！\s]/u.test(q));
+  // Preserve a trailing weekday as part of its adjacent hours question,
+  // never as a separate appointment or extra answer obligation.
+  const grouped=[];
+  for(const clause of clauses){
+    if(bareBusinessDay(clause)&&standaloneBusinessHoursQuestion(grouped.at(-1))){
+      grouped[grouped.length-1]=grouped.at(-1).replace(/[?？。!！\s]+$/u,"")+"? "+clause;
+    }else grouped.push(clause);
+  }
+  return grouped;
 }
-function splitPriceBusinessQuestion(value){
-  const clauses=splitBusinessQuestionClauses(value);
+// Administrative clauses are not appointment preferences. Keep every other
+// clause unchanged for the existing scheduling and safety checks.
+function withoutStandaloneBusinessHoursQuestions(value){
+  const text=String(value||"");
+  const clauses=splitBusinessQuestionClauses(text);
+  return clauses.some(standaloneBusinessHoursQuestion)
+    ? clauses.filter(q=>!standaloneBusinessHoursQuestion(q)).join("；") : text;
+}
+
+// A previously approved treatment lets us verify a named price clause
+// without demanding that the customer restates it as a generic "price?".
+// This is answer composition only: it never grants price or action approval.
+function amountOnlyPriceClause(clause){
+  const evidence=require("./customerEnquiryEvidence");
+  // Neutral conversational particles do not add an answer obligation.
+  // Never strip negation, clinical terms, timing or service qualifiers.
+  clause=String(clause||"").trim().replace(/(?:\s+(?:ya|ah|lah|leh|please)|[呀啊呢啦哦喔])(?=[?？.!！。\s]*$)/iu,"").trim();
+  return evidence.isStandalonePriceQuestion(clause)||
+    evidence.isGenericChineseFeeQuestion(clause)||evidence.isGenericEnglishAmountQuestion(clause)||
+    /^(?:berapa|brapa|brp)\s+(?:caj|harga|kos)[\s?？.!！]*$/iu.test(clause);
+}
+function approvedNamedPriceClause(clause,{approvedTreatment,services=[],serviceAliases=[]}={}){
+  if(!approvedTreatment)return false;
+  const {serviceCandidates,findServicesInText}=require("./conversationPromptContext");
+  const candidates=serviceCandidates(services,serviceAliases);
+  const names=[...new Set(findServicesInText(clause,candidates))];
+  if(names.length!==1||names[0]!==approvedTreatment)return false;
+  // Remove only the configured treatment name, not arbitrary words. Reuse the
+  // existing amount-only evidence rather than a separate named-price grammar.
+  // A second obligation (e.g. efficacy, duration, suitability or later fees)
+  // must not disappear when the price and business facts are composed.
+  const terms=candidates.find(c=>c.name===approvedTreatment)?.terms||[];
+  for(const {value} of [...terms].sort((a,b)=>b.value.length-a.value.length)){
+    const literal=value.normalize("NFKC").replace(/[.*+?^\${}()|[\]\\]/gu,"\\$&").replace(/\s+/gu,"\\s+");
+    const pattern=new RegExp(literal,"iu");
+    if(!pattern.test(clause))continue;
+    const bare=clause.replace(pattern,"").trim()
+      .replace(/^的\s*/u,"").replace(/\s+(?:of|for|untuk)\s*(?=[?？.!！]*$)/iu,"");
+    const pronoun=clause.replace(pattern,"it").replace(/\s+/gu," ");
+    if(amountOnlyPriceClause(bare)||amountOnlyPriceClause(pronoun))return true;
+  }
+  return false;
+}
+function splitPriceBusinessQuestion(value,approvedContext={}){
+  const clauses=splitBusinessQuestionClauses(value).filter(q=>!/^(?:hi|hello|hai|你好|您好|请问|請問|please|pls|谢谢(?:你|您)?|謝謝(?:你|您)?|thanks?|thank you|terima kasih|tolong)[\s.!?。！？，😊🙏~]*$/iu.test(q));
   if(clauses.length<2||clauses.length>3)return null;
   const result={};
   const evidence=require("./customerEnquiryEvidence");
@@ -168,19 +314,20 @@ function splitPriceBusinessQuestion(value){
       if(result.hoursText)return null;
       result.hoursText=clause;
     }else{
-      const amountOnly=evidence.isStandalonePriceQuestion(clause)||
-        evidence.isGenericChineseFeeQuestion(clause)||evidence.isGenericEnglishAmountQuestion(clause)||
-        /^(?:berapa|brapa|brp)\s+(?:caj|harga|kos)[\s?？.!！]*$/iu.test(clause);
+      const generic=amountOnlyPriceClause(clause);
+      const named=!generic&&approvedNamedPriceClause(clause,approvedContext);
+      const amountOnly=generic||named;
       if(result.priceText||!amountOnly||!evidence.hasExplicitPriceRequest(clause)||
         evidence.hasDeclinedCommercialEnquiry(clause)||
         /(?:预约|預約|订金|訂金|押金|\b(?:appointment|booking|deposit|refund|cancel|parking|payment)\b)/iu.test(clause))return null;
       result.priceText=clause;
+      if(named)result.approvedNamed=true;
     }
   }
   return result.priceText&&(result.locationText||result.hoursText)?result:null;
 }
-function splitPriceLocationQuestion(value){
-  const mixed=splitPriceBusinessQuestion(value);
+function splitPriceLocationQuestion(value,approvedContext){
+  const mixed=splitPriceBusinessQuestion(value,approvedContext);
   return mixed?.locationText?{priceText:mixed.priceText,locationText:mixed.locationText}:null;
 }
 
@@ -200,8 +347,8 @@ function splitUnverifiedOfferLocationQuestion(value){
 
 // A separately complete hours question may share a turn with an already
 // approved price. Reuse the standalone hours and price evidence checks.
-function splitPriceHoursQuestion(value){
-  const mixed=splitPriceBusinessQuestion(value);
+function splitPriceHoursQuestion(value,approvedContext){
+  const mixed=splitPriceBusinessQuestion(value,approvedContext);
   const strip=value=>value.replace(/[?？。!！\s]+$/u,"").trim();
   return mixed?.hoursText?{priceText:strip(mixed.priceText),hoursText:strip(mixed.hoursText)}:null;
 }
@@ -402,7 +549,7 @@ function appendRequestedBusinessFacts({
   if (!current.trim() || !source.trim()) return source;
 
   const wantsLocation = isBusinessLocationQuestion(current);
-  const wantsHours = HOURS_QUESTION.test(current);
+  const wantsHours = HOURS_QUESTION.test(current)||splitBusinessQuestionClauses(current).some(standaloneBusinessHoursQuestion);
   if (!wantsLocation && !wantsHours) return source;
 
   const validBranches = (Array.isArray(branches) ? branches : []).filter(b =>
@@ -520,4 +667,4 @@ function correctUnsupportedBranchReply({customerText="",reply="",branches=[],lan
 }
 
 module.exports = { composeIndependentReviewReply, independentReviewBusinessFacts, appendRequestedBusinessFacts, correctUnsupportedBranchReply,
-  isBusinessLocationQuestion, splitPriceBusinessQuestion, splitPriceLocationQuestion, splitUnverifiedOfferLocationQuestion, splitPriceHoursQuestion, normalizeBusinessHoursClinicalText, verifyMixedPriceAdditionalDraft, confirmedSingleBranchLocationAnswer, verifyLocationDraft, verifyMixedPriceLocationDraft, standaloneLocationQuestion, singleBranchLocationFacts, standaloneBusinessHoursQuestion, confirmedBusinessHoursAnswer, verifyBusinessHoursDraft };
+  isBusinessLocationQuestion, withoutStandaloneBusinessHoursQuestions, splitPriceBusinessQuestion, splitPriceLocationQuestion, splitUnverifiedOfferLocationQuestion, splitPriceHoursQuestion, normalizeBusinessHoursClinicalText, verifyMixedPriceAdditionalDraft, confirmedSingleBranchLocationAnswer, verifyLocationDraft, verifyMixedPriceLocationDraft, standaloneLocationQuestion, singleBranchLocationFacts, standaloneBusinessHoursQuestion, confirmedBusinessHoursAnswer, verifyBusinessHoursDraft };
