@@ -155,7 +155,47 @@ function splitBusinessQuestionClauses(value){
   return compact.split(/(?<=[?？。！!])\s*|[;；\n]+|(?<!\d)[,，]|[,，](?!\d)|\b(?:and|dan|also)\b|(?:以及|还有|還有|和)|\s+&\s+/iu)
     .map(stripIndependentQuestionConnector).filter(q=>q&&/[^?？。!！\s]/u.test(q));
 }
-function splitPriceBusinessQuestion(value){
+// Administrative clauses are not appointment preferences. Keep every other
+// clause unchanged for the existing scheduling and safety checks.
+function withoutStandaloneBusinessHoursQuestions(value){
+  const text=String(value||"");
+  const clauses=splitBusinessQuestionClauses(text);
+  return clauses.some(standaloneBusinessHoursQuestion)
+    ? clauses.filter(q=>!standaloneBusinessHoursQuestion(q)).join("；") : text;
+}
+
+// A previously approved treatment lets us verify a named price clause
+// without demanding that the customer restates it as a generic "price?".
+// This is answer composition only: it never grants price or action approval.
+function amountOnlyPriceClause(clause){
+  const evidence=require("./customerEnquiryEvidence");
+  return evidence.isStandalonePriceQuestion(clause)||
+    evidence.isGenericChineseFeeQuestion(clause)||evidence.isGenericEnglishAmountQuestion(clause)||
+    /^(?:berapa|brapa|brp)\s+(?:caj|harga|kos)[\s?？.!！]*$/iu.test(clause);
+}
+function approvedNamedPriceClause(clause,{approvedTreatment,services=[],serviceAliases=[]}={}){
+  if(!approvedTreatment)return false;
+  const {serviceCandidates,findServicesInText}=require("./conversationPromptContext");
+  const candidates=serviceCandidates(services,serviceAliases);
+  const names=[...new Set(findServicesInText(clause,candidates))];
+  if(names.length!==1||names[0]!==approvedTreatment)return false;
+  // Remove only the configured treatment name, not arbitrary words. Reuse the
+  // existing amount-only evidence rather than a separate named-price grammar.
+  // A second obligation (e.g. efficacy, duration, suitability or later fees)
+  // must not disappear when the price and business facts are composed.
+  const terms=candidates.find(c=>c.name===approvedTreatment)?.terms||[];
+  for(const {value} of [...terms].sort((a,b)=>b.value.length-a.value.length)){
+    const literal=value.normalize("NFKC").replace(/[.*+?^\${}()|[\]\\]/gu,"\\$&").replace(/\s+/gu,"\\s+");
+    const pattern=new RegExp(literal,"iu");
+    if(!pattern.test(clause))continue;
+    const bare=clause.replace(pattern,"").trim()
+      .replace(/^的\s*/u,"").replace(/\s+(?:of|for|untuk)\s*(?=[?？.!！]*$)/iu,"");
+    const pronoun=clause.replace(pattern,"it").replace(/\s+/gu," ");
+    if(amountOnlyPriceClause(bare)||amountOnlyPriceClause(pronoun))return true;
+  }
+  return false;
+}
+function splitPriceBusinessQuestion(value,approvedContext={}){
   const clauses=splitBusinessQuestionClauses(value);
   if(clauses.length<2||clauses.length>3)return null;
   const result={};
@@ -168,19 +208,20 @@ function splitPriceBusinessQuestion(value){
       if(result.hoursText)return null;
       result.hoursText=clause;
     }else{
-      const amountOnly=evidence.isStandalonePriceQuestion(clause)||
-        evidence.isGenericChineseFeeQuestion(clause)||evidence.isGenericEnglishAmountQuestion(clause)||
-        /^(?:berapa|brapa|brp)\s+(?:caj|harga|kos)[\s?？.!！]*$/iu.test(clause);
+      const generic=amountOnlyPriceClause(clause);
+      const named=!generic&&approvedNamedPriceClause(clause,approvedContext);
+      const amountOnly=generic||named;
       if(result.priceText||!amountOnly||!evidence.hasExplicitPriceRequest(clause)||
         evidence.hasDeclinedCommercialEnquiry(clause)||
         /(?:预约|預約|订金|訂金|押金|\b(?:appointment|booking|deposit|refund|cancel|parking|payment)\b)/iu.test(clause))return null;
       result.priceText=clause;
+      if(named)result.approvedNamed=true;
     }
   }
   return result.priceText&&(result.locationText||result.hoursText)?result:null;
 }
-function splitPriceLocationQuestion(value){
-  const mixed=splitPriceBusinessQuestion(value);
+function splitPriceLocationQuestion(value,approvedContext){
+  const mixed=splitPriceBusinessQuestion(value,approvedContext);
   return mixed?.locationText?{priceText:mixed.priceText,locationText:mixed.locationText}:null;
 }
 
@@ -200,8 +241,8 @@ function splitUnverifiedOfferLocationQuestion(value){
 
 // A separately complete hours question may share a turn with an already
 // approved price. Reuse the standalone hours and price evidence checks.
-function splitPriceHoursQuestion(value){
-  const mixed=splitPriceBusinessQuestion(value);
+function splitPriceHoursQuestion(value,approvedContext){
+  const mixed=splitPriceBusinessQuestion(value,approvedContext);
   const strip=value=>value.replace(/[?？。!！\s]+$/u,"").trim();
   return mixed?.hoursText?{priceText:strip(mixed.priceText),hoursText:strip(mixed.hoursText)}:null;
 }
@@ -520,4 +561,4 @@ function correctUnsupportedBranchReply({customerText="",reply="",branches=[],lan
 }
 
 module.exports = { composeIndependentReviewReply, independentReviewBusinessFacts, appendRequestedBusinessFacts, correctUnsupportedBranchReply,
-  isBusinessLocationQuestion, splitPriceBusinessQuestion, splitPriceLocationQuestion, splitUnverifiedOfferLocationQuestion, splitPriceHoursQuestion, normalizeBusinessHoursClinicalText, verifyMixedPriceAdditionalDraft, confirmedSingleBranchLocationAnswer, verifyLocationDraft, verifyMixedPriceLocationDraft, standaloneLocationQuestion, singleBranchLocationFacts, standaloneBusinessHoursQuestion, confirmedBusinessHoursAnswer, verifyBusinessHoursDraft };
+  isBusinessLocationQuestion, withoutStandaloneBusinessHoursQuestions, splitPriceBusinessQuestion, splitPriceLocationQuestion, splitUnverifiedOfferLocationQuestion, splitPriceHoursQuestion, normalizeBusinessHoursClinicalText, verifyMixedPriceAdditionalDraft, confirmedSingleBranchLocationAnswer, verifyLocationDraft, verifyMixedPriceLocationDraft, standaloneLocationQuestion, singleBranchLocationFacts, standaloneBusinessHoursQuestion, confirmedBusinessHoursAnswer, verifyBusinessHoursDraft };
