@@ -167,9 +167,12 @@ const INBOX_CONTROL_TITLES = {
   paused: "AI is not replying due to an audience rule, sender restriction or unresolved handoff",
   review: "A staff review or attention hold needs to be checked",
 };
-function inboxControlStatus(conversation) {
-  const pendingReview = conversation?.needs_attention === true ||
+function hasReviewAttention(conversation) {
+  return conversation?.needs_attention === true ||
     Number(conversation?.pending_review_count || 0) > 0;
+}
+function inboxControlStatus(conversation) {
+  const pendingReview = hasReviewAttention(conversation);
   if (conversation?.mode === "human") {
     // A synthetic, unclaimed AI handoff is not an actual staff takeover.
     // Clearing attention does NOT restore AI ownership automatically.
@@ -4373,7 +4376,7 @@ function ThreadView({
                     onToggleUnread();
                   }}
                 />
-                {canManageLeads && contact.needs_attention && (
+                {canManageLeads && hasReviewAttention(contact) && (
                   <ConversationActionItem
                     icon={AlertIcon}
                     label={Number(contact.pending_review_count) > 0
@@ -4397,7 +4400,7 @@ function ThreadView({
           loading={acquisitionLoading}
         />
 
-        {contact.needs_attention && (
+        {hasReviewAttention(contact) && (
           <button
             type="button"
             onClick={() => setAttentionExpanded((current) => !current)}
@@ -4428,7 +4431,7 @@ function ThreadView({
             <SecondaryBillingReview key={contact.contact_id} contactId={contact.contact_id} onToast={onToast}/>
           </div>
         )}
-        {contact.needs_attention && attentionExpanded &&
+        {hasReviewAttention(contact) && attentionExpanded &&
           Array.isArray(contact.pending_review_items) && contact.pending_review_items.length > 0 && (
           <div className="max-h-64 space-y-2 overflow-y-auto border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 sm:px-5"
             aria-label={hasUnavailableReview(contact) ? "Unresolved reviews for staff" : "Unresolved questions for staff"}>
