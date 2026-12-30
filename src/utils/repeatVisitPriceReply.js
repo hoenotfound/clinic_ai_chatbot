@@ -68,14 +68,15 @@ function fullCoursePriceQuestion(text){
     /^(?:please\s+)?(?:how\s+much\s+(?:is|does)\s+|what(?:'s| is)\s+(?:the\s+)?(?:total\s+)?(?:price|cost)\s+(?:of|for)\s+)(?:the\s+|a\s+)?(?:full|complete|whole)\s+(?:pulse\s+wave\s+)?(?:course|treatment\s+package|package)(?:\s+(?:for|of)\s+pulse\s+wave)?(?:\s+cost)?[?!.\s]*$/iu.test(value)||
     /^(?:boleh\s+tahu\s+)?berapa\s+(?:harga|kos|caj)\s+(?:pakej|kursus|rawatan)\s+(?:penuh|lengkap|keseluruhan)(?:\s+(?:untuk\s+)?(?:pulse\s+wave|gelombang\s+denyutan))?[?!.\s]*$/iu.test(value);
 }
-function conflictingRegularStaffPrice({conversationHistory,service,candidates,rate,trial,now}){
+function conflictingRegularStaffPrice({conversationHistory,service,candidates,rate,trial,sharedCampaignEvidence=new Map(),now}){
   const {scanMyrAmounts}=require("./myrAmountClaims");
   const {matchingTrialImage}=require("./neutroPriceContinuity");
   const amount=Number(rate.slice(2));
   for(const turn of conversationHistory){
     if(!isVerifiedStaffTurn(turn)||!Number.isFinite(turn.pricingCreatedAtMs)||
       now-turn.pricingCreatedAtMs<0||now-turn.pricingCreatedAtMs>24*3600000)continue;
-    // Exempt only the verified, matching first-trial card for Pulse Wave.
+    // A verified campaign card for this service is an offer, not a regular quote.
+    if(sharedCampaignEvidence.get(turn)?.includes(service.name))continue;
     if(service.name==="脉冲波调理"&&configuredRegularRate(service)&&matchingTrialImage(turn,trial))continue;
     const copy=pricingMessageText(turn);
     const mentioned=findServicesInText(copy,candidates);
@@ -181,17 +182,39 @@ function resolveRegularPriceReply({customerText,conversationHistory=[],services=
       return {...t,pricingCreatedAtMs:t.pricingCreatedAtMs,content:copy.replace(/产后体态护理/gu,"体态护理")};
     return t;
   }):conversationHistory;
+  // Keep the authenticated staff card intact. It can confirm the topic of
+  // either individual facial treatment, but cannot independently select one.
+  // Reuse the same active campaign verifier as the staff conflict guard.
+  const sharedCampaignEvidence=new Map();
+  const shared=history.some(isVerifiedStaffTurn)?require("./verifiedPriceReply").verifiedSharedFacialOffer(promotions,now):null;
+  if(shared){
+    const individual=shared.services.filter(name=>name!==shared.treatment);
+    const {matchesDeliveredSharedCampaignImage}=require("./neutroComboOfferReply");
+    for(const turn of history){
+      const at=turn?.pricingCreatedAtMs;
+      if(isVerifiedStaffTurn(turn)&&Number.isFinite(at)&&at<=now&&now-at<=24*3600000&&
+         matchesDeliveredSharedCampaignImage(turn,promotions,now))
+        sharedCampaignEvidence.set(turn,individual);
+    }
+  }
   const context=resolveRepeatVisitPriceReply({customerText,conversationHistory:history,services,serviceAliases,
-    language,now,modelPricingStage:"subsequent_session",allowDirectNamedService:true});
+    language,now,modelPricingStage:"subsequent_session",allowDirectNamedService:true,sharedCampaignEvidence});
   const candidates=serviceCandidates(services,serviceAliases);
   const named=[...new Set(findServicesInText(customerText,candidates))].filter(name=>!NON_TREATMENT_ANCHOR_PATTERN.test(name));
-  const treatment=named.length===1?named[0]:named.length===0?(approvedDecision?.treatment||context?.treatment||null):null;
+  const sharedApproval=sharedCampaignEvidence.size&&shared.services.includes(approvedDecision?.treatment);
+  const contextualTreatment=sharedCampaignEvidence.size
+    ? (context?.treatment||(!sharedApproval?approvedDecision?.treatment:null))
+    : (approvedDecision?.treatment||context?.treatment);
+  const treatment=named.length===1?named[0]:named.length===0?(contextualTreatment||null):null;
   const service=services.find(s=>s.name===treatment);
   // Package reference prices are not standalone treatment rates; do not
   // substitute one for the other. Competing service evidence is ambiguous.
   const scoped=approvedDecision?.prices?.some(p=>p.name!=="Main offer")||
     /(?:\b(?:package|pakej|bundle|combo)\b|配套|套餐|组合|組合)/iu.test(customerText);
-  const verifiedIdentity=Boolean(service && (approvedDecision?.treatment===treatment || context?.treatment===treatment));
+  // With a shared card, insist on an actual customer selection rather than
+  // letting an approved promotional decision choose one of the two treatments.
+  const verifiedIdentity=Boolean(service && (context?.treatment===treatment ||
+    (!sharedApproval&&approvedDecision?.treatment===treatment)));
   let rate=!staffPriceConflict&&!scoped&&verifiedIdentity&&approvedDecision?.pendingClinicalContinuation!==true&&
     approvedDecision?.clinicalHistory!==true?configuredRegularRate(service):null;
   if(!laterUnit&&!rate&&!service?.priceRange&&treatment==="脉冲波调理"&&verifiedIdentity&&!staffPriceConflict&&!scoped&&
@@ -201,7 +224,7 @@ function resolveRegularPriceReply({customerText,conversationHistory=[],services=
   }
   // A recent human quote for this same treatment is authoritative evidence
   // of a potential conflict even if the model marked "subsequent_session".
-  if(rate&&conflictingRegularStaffPrice({conversationHistory,service,candidates,rate,trial,now}))rate=null;
+  if(rate&&conflictingRegularStaffPrice({conversationHistory,service,candidates,rate,trial,sharedCampaignEvidence,now}))rate=null;
   // Keep existing unknown-rate and package-handoff behaviour for newly
   // recognized later-session wording; do not take over with a bare refusal.
   if(laterUnit&&!rate)return null;
@@ -242,7 +265,7 @@ function hasExplicitSubsequentPriceEvidence(text) {
 function resolveRepeatVisitPriceReply({
   customerText, conversationHistory = [], services = [], serviceAliases = [],
   language = "zh", now = Date.now(), allowDirectNamedService = false,
-  modelPricingStage = null,
+  modelPricingStage = null, sharedCampaignEvidence = new Map(),
 } = {}) {
   const current = String(customerText || "").trim();
   // Model classification helps with natural paraphrases, but cannot authorize a
@@ -260,7 +283,7 @@ function resolveRepeatVisitPriceReply({
       !Number.isFinite(turns.at(-1)?.pricingCreatedAtMs) ||
       turns.at(-1).pricingCreatedAtMs > now + 60_000 ||
       now - turns.at(-1).pricingCreatedAtMs > MAX_SESSION_AGE_MS ||
-      turns.some(turn => isVerifiedStaffTurn(turn) ||
+      turns.some(turn => (isVerifiedStaffTurn(turn) && !sharedCampaignEvidence.has(turn)) ||
         (turn.role === "user" && hasClinicalMediaRisk(pricingMessageText(turn))))) return null;
 
   const candidates = serviceCandidates(services, serviceAliases);
@@ -287,7 +310,7 @@ function resolveRepeatVisitPriceReply({
       break;
     }
   }
-  if (!selected) return null;
+  if (!selected || [...sharedCampaignEvidence.values()].some(names=>!names.includes(selected))) return null;
   // Contextual replies need both a recent customer-authored selection and a
   // matching accepted assistant turn. Current explicit naming is sufficient
   // on its own and does not require a previous bot to have repeated the name.
@@ -311,7 +334,7 @@ function resolveRepeatVisitPriceReply({
   const subsequent = earlier.slice(selectionAt + 1);
   const verifiedRecentTrialQuote = modelPricingStage === "subsequent_session" &&
     subsequent.some(turn => turn.role === "assistant" &&
-      Number.isFinite(turn.pricingCreatedAtMs) &&
+      !sharedCampaignEvidence.has(turn) && Number.isFinite(turn.pricingCreatedAtMs) &&
       now - turn.pricingCreatedAtMs >= 0 &&
       now - turn.pricingCreatedAtMs <= MAX_SESSION_AGE_MS &&
       /(?:First[\s-]*Trial|首次体验|首次體驗|体验优惠|體驗優惠|体验价|體驗價)/iu.test(pricingMessageText(turn)) &&
@@ -333,11 +356,12 @@ function resolveRepeatVisitPriceReply({
   // The ad name, lead CRM label and model-generated treatment label alone
   // cannot establish which repeat-visit price the customer means.
   if (!subsequent.some(turn => turn.role === "assistant" &&
-      treatmentMentions(pricingMessageText(turn)).includes(selected))) return null;
+      (sharedCampaignEvidence.get(turn)?.includes(selected) ||
+       treatmentMentions(pricingMessageText(turn)).includes(selected)))) return null;
   if (subsequent.some(turn => turn.role === "user" &&
       treatmentMentions(pricingMessageText(turn))
         .some(name => name !== selected))) return null;
-  if (subsequent.some(turn => turn.role === "assistant" &&
+  if (subsequent.some(turn => turn.role === "assistant" && !sharedCampaignEvidence.has(turn) &&
       treatmentMentions(pricingMessageText(turn))
         .some(name => name !== selected))) return null;
 
