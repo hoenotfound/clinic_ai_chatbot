@@ -168,7 +168,7 @@ test("actual cancelled send branch records once and never enters optional media"
   staleModelPricing:false,priceQuery:true,packageQuery:false,pricingDecision:d,approvedPricingDecision:approval.decision,
   twoTreatmentQuote:null,comboOfferDecision:null,shadowPriceException:null,scopedPackagePrice:null,numberedPricingSelection:null,
   finalPricingPlan:{quoteStatus:"quoted"},pricingDecisionAuditRepo:{recordDecision:async x=>writes.push(x)},
-  contact:{id:1},savedInbound:{id:2},aiPricingMode:"enabled",pricingApproval:approval,reply:"RM488",console:{log(){},warn(){}}};
+  contact:{id:1},savedInbound:{id:2},aiReplyCancellation:{inboundMessageCanSend:()=>true},aiPricingMode:"enabled",pricingApproval:approval,reply:"RM488",console:{log(){},warn(){}}};
  await vm.runInNewContext("(async()=>{\n"+source.slice(start,end)+"\nthrow Error('cancelled branch did not return');\n"+source.slice(auditStart,auditEnd)+"\n})()",ctx);
  assert.equal(writes.length,1);assert.equal(writes[0].replyStatus,"cancelled_before_send");
  assert.equal(writes[0].mediaStatus,"skipped");assert.equal(writes[0].mediaReason,"cancelled_before_send");

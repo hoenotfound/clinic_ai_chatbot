@@ -870,6 +870,25 @@ async function getMessageForRetry(contactId, messageId) {
   return row;
 }
 
+// Only message identity and mutation state are needed to choose a live burst
+// target. Never fetch customer text, media, or another contact's rows here.
+async function getInboundMutationStatesForContact(contactId, messageIds, database = pool) {
+  const cid = Number(contactId);
+  const ids = [...new Set((messageIds || []).map(Number))];
+  if (!Number.isSafeInteger(cid) || cid < 1 ||
+      !ids.length || ids.length > 100 ||
+      ids.some(id => !Number.isSafeInteger(id) || id < 1)) {
+    throw new TypeError("Invalid inbound mutation lookup.");
+  }
+  const result = await database.query(
+    `SELECT id, whatsapp_customer_mutation
+       FROM messages
+       WHERE contact_id = $1 AND role = 'user' AND id = ANY($2::integer[])`,
+    [cid, ids]
+  );
+  return result.rows;
+}
+
 async function getMessageForReplyContext(contactId, messageId) {
   const result = await pool.query(
     `SELECT id, contact_id, role, content, whatsapp_message_id,
@@ -1405,7 +1424,7 @@ async function canSendTrackedAiReply(contactId,inboundMessageId,{handoff=false,q
   `SELECT EXISTS (
     SELECT 1 FROM contacts c JOIN messages inbound
       ON inbound.contact_id=c.id AND inbound.id=$2 AND inbound.role='user'
-    WHERE c.id=$1 AND (
+    WHERE c.id=$1 AND inbound.whatsapp_customer_mutation IS NULL AND (
       ($3::boolean=FALSE AND c.mode='ai' AND c.takeover_by IS NULL)
       OR ($3::boolean=TRUE AND c.mode='human' AND c.takeover_by='AI handoff')
     )
@@ -2013,6 +2032,7 @@ module.exports = {
   getMessageForForward,
   getMessageForRetry,
   getMessageForReplyContext,
+  getInboundMutationStatesForContact,
   getMessageByProviderIdForContact,
   getMessageByAnyProviderIdForContact,
   hasStaffReplyAfter,

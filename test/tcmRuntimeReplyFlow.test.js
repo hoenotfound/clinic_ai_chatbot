@@ -51,7 +51,7 @@ function harness({ failDelivery = false, now = null } = {}) {
     inbound: [], outgoing: [], accepted: [], reviews: [], errors: [],
     mode: "ai", pending: false, cancelOnReview: false, allowSend: true,
     failDelivery, deliveryFailures: 0, finalizations: [], cancellations: 0,
-    fakeHistory: [], id: 0,
+    fakeHistory: null, id: 0, generationCalls: 0, mutation: null, missingPersistedInbound: false,
   };
   const contactsRepo = {
     getContactById: async () => ({ id: 7, channel: "whatsapp", whatsapp_number: "0123456789", mode: state.mode }),
@@ -117,13 +117,14 @@ function harness({ failDelivery = false, now = null } = {}) {
     contactsRepo,
     messagesRepo: {
       hasStaffReplyAfter: async () => false,
+      getInboundMutationStatesForContact: async (_contactId, ids) => state.missingPersistedInbound
+        ? [] : ids.map(id => ({ id, whatsapp_customer_mutation: state.mutation })),
       socialProviderAliasRecorder: () => null,
     },
     automatedRepliesEnabled: () => true,
     conversationStore: {
-      getHistoryForContact: async () => state.fakeHistory.length
-        ? state.fakeHistory
-        : [{ role: "user", content: state.inbound.at(-1).text }],
+      getHistoryForContact: async () => state.fakeHistory
+        ?? [{ role: "user", content: state.inbound.at(-1).text, contextMessageId: state.id }],
     },
     detectConversationLanguage, detectReplyConversationLanguage,
     isGreetingOrLanguageOnly, detectExplicitLanguagePreference, languageRequestCandidate, verifiedModelLanguageRequest, latestExplicitLanguageTurn,
@@ -137,10 +138,13 @@ function harness({ failDelivery = false, now = null } = {}) {
     resolveMetaAdCreativeService: () => null,
     resolveFixedAdFirstReply: () => null,
     ai: {
-      getReply: async () => JSON.stringify({
-        reply: "This needs checking.", outcome: "review_required",
-        reviewType: "clinical", serviceQuery: false, priceQuery: false,
-      }),
+      getReply: async () => {
+        state.generationCalls++;
+        return JSON.stringify({
+          reply: "This needs checking.", outcome: "review_required",
+          reviewType: "clinical", serviceQuery: false, priceQuery: false,
+        });
+      },
       isRecoverableAiReplyFailure: () => false,
     },
     appointmentRecognitionEnabled: require("../src/utils/aiLedAppointmentEvidence").appointmentRecognitionEnabled,
@@ -256,4 +260,43 @@ test("actual primary reply and tracked provider send execute during Malaysia mid
     assert.equal(state.accepted.length, 2, localTime);
     assert.ok(state.finalizations.every(r=>r.outcome==="accepted"));
   }
+});
+
+for (const history of [
+  [{ role: "user", content: "Earlier question", contextMessageId: 40 },
+   { role: "assistant", content: "Earlier answer", contextMessageId: 41 }],
+  [{ role: "user", content: "Earlier question", contextMessageId: 40 }],
+  [],
+]) {
+  test("missing current inbound does not generate or send: " + history.map(m => m.role).join(","), async () => {
+    const { state, receive } = harness();
+    state.fakeHistory = history;
+    state.mutation = "revoke";
+    const result = await receive("deleted question", 42);
+    assert.equal(result.replyTargetInvalidated, true);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.reviews, []);
+    assert.equal(state.generationCalls, 0);
+    assert.equal(state.outgoing.length, 0);
+  });
+}
+
+test("unexpected unreadable current inbound is reviewed, never answered as an earlier message", async () => {
+  const { state, receive } = harness();
+  state.fakeHistory = [{ role: "user", content: "Earlier question", contextMessageId: 40 }];
+  await receive("How much?", 42);
+  assert.equal(state.generationCalls, 0);
+  assert.equal(state.outgoing.length, 0);
+  assert.equal(state.reviews.length, 1);
+  assert.equal(state.reviews[0].inboundId, 42);
+  assert.equal(state.reviews[0].category, "information");
+});
+
+test("an unexpectedly absent persisted inbound remains recoverable instead of being completed", async () => {
+  const { state, receive } = harness();
+  state.fakeHistory = [];
+  state.missingPersistedInbound = true;
+  await assert.rejects(() => receive("How much?", 42), { code: "AI_REPLY_HISTORY_MISSING" });
+  assert.equal(state.generationCalls, 0);
+  assert.equal(state.outgoing.length, 0);
 });

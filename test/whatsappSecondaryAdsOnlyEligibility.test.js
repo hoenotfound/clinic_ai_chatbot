@@ -268,6 +268,7 @@ function realIncomingHandlerForManualMedia({
     secondaryUsesPrimaryClinicContent:()=>true,
     isSecondaryAiReplyEligible:async()=>{results.eligibilityQueries++;return false;},
     aiReplyCancellation:{
+        inboundMessageCanSend:()=>true,
       keyForWhatsAppNumber:()=> "test-sender-key",
       snapshot:()=>0,
       safeToSend:()=>true,
