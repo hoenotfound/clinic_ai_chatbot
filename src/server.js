@@ -5726,6 +5726,14 @@ async function processIncomingMessage(
       // Persist an outstanding question before releasing a partial answer.
       // No new quote or media authorization is created by the review.
       const selectedContract=priceDecision?configuredOrdinaryPrice():null;
+      // Only independently complete ordinary price or price+business replies
+      // may resolve an earlier exact unanswered pricing review. Partial,
+      // clinical, special, booking and corrected unknown-fee answers cannot.
+      var repeatedVerifiedPriceReviewTreatment=selectedContract&&
+        (independentPriceOnly||verifiedMixedWording)&&
+        !selectedContract.partialAnswer&&!selectedContract.guidance&&!selectedContract.durationContext&&
+        !ordinaryTextContract&&!reviewRequired&&!bookingReady&&!reviewContinuationTextOnly
+        ?priceDecision?.treatment||null:null;
       if(selectedContract&&(selectedContract.partialAnswer||mediaProcessContext&&selectedContract.guidance===mediaProcessContext)&&
         chosen.reply===verifiedPriceFallback()){
         const recorded=await contactsRepo.setAiReviewAttention(contact.id,savedInbound.id,
@@ -5864,6 +5872,20 @@ async function processIncomingMessage(
           `Failed to clear temporary AI attention for contact ${contact.id}:`,
           attentionErr
         );
+      }
+      // The current reply has been accepted and the exact final quote is
+      // verified. The repository independently verifies the persisted
+      // outbound and the sole older matching informational hold.
+      if(typeof repeatedVerifiedPriceReviewTreatment!=="undefined"&&repeatedVerifiedPriceReviewTreatment&&finalPricingPlan.quoteStatus==="quoted"&&
+         sendOutcome.finalMessage?.id&&!reviewRequired&&!bookingReady&&!reviewContinuationTextOnly&&
+         (!canSendAutomatedReply||canSendAutomatedReply())){
+        try{
+          const resolved=await contactsRepo.resolveRepeatedVerifiedPriceReview({
+            contactId:contact.id,inboundId:savedInbound.id,outboundId:sendOutcome.finalMessage.id,
+            treatment:repeatedVerifiedPriceReviewTreatment,customerText:text,reply});
+          if(resolved)contact={...contact,needs_attention:resolved.needs_attention,
+            attention_reason:resolved.attention_reason,updated_at:resolved.updated_at};
+        }catch(error){console.warn("[AI review] Unable to reconcile previous verified price review",error?.code||"unknown");}
       }
       // A receipt-race rejection was blocked BEFORE Meta and has no provider
       // message ID. Once this NEW AI reply is accepted, the existing guarded

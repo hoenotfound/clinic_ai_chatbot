@@ -37,7 +37,9 @@ function makeContact() {
   };
 }
 
-test("Inbox remains AI while individual staff questions are resolved independently", async ({ page }) => {
+for (const orphaned of [false, true]) test(
+  orphaned ? "Pending review without attention flag can still be resolved" : "Inbox remains AI while individual staff questions are resolved independently",
+  async ({ page }) => {
   // Keep each Playwright project's actual desktop/iPad/iPhone viewport.
   await page.addInitScript(() => {
     class StubEventSource {
@@ -48,6 +50,10 @@ test("Inbox remains AI while individual staff questions are resolved independent
     window.EventSource = StubEventSource;
   });
   const contact = makeContact();
+  if (orphaned) {
+    contact.needs_attention = false;
+    contact.attention_reason = null;
+  }
   const resolvedIds = [];
   await page.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname;

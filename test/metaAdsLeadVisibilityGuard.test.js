@@ -59,7 +59,7 @@ test("Inbox acquisition context renders outside the actions menu", () => {
   const menuAt = inboxSource.indexOf("{actionsOpen && (");
   const contextAt = inboxSource.indexOf("<AcquisitionContextBar", menuAt);
   const attentionBannerAt = inboxSource.indexOf(
-    '{contact.needs_attention && (\n          <button',
+    'aria-expanded={attentionExpanded}',
     menuAt
   );
 

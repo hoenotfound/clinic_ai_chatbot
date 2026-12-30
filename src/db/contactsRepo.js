@@ -1654,6 +1654,69 @@ async function resolveAiReviewItem(contactId, reviewId) {
   return updated;
 }
 
+// Close only a proven obsolete pre-send pricing hold. The selected current
+// complete price/business contract and exact accepted outbound are supplied
+// by the server, not the model. Serialize with staff and review writes.
+async function resolveRepeatedVerifiedPriceReview({contactId,inboundId,outboundId,treatment,customerText,reply}={}) {
+  if(![contactId,inboundId,outboundId].every(id=>Number.isSafeInteger(Number(id))&&Number(id)>0)||
+     Number(outboundId)<=Number(inboundId)||typeof treatment!=="string"||!treatment.trim()||
+     typeof customerText!=="string"||!customerText.trim()||customerText.trim().length>=350||
+     typeof reply!=="string"||!reply.trim())return null;
+  const result=await pool.query(
+    `WITH locked AS MATERIALIZED (
+       SELECT c.* FROM contacts c
+       WHERE c.id=$1 AND c.mode='ai' AND c.takeover_by IS NULL
+         AND EXISTS (SELECT 1 FROM ai_review_items r WHERE r.contact_id=c.id AND r.status='pending' AND r.category='information')
+       FOR UPDATE
+     ), candidate AS MATERIALIZED (
+       SELECT r.id, r.contact_id
+       FROM locked c
+       JOIN ai_review_items r ON r.contact_id=c.id AND r.status='pending' AND r.category='information'
+       JOIN messages old ON old.id=r.inbound_message_id AND old.contact_id=c.id AND old.role='user'
+       JOIN pricing_decision_audit a ON a.contact_id=c.id AND a.inbound_message_id=old.id
+       JOIN messages inbound ON inbound.id=$2 AND inbound.contact_id=c.id AND inbound.role='user'
+       JOIN messages outbound ON outbound.id=$3 AND outbound.contact_id=c.id
+       WHERE a.approved IS TRUE AND a.treatment=$4
+         AND a.reply_status='held_before_send' AND a.media_reason='final_non_model_wording_held'
+         AND old.id<inbound.id AND old.created_at>=inbound.created_at-INTERVAL '7 days'
+         AND (old.created_at,old.id)<(inbound.created_at,inbound.id)
+         AND btrim(r.summary)=$5 AND btrim(inbound.content)=$5
+         AND inbound.whatsapp_customer_mutation IS NULL
+         AND ((old.whatsapp_customer_mutation IS NULL AND btrim(old.content)=$5)
+              OR old.whatsapp_customer_mutation='revoke')
+         AND outbound.content=$6 AND outbound.sent_by_username IS NULL
+         AND ${acceptedDirectReplySql("outbound")} AND NOT ${failedMediaSql("outbound")}
+         AND (outbound.created_at,outbound.id)>(inbound.created_at,inbound.id)
+         -- A new question, staff reply, different task, or delivery warning
+         -- must not be hidden. Leave multiple pending tasks to staff.
+         AND NOT EXISTS (SELECT 1 FROM ai_review_items other WHERE other.contact_id=c.id AND other.status='pending' AND other.id<>r.id)
+         AND ((c.needs_attention IS FALSE AND c.attention_reason IS NULL)
+           OR (c.needs_attention IS TRUE AND c.attention_reason='AI review requested: [#'||r.inbound_message_id::text||'] '||r.summary))
+         AND c.delivery_attention_message_id IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM messages newer WHERE newer.contact_id=c.id
+             AND (newer.created_at,newer.id)>(inbound.created_at,inbound.id)
+             AND (newer.role='user' OR (newer.role='assistant' AND newer.sent_by_username IS NOT NULL))
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM messages failure WHERE failure.contact_id=c.id
+             AND ${unresolvedFailedOutboundSql("failure","c",{ignoreUnlinkedHistoricalMedia:true})}
+         )
+     ), resolved AS (
+       UPDATE ai_review_items r SET status='resolved',resolved_at=now()
+       FROM candidate WHERE r.id=candidate.id AND r.contact_id=candidate.contact_id AND r.status='pending'
+       RETURNING r.contact_id
+     )
+     UPDATE contacts c SET needs_attention=false,attention_reason=NULL,updated_at=now()
+     FROM locked WHERE c.id=locked.id AND EXISTS (SELECT 1 FROM resolved WHERE resolved.contact_id=c.id)
+     RETURNING c.*`,
+    [Number(contactId),Number(inboundId),Number(outboundId),treatment,customerText.trim(),reply]
+  );
+  const updated=result.rows[0]||null;
+  if(updated)publishContactChange(updated.id,{contact:updated});
+  return updated;
+}
+
 // Only close the exact informational 131060 item after the caller verifies
 // an accepted sender-bound menu and a new explicit treatment selection.
 async function resolveRecovered131060Review(contactId, unavailableMessageId) {
@@ -1972,6 +2035,7 @@ module.exports = {
   setAiReviewAttention,
   dismissAttentionAndReviews,
   resolveAiReviewItem,
+  resolveRepeatedVerifiedPriceReview,
   resolveRecovered131060Review,
   setTemporaryAiAttention,
   setAiReplyValidationAttention,
