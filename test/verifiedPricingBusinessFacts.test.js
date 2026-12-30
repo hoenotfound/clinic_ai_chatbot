@@ -533,3 +533,30 @@ test("Dec 29 review: late mixed enquiry recovers verified facts without inventin
     assert.equal(result.reply,null);
   }
 });
+
+test("approved named treatment uses the same business facts without new intent authority",()=>{
+ const business=require("../src/utils/verifiedPricingBusinessFacts");
+ const appointment=require("../src/utils/appointmentHoursGuard");
+ const {services,serviceAliases}=require("./fixtures/neutroPricingIncidents20261212");
+ const scope={approvedTreatment:"骨盆调理",services,serviceAliases};
+ for(const q of ["骨盆调理多少钱？营业时间是几点？","骨盆调理的价格是多少？营业时间是几点？",
+   "How much is Pelvic Care? What are your opening hours?","Price of Pelvic Care? Opening hours?",
+   "Berapa harga Pelvic Care? Waktu operasi?","骨盆调理多少钱？营业时间是几点？地址？"]){
+   assert.equal(business.splitPriceBusinessQuestion(q),null,q);
+   assert.ok(business.splitPriceBusinessQuestion(q,scope)?.hoursText,q);
+   assert.equal(appointment.schedulingEvidence(q,"2026-12-30"),false,q);
+ }
+ for(const q of ["3D多少钱？营业时间是几点？","骨盆调理第二次多少钱？营业时间是几点？",
+   "骨盆调理多少钱可以治好吗？营业时间是几点？","骨盆调理多少钱安全吗？营业时间是几点？",
+   "骨盆调理多少钱？营业时间是几点？我想预约","骨盆调理多少钱？营业时间是几点？怎么样做？",
+   "How much is Pelvic Care? opening hours? I had surgery yesterday",
+   "How much is Pelvic Care deposit? Opening hours?"]){
+   assert.equal(business.splitPriceBusinessQuestion(q,scope),null,q);
+ }
+ for(const q of ["营业时间是几点？明天几点可以预约？","骨盆调理多少钱？营业时间是几点？我想预约",
+   "What are your opening hours? Can I book tomorrow?","Waktu operasi? Nak buat temujanji esok?"]){
+   assert.equal(appointment.schedulingEvidence(q,"2026-12-30"),true,q);
+ }
+ assert.equal(appointment.schedulingEvidence("营业时间是几点？","2026-12-30"),false);
+ assert.equal(appointment.schedulingEvidence("几点可以预约？","2026-12-30"),true);
+});
