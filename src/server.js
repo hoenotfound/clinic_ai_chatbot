@@ -4075,7 +4075,8 @@ async function processIncomingMessage(
         }
       }
       let reviewPrice=null,reviewPriceAuthority=null;
-      const fullCourseReview=require("./utils/repeatVisitPriceReply").fullCoursePriceQuestion(text);
+      const fullCourseReview=naturalReplyAuthority&&category==="information"&&
+        require("./utils/repeatVisitPriceReply").fullCoursePriceQuestion(text);
       if(!knownPriceReview&&category==="information"&&recordedReview?.ai_review_id&&naturalReplyAuthority&&aiPricingEnabled&&
          !keywordReason&&!urgentSafety&&!marketingStopQuestion&&!bookingReady&&!languageReviewRequired&&
          !aftercarePlan&&!acceptedStaffOffer&&!staffPriceConflict&&!rm68ClinicalConcern&&

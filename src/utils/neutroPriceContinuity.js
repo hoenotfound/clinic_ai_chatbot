@@ -61,7 +61,8 @@ function deliveredFacialMenuChoice({history,shared,services,serviceAliases,now})
     if(t.role!=="user")return null;
     const face=/^(?:脸(?:部)?轮廓|臉(?:部)?輪廓|脸型|臉型|脸型轮廓|臉型輪廓)[ ?？。!！]*$/u.test(q);
     const both=/^(?:都有|两(?:个|项|種|种)都有|兩(?:個|項|種)都有|都想了解|both)[ ?？。!！]*$/iu.test(q);
-    if(!face&&!both){if(!admin(q))return null;continue;}
+    // A named treatment is never just a location or other administrative answer.
+    if(!face&&!both){if(names(t).length||!admin(q))return null;continue;}
     const menu=recent[i-1],copy=pricingMessageText(menu);
     if(menu.role!=="assistant"||!menu.pricingDeliveredBotMessage||menu.verifiedOutboundImageUrl||
        !/3\s*d.{0,60}(?:脸型|臉型|轮廓|輪廓|大小脸|大小臉)/iu.test(copy)||
@@ -69,7 +70,9 @@ function deliveredFacialMenuChoice({history,shared,services,serviceAliases,now})
     const confirmation=recent[i+1];
     if(confirmation?.role!=="assistant"||!confirmation.pricingDeliveredBotMessage)return null;
     const selected=names(confirmation);
-    if(face&&selected.includes(facial)&&!selected.includes(combo)&&!selected.includes("9D 逆龄抗衰"))return facial;
+    if(face&&selected.includes(facial)&&selected.every(n=>n===facial||n==="1对1体态评估")&&
+       recent.slice(i+2,-1).every(turn=>turn.role!=="assistant"||
+         names(turn).every(n=>n===facial||n==="1对1体态评估")))return facial;
     if(both&&(selected.includes(combo)||selected.includes(facial)&&selected.includes("9D 逆龄抗衰")))return combo;
     return null;
   }
@@ -164,7 +167,8 @@ function matchesTrialCaption(value,p){
     .some(caption=>typeof caption==="string"&&clean(caption)===copy);
 }
 function matchingTrialImage(turn,p){
-  if(!p||!turn?.pricingDeliveredStaffImage||!isVerifiedStaffTurn(turn))return false;
+  if(!p||!turn?.pricingDeliveredStaffImage||!isVerifiedStaffTurn(turn)||
+    (turn.verifiedOutboundImageUrl&&turn.verifiedOutboundImageUrl!==p.imageUrl))return false;
   return matchesTrialCaption(pricingMessageText(turn).replace(/^\[Verified STAFF message\]\s*/u,""),p);
 }
 

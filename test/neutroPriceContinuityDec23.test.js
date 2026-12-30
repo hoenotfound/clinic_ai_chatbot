@@ -266,3 +266,76 @@ test("full-course unit quote is only sent from an existing information review an
    assert.equal(blocked.reviewPrice,null);
  }
 });
+
+test("facial menu recovery cannot swallow a customer treatment switch as logistics",()=>{
+ const menu=bot("3D 小颜术针对脸型轮廓，9D 逆龄抗衰");
+ for(const change of ["我是想做骨盆调理的","我想了解骨盆调理","我是想做脉冲波调理的"]){
+   const a=input("想了解",menu,"脸部轮廓",bot("3D 小颜术适合脸部轮廓"),change,bot("好的"),"价格是多少");
+   const quote=resolveEngagedSingleServicePrice(a);
+   assert.notEqual(quote?.treatment,face,change);
+   assert.notEqual(quote?.treatment,combo,change);
+ }
+ const a=input("想了解",menu,"脸部轮廓",bot("3D 小颜术适合脸部轮廓"),"我是sarawak的",bot("建议您做9D 逆龄抗衰"),"价格是多少");
+ assert.notEqual(resolveEngagedSingleServicePrice(a)?.treatment,face);
+});
+
+const approvedPulseInput=(...rows)=>{
+ const a=input(...rows);
+ a.services=a.services.map(s=>s.name===pulse?{...s,priceRange:"Normal price RM688 per session; promotional amount from active promotions"}:s);
+ return a;
+};
+const verifiedPulseCard={...bot("[Verified STAFF message] "+trial.caption),pricingStaffAuthored:true,pricingDeliveredStaffImage:true,verifiedOutboundImageUrl:trial.imageUrl};
+
+test("verified first-trial staff card is context, not a conflicting regular rate",()=>{
+ const {selectedSpecialPriceCurrent}=require("../src/utils/reactivePricingAuthority");
+ for(const [language,q] of [["zh","正常价格多少钱"],["zh","脉冲波调理的正常价格多少钱"],["en","What is the regular price for Pulse Wave?"],["ms","Berapa harga biasa?"]]){
+   const a=approvedPulseInput("我对脉冲波调理有兴趣",verifiedPulseCard,q);
+   const quote=resolveRegularPriceReply({...a,language});
+   assert.equal(quote?.mode,"regular_quote",q);
+   assert.equal(quote.treatment,pulse);
+   assert.match(quote.reply,/RM688/);
+   assert.doesNotMatch(quote.reply,/RM388/);
+   assert.equal(selectedSpecialPriceCurrent({...a,language,authority:{kind:"subsequent",decision:quote}}),true);
+   for(const card of [{...verifiedPulseCard,content:verifiedPulseCard.content.replace("RM388","RM288")},
+     {...verifiedPulseCard,pricingDeliveredStaffImage:false},
+     {...verifiedPulseCard,verifiedOutboundImageUrl:"https://example.test/other"}]){
+     const changed={...a,conversationHistory:a.conversationHistory.map((t,i)=>i===1?{...t,...card}:t)};
+     assert.notEqual(resolveRegularPriceReply({...changed,language})?.mode,"regular_quote");
+     assert.equal(selectedSpecialPriceCurrent({...changed,language,authority:{kind:"subsequent",decision:quote}}),false);
+   }
+   assert.notEqual(resolveRegularPriceReply({...a,staffPriceConflict:true,language})?.mode,"regular_quote");
+ }
+ const conflict=approvedPulseInput("我对脉冲波调理有兴趣",verifiedPulseCard,
+   {...bot("[Verified STAFF message] 脉冲波调理正常价格 RM588"),pricingStaffAuthored:true},"脉冲波调理的正常价格多少钱");
+ assert.equal(resolveRegularPriceReply(conflict)?.mode,"information_review");
+});
+
+test("full-course unit quote supports all three languages and is invalidated by a treatment switch",()=>{
+ const {selectedSpecialPriceCurrent}=require("../src/utils/reactivePricingAuthority");
+ const {fullCoursePriceQuestion}=require("../src/utils/repeatVisitPriceReply");
+ const {hasExplicitPriceRequest}=require("../src/utils/customerEnquiryEvidence");
+ for(const [language,q] of [["zh","脉冲波整个疗程配套多少钱"],["zh","如果是平时整个疗程配套多少钱"],
+   ["en","How much is the full course?"],["en","What is the price of the full Pulse Wave course?"],
+   ["ms","Berapa harga pakej penuh?"],["ms","Berapa harga pakej lengkap untuk pulse wave?"]]){
+   assert.equal(fullCoursePriceQuestion(q),true,q);
+   assert.equal(hasExplicitPriceRequest(q),true,q);
+   const a=approvedPulseInput("我对脉冲波调理有兴趣",verifiedPulseCard,"全身吧",bot("脉冲波调理属于全身护理"),q);
+   const quote=resolveRegularPriceReply({...a,language});
+   assert.equal(quote?.mode,"regular_quote",q);
+   assert.equal(quote.coursePricePending,true);
+   assert.match(quote.reply,/RM688/);
+   assert.doesNotMatch(quote.reply,/RM388/);
+   assert.equal(selectedSpecialPriceCurrent({...a,language,authority:{kind:"subsequent",decision:quote}}),true);
+   for(const copy of ["建议您做骨盆调理","I suggest Pelvic Care","建议您做9D 逆龄抗衰"]){
+     const changed={...a,conversationHistory:a.conversationHistory.map((t,i)=>i===3?{...t,content:copy}:t)};
+     assert.equal(resolveRegularPriceReply({...changed,language}),null,copy);
+     assert.equal(selectedSpecialPriceCurrent({...changed,language,authority:{kind:"subsequent",decision:quote}}),false,copy);
+   }
+ }
+ for(const q of ["How much time is the full course?","How much is the full course for pelvic treatment?","Berapa lama pakej penuh?","整个疗程多久","不要整个疗程配套多少钱","How much is the full course? I am pregnant"]){
+   assert.equal(fullCoursePriceQuestion(q),false,q);
+ }
+ const conflict=approvedPulseInput({...bot("[Verified STAFF message] 脉冲波调理正常价格 RM588"),pricingStaffAuthored:true},
+   "我对脉冲波调理有兴趣",verifiedPulseCard,"How much is the full course?");
+ assert.equal(resolveRegularPriceReply(conflict),null);
+});

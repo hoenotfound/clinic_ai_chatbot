@@ -48,7 +48,26 @@ function configuredRegularRate(service) {
 // price only, after a fresh customer selection and the matching delivered
 // trial card. This is a regular text quote, never a package or media quote.
 function fullCoursePriceQuestion(text){
-  return /^(?:请问|請問)?\s*(?:(?:如果|那|那么|那麼)(?:是)?)?\s*(?:平时|平時|正常|普通)?\s*(?:整个|整個|完整|全套)(?:疗程|療程)(?:配套|套餐)?(?:的)?\s*(?:多少(?:钱|錢)|价钱多少|價格多少|价格多少|收费多少|收費多少)[?？。!！\s]*$/u.test(String(text||"").normalize("NFKC").trim());
+  const value=String(text||"").normalize("NFKC").trim();
+  return /^(?:请问|請問)?\s*(?:(?:如果|那|那么|那麼)(?:是)?)?\s*(?:平时|平時|正常|普通)?\s*(?:(?:脉冲波|脈衝波|脉冲能量波|脈衝能量波)(?:调理|調理|护理|護理)?(?:的)?\s*)?(?:整个|整個|完整|全套)(?:疗程|療程)(?:配套|套餐)?(?:的)?\s*(?:多少(?:钱|錢)|价钱多少|價格多少|价格多少|收费多少|收費多少)[?？。!！\s]*$/u.test(value)||
+    /^(?:please\s+)?(?:how\s+much\s+(?:is|does)\s+|what(?:'s| is)\s+(?:the\s+)?(?:total\s+)?(?:price|cost)\s+(?:of|for)\s+)(?:the\s+|a\s+)?(?:full|complete|whole)\s+(?:pulse\s+wave\s+)?(?:course|treatment\s+package|package)(?:\s+(?:for|of)\s+pulse\s+wave)?(?:\s+cost)?[?!.\s]*$/iu.test(value)||
+    /^(?:boleh\s+tahu\s+)?berapa\s+(?:harga|kos|caj)\s+(?:pakej|kursus|rawatan)\s+(?:penuh|lengkap|keseluruhan)(?:\s+(?:untuk\s+)?(?:pulse\s+wave|gelombang\s+denyutan))?[?!.\s]*$/iu.test(value);
+}
+function conflictingRegularStaffPrice({conversationHistory,service,candidates,rate,trial,now}){
+  const {scanMyrAmounts}=require("./myrAmountClaims");
+  const {matchingTrialImage}=require("./neutroPriceContinuity");
+  const amount=Number(rate.slice(2));
+  for(const turn of conversationHistory){
+    if(!isVerifiedStaffTurn(turn)||!Number.isFinite(turn.pricingCreatedAtMs)||
+      now-turn.pricingCreatedAtMs<0||now-turn.pricingCreatedAtMs>24*3600000)continue;
+    // Exempt only the verified, matching first-trial card for Pulse Wave.
+    if(service.name==="脉冲波调理"&&configuredRegularRate(service)&&matchingTrialImage(turn,trial))continue;
+    const copy=pricingMessageText(turn);
+    const mentioned=findServicesInText(copy,candidates);
+    if(mentioned.length&&!mentioned.includes(service.name))continue;
+    if(scanMyrAmounts(copy).some(m=>m.amount!==amount))return true;
+  }
+  return false;
 }
 function pulseCourseRegularReply({customerText,conversationHistory,services,serviceAliases,promotions,staffPriceConflict,language,now}){
   if(!fullCoursePriceQuestion(customerText)||staffPriceConflict||hasClinicalMediaRisk(customerText))return null;
@@ -60,6 +79,9 @@ function pulseCourseRegularReply({customerText,conversationHistory,services,serv
   const trial=pulseTrial(promotions,now);
   if(!rate||!trial)return null;
   const candidates=serviceCandidates(services,serviceAliases);
+  const treatmentNames=text=>[...new Set(findServicesInText(text,candidates))].filter(n=>!NON_TREATMENT_ANCHOR_PATTERN.test(n));
+  if(treatmentNames(customerText).some(n=>n!==service.name)||
+     conflictingRegularStaffPrice({conversationHistory:turns,service,candidates,rate,trial,now}))return null;
   let start=turns.length, newer=now+60000;
   while(start>0){
     const at=turns[start-1]?.pricingCreatedAtMs;
@@ -90,7 +112,7 @@ function pulseCourseRegularReply({customerText,conversationHistory,services,serv
     if(isVerifiedStaffTurn(t))return !matching(t);
     if(t.role!=="assistant")return false;
     const copy=pricingMessageText(t);
-    return !t.pricingDeliveredBotMessage||
+    return !t.pricingDeliveredBotMessage||treatmentNames(copy).some(n=>n!==service.name)||
       /(?:RM|MYR)\s*\d/iu.test(copy)||
       /(?:另外|其他|独立|另一个|还有|也有|配套|套餐).{0,30}(?:疗程|療程|调理|調理|护理|護理)/iu.test(copy);
   }))return null;
@@ -110,9 +132,13 @@ function resolveRegularPriceReply({customerText,conversationHistory=[],services=
   if(!isExplicitNormalPriceQuestion(customerText)||hasClinicalMediaRisk(customerText))return null;
   // The exact trial caption names a complimentary moxa gift. It does not
   // change the customer-selected treatment into a second paid service.
-  const {pulseTrial,matchesTrialCaption}=require("./neutroPriceContinuity");
+  const {pulseTrial,matchesTrialCaption,matchingTrialImage}=require("./neutroPriceContinuity");
   const trial=pulseTrial(promotions,now);
   const history=trial?conversationHistory.map(t=>{
+    // Project the exact verified staff trial card into context evidence only.
+    // Do not change actual ownership or the original history used for conflicts.
+    if(configuredRegularRate(services.find(s=>s.name==="脉冲波调理"))&&matchingTrialImage(t,trial))
+      return {role:"assistant",pricingCreatedAtMs:t.pricingCreatedAtMs,pricingDeliveredBotMessage:true,content:"脉冲波调理 First Trial RM"+trial.pricing.offer};
     if(t.role!=="assistant"||!t.pricingDeliveredBotMessage||isVerifiedStaffTurn(t))return t;
     const copy=pricingMessageText(t).trim();
     if(matchesTrialCaption(copy,trial))return {...t,pricingCreatedAtMs:t.pricingCreatedAtMs,content:"脉冲波调理 First Trial RM"+trial.pricing.offer};
@@ -142,21 +168,7 @@ function resolveRegularPriceReply({customerText,conversationHistory=[],services=
   }
   // A recent human quote for this same treatment is authoritative evidence
   // of a potential conflict even if the model marked "subsequent_session".
-  if(rate){
-    const {scanMyrAmounts}=require("./myrAmountClaims");
-    const amount=Number(rate.slice(2));
-    for(const turn of conversationHistory){
-      if(!isVerifiedStaffTurn(turn)||!Number.isFinite(turn.pricingCreatedAtMs)||
-        now-turn.pricingCreatedAtMs<0||now-turn.pricingCreatedAtMs>24*3600000)continue;
-      const copy=pricingMessageText(turn);
-      const mentioned=findServicesInText(copy,candidates);
-      if(mentioned.length&&!mentioned.includes(treatment))continue;
-      const amounts=scanMyrAmounts(copy);
-      if(amounts.some(m=>m.amount!==amount)){
-        rate=null;break;
-      }
-    }
-  }
+  if(rate&&conflictingRegularStaffPrice({conversationHistory,service,candidates,rate,trial,now}))rate=null;
   const locale=String(language).slice(0,2).toLowerCase();
   if(!rate) return {treatment,mode:"information_review",
     reply:locale==="en"?"The regular price needs to be confirmed by our clinic team first 😊":
