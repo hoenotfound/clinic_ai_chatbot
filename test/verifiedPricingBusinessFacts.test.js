@@ -541,7 +541,9 @@ test("approved named treatment uses the same business facts without new intent a
  const scope={approvedTreatment:"骨盆调理",services,serviceAliases};
  for(const q of ["骨盆调理多少钱？营业时间是几点？","骨盆调理的价格是多少？营业时间是几点？",
    "How much is Pelvic Care? What are your opening hours?","Price of Pelvic Care? Opening hours?",
-   "Berapa harga Pelvic Care? Waktu operasi?","骨盆调理多少钱？营业时间是几点？地址？"]){
+   "Berapa harga Pelvic Care? Waktu operasi?","骨盆调理多少钱？营业时间是几点？地址？",
+   "请问，骨盆调理多少钱呀？营业时间是几点到几点？谢谢","Hi, Pelvic Care how much ya? Opening hours? Thanks",
+   "How much is Pelvic Care? Opening hours? Friday"]){
    assert.equal(business.splitPriceBusinessQuestion(q),null,q);
    assert.ok(business.splitPriceBusinessQuestion(q,scope)?.hoursText,q);
    assert.equal(appointment.schedulingEvidence(q,"2026-12-30"),false,q);
@@ -559,4 +561,47 @@ test("approved named treatment uses the same business facts without new intent a
  }
  assert.equal(appointment.schedulingEvidence("营业时间是几点？","2026-12-30"),false);
  assert.equal(appointment.schedulingEvidence("几点可以预约？","2026-12-30"),true);
+});
+
+test("day-qualified hours never manufacture appointment evidence",()=>{
+ const b=require("../src/utils/verifiedPricingBusinessFacts"),a=require("../src/utils/appointmentHoursGuard");
+ const hours={weekly:{monday:null,tuesday:{open:"10:00",close:"20:00"},wednesday:{open:"10:00",close:"20:00"},thursday:{open:"10:00",close:"20:00"},friday:{open:"10:00",close:"20:00"},saturday:{open:"10:00",close:"18:00"},sunday:{open:"10:00",close:"18:00"}}};
+ const context=customerText=>a.buildAppointmentTurnContext({customerText,hours,receivedAt:"2026-12-30T02:30:00Z"});
+ for(const q of ["Opening hours? Friday","Opening hours? Monday","Business hours? tomorrow","Waktu operasi? Jumaat","营业时间是几点？星期五","Open on Sunday?","星期天营业吗？","Opening hours? Friday at 3pm"]){
+   assert.equal(a.appointmentTurnFacts(context(q)),null,q);
+   if(q!=="Opening hours? Friday at 3pm")assert.ok(b.confirmedBusinessHoursAnswer({customerText:q,hours}),q);
+ }
+ for(const q of ["Opening hours? Can I book Friday?","营业时间是几点？明天几点可以预约？","Waktu operasi? Nak buat temujanji esok?","Friday"]){
+   assert.equal(a.schedulingEvidence(q,"2026-12-30"),true,q);
+   assert.ok(a.appointmentTurnFacts(context(q)),q);
+ }
+});
+
+test("natural weekly schedule wording verifies the actual configured day/time map",()=>{
+ const b=require("../src/utils/verifiedPricingBusinessFacts");
+ const hours={weekly:{monday:null,tuesday:{open:"10:00",close:"20:00"},wednesday:{open:"10:00",close:"20:00"},thursday:{open:"10:00",close:"20:00"},friday:{open:"10:00",close:"20:00"},saturday:{open:"10:00",close:"18:00"},sunday:{open:"10:00",close:"18:00"}}};
+ const drafts=[
+  ["en","We’re open Tuesday to Friday from 10am to 8pm, and Saturday and Sunday from 10am to 6pm. We're closed on Mondays.","8pm","9pm"],
+  ["zh","我们星期二到星期五早上10点到晚上8点，星期六和日早上10点到下午6点，星期一休息哦😊","晚上8点","晚上9点"],
+  ["ms","Kami buka Selasa hingga Jumaat dari 10am hingga 8pm, Sabtu dan Ahad dari 10am hingga 6pm. Isnin tutup.","8pm","9pm"]
+ ];
+ for(const [language,draft,clock,wrong] of drafts){
+  const facts=b.confirmedBusinessHoursAnswer({customerText:"Opening hours?",hours,language});
+  const valid=value=>b.verifyBusinessHoursDraft(value,facts,{allowNeutralCourtesy:true});
+  assert.equal(valid(draft),true,language);
+  assert.equal(valid(draft.replace(clock,wrong)),false);
+  for(const extra of [" RM100"," except public holidays"," Sunday: Closed"," guaranteed availability"," 星期一也营业"," Isnin buka"]){
+    assert.equal(valid(draft+extra),false,extra);
+  }
+  assert.equal(valid(draft+draft),false);
+ }
+ const facts=b.confirmedBusinessHoursAnswer({customerText:"Opening hours?",hours,language:"en"});
+ const valid=value=>b.verifyBusinessHoursDraft(value,facts,{allowNeutralCourtesy:true});
+ assert.equal(valid("Closed on Monday. Open Saturday to Sunday 10am to 6pm. Open Tuesday to Friday 10am to 8pm."),true);
+ for(const bad of ["Open Tuesday to Friday 10am to 8pm. Open Saturday 10am to 6pm. Closed Monday.",
+   "Open Tuesday to Friday 10am to 8pm. Open Saturday to Sunday 10am to 6pm. Monday: Closed. Friday: Closed.",
+   "Open Tuesday to Friday 10am to 8pm. Open Saturday to Sunday 10am to 6pm. Monday: Closed except holidays.",
+   "Open Tuesday to Friday 10am to 8pm. Open Saturday to Sunday 10am to 6pm. Monday: Closed. Book now."]){
+  assert.equal(valid(bad),false,bad);
+ }
 });
