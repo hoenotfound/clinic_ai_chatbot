@@ -337,13 +337,20 @@ test("two-treatment decisions are audited as approved text-only and never select
   const fs = require("node:fs");
   const path = require("node:path");
   const source=fs.readFileSync(path.join(__dirname,"../src/server.js"),"utf8");
-  assert.match(source,/approved: Boolean\(approvedPricingDecision \|\| twoTreatmentQuote \|\|/u);
-  assert.match(source,/approvalReason: twoTreatmentQuote \? "two_treatments_verified_text_only"/u);
-  assert.match(source,/twoTreatmentQuote\?\.source \|\| approvedPricingDecision\?\.source/u);
+  assert.match(source,/approved: selected\?selectedKnownPrice:Boolean\(approvedPricingDecision \|\| twoTreatmentQuote \|\|/u);
+  assert.match(source,/selectedKind==="two_treatments"\?"two_treatments_verified_text_only"/u);
+  assert.match(source,/selectedDecision\?\.source/u);
+  const {selectReactivePricingAuthority}=require("../src/utils/reactivePricingAuthority");
+  const {finalizePricingMediaAuthority}=require("../src/utils/finalPricingMediaAuthority");
+  const twoTreatmentQuote={source:"verified_two_separate_treatments",prices:[]};
+  const authority=selectReactivePricingAuthority({twoTreatmentQuote,approvedDecision:{type:"price",prices:[{name:"Main offer",price:"RM488"}]}});
+  assert.equal(authority.kind,"two_treatments");
+  assert.equal(finalizePricingMediaAuthority({replyAuthority:authority,authorityRequired:true,twoTreatmentQuote}).reason,"two_treatments_text_only");
   assert.ok(source.includes('verifiedSubsequentTrialService: finalPricingPlan.verifiedSubsequentTrialService'));
   assert.ok(source.includes('const promoBundle = finalPricingPlan.reason ? null'));
-  assert.match(source,/replyStatus: replyStatusOverride \|\| \(sendOutcome\.sendResult\.cancelled \? "cancelled_before_send"\s*:\s*!sendOutcome\.sendResult\.success \? "text_not_accepted"\s*:\s*twoTreatmentQuote \? "verified_two_treatment_prices_quoted"/u);
-  assert.match(source,/if \(sendOutcome\.sendResult\.cancelled\) \{\s*recordPricingStage\(null,"cancelled_before_send"\);/u);
+  assert.match(source,/replyStatus: replyStatusOverride \|\| \(sendOutcome\.sendResult\.cancelled \? "cancelled_before_send"\s*:\s*!sendOutcome\.sendResult\.success \? "text_not_accepted"/u);
+  assert.match(source,/selectedKind==="two_treatments"\?"verified_two_treatment_prices_quoted"/u);
+  assert.match(source,/if \(sendOutcome\.sendResult\.cancelled\) \{\s*if\(latePriceFactsChanged\)\{\s*await holdChangedPrice\(\);\s*return \{wasFirstMessage,keywordReason\};\s*\}\s*recordPricingStage\(null,"cancelled_before_send"\);/u);
 });
 
 

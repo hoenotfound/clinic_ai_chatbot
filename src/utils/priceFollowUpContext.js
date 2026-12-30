@@ -67,6 +67,17 @@ function pricingMessageText(message) {
   return parts.map(p => p.text).join("\n");
 }
 
+// A saved inbound anchors conversation freshness, not promotional validity.
+// Only an exact current customer turn may use a persisted arrival timestamp.
+function pricingContextAt({customerText,conversationHistory=[],inboundAt=null,now=Date.now()}={}){
+  if(inboundAt==null)return now;
+  const received=new Date(inboundAt).getTime(),last=conversationHistory?.at(-1);
+  if(!Number.isFinite(received)||!Number.isFinite(now)||received>now+60000||
+    last?.role!=="user"||pricingMessageText(last).trim()!==String(customerText||"").trim()||
+    !Number.isFinite(last.pricingCreatedAtMs)||Math.abs(received-last.pricingCreatedAtMs)>60000)return null;
+  return received;
+}
+
 function isVerifiedStaffTurn(turn) {
   return turn?.role === "assistant" && (
     turn.pricingStaffAuthored === true ||
@@ -603,7 +614,7 @@ function resolveVerifiedPriceFollowUpService({
 
 module.exports = {
   isContextualPriceReference, isContinuedTreatmentPriceQuestion,
-  pricingMessageText, isVerifiedStaffTurn, isRecentPricingThread,
+  pricingMessageText, pricingContextAt, isVerifiedStaffTurn, isRecentPricingThread,
   assistantIntroducesCompetingPaidService, isVerifiedRoutineAssessmentStep, isNamedRoutineAssessmentStep, isSeparateAssessmentOffer, isVerifiedSameServiceStaffBridge,
   resolveContinuedTreatmentPriceService, resolveVerifiedPriceFollowUpService,
   resolveRecentFirstTreatmentPriceService, resolveBookingResponsePriceService,

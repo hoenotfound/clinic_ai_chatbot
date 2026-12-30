@@ -6,10 +6,10 @@
 const { hasExplicitPriceRequest } = require("./customerEnquiryEvidence");
 const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 const { getActivePromotions, getPricePromotionBundle } = require("./activePromotion");
-const { verifiedPricesForService, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer } = require("./verifiedPriceReply");
+const { verifiedPricesForService, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, verifiedComboDurationMinutes, asksComboDuration, asksComboScheduling, comboTimingAnswers, separateDurationQuestion } = require("./verifiedPriceReply");
 const {hasMyrAmount}=require("./myrAmountClaims");
 const {comboDraftMatches}=require("./verifiedSpecialReply");
-const { isVerifiedStaffTurn } = require("./priceFollowUpContext");
+const { isVerifiedStaffTurn, pricingContextAt, pricingMessageText, isRecentPricingThread } = require("./priceFollowUpContext");
 const { serviceCandidates, findServicesInText } = require("./conversationPromptContext");
 
 const COMBO_SERVICE = "3D + 9D 组合";
@@ -49,6 +49,46 @@ function safeRecentSession(session, customerText, now) {
   return recent;
 }
 
+// A fresh, explicit joint-price question can follow a verified staff
+// message about opening/booking hours or the exact currently active shared
+// campaign image. Never carry over staff commercial terms or staff ownership.
+function matchesDeliveredSharedCampaignImage(turn,promotions,now){
+  const shared=verifiedSharedFacialOffer(promotions,now);
+  if(!shared||!isVerifiedStaffTurn(turn)||turn.pricingDeliveredStaffImage!==true||
+    turn.pricingBusinessAppPlaceholder===true||
+    (turn.verifiedOutboundImageUrl&&turn.verifiedOutboundImageUrl!==shared.imageUrl))return false;
+  const active=getActivePromotions(promotions,new Date(now)).find(p=>p.linkedService===COMBO_SERVICE&&p.sharedOfferKey===shared.key);
+  const copy=pricingMessageText(turn).replace(/^\[Verified STAFF message\]\s*/u,"").trim();
+  return Boolean(copy&&[active?.caption,...Object.values(active?.mediaTranslations||{}).map(x=>x?.caption||x)]
+    .some(c=>typeof c==="string"&&c.trim()===copy));
+}
+function directSharedSession(history,current,contextAt,now,promotions){
+  const shared=verifiedSharedFacialOffer(promotions,now);
+  const named=named3D9D(current);
+  if(!shared||!named.face||!named.firming||!JOINT_INTENT.test(current)||SEPARATE_INTENT.test(current)||
+     !Number.isFinite(contextAt)||!Array.isArray(history)||history.at(-1)?.role!=="user"||
+     pricingMessageText(history.at(-1)).trim()!==current)return null;
+  let start=history.length;
+  while(start>0&&Number.isFinite(history[start-1].pricingCreatedAtMs)&&history[start-1].pricingCreatedAtMs>=contextAt-24*3600000)start--;
+  if(start>0&&!Number.isFinite(history[start-1].pricingCreatedAtMs))return null;
+  const recent=history.slice(start);
+  if(!isRecentPricingThread(recent,0,contextAt)||
+     !recent.some(t=>matchesDeliveredSharedCampaignImage(t,promotions,now)))return null;
+  for(const t of recent){
+    const copy=pricingMessageText(t).replace(/^\[Verified STAFF message\]\s*/u,"").trim();
+    // Delivered bot safety disclaimers are not customer disclosures.
+    if((t.role==="user"||isVerifiedStaffTurn(t))&&
+       (hasClinicalMediaRisk(copy)||REJECT.test(copy)||NO_COMBO.test(copy)||NO_INDIVIDUAL.test(copy)))return null;
+    if(!isVerifiedStaffTurn(t))continue;
+    if(t.pricingBusinessAppPlaceholder===true)return null;
+    const sameImage=matchesDeliveredSharedCampaignImage(t,promotions,now);
+    const admin=t.pricingVerifiedStaffText===true&&!t.verifiedOutboundImageUrl&&
+      /^(?:我们有开(?:哦|的|呢)?[，, ]*只休息星期一|你想安排几时呢|你想安排什么时候呢|你(?:哪天|几时)方便)[ ?？。!！😊]*$/u.test(copy);
+    if(!sameImage&&!admin)return null;
+  }
+  return recent;
+}
+
 function verifiedComboOffer(promotions, now, current, session) {
   const matches = getActivePromotions(promotions, new Date(now))
     .filter(item => item?.linkedService === COMBO_SERVICE && item?.sendOnPriceQuery === true);
@@ -71,15 +111,18 @@ function verifiedComboOffer(promotions, now, current, session) {
 // An explicit joint-package price question, by contrast, gets the verified
 // combo price alone and never silently adds two standalone prices.
 function resolveNeutroComboOfferReply({
-  customerText, session = [], promotions = [], services = [], serviceAliases = [],
-  language = "zh", verifiedIndividualQuote = false, now = Date.now(),
+  customerText, session = [], conversationHistory = [], promotions = [], services = [], serviceAliases = [],
+  language = "zh", verifiedIndividualQuote = false, now = Date.now(), inboundAt = null,
 } = {}) {
   const current = String(customerText || "").trim();
   if (!current || !hasExplicitPriceRequest(current) || ADMIN_PRICE.test(current) ||
       BROAD.test(current) || NO_COMBO.test(current) || NO_INDIVIDUAL.test(current) ||
       REJECT.test(current) ||
       hasClinicalMediaRisk(current)) return null;
-  const turns = safeRecentSession(session, current, now);
+  const raw=session?.length?session:conversationHistory;
+  const contextAt=pricingContextAt({customerText:current,conversationHistory:raw,inboundAt,now});
+  const turns = safeRecentSession(session, current, contextAt)||
+    directSharedSession(raw,current,contextAt,now,promotions);
   if (!turns) return null;
 
   const currentNames = named3D9D(current);
@@ -111,8 +154,11 @@ function resolveNeutroComboOfferReply({
     const shared = verifiedSharedFacialOffer(promotions, now);
     if (!shared || !jointlyNamed || SEPARATE_INTENT.test(current)) return null;
     const durationRequired=Boolean(shared.durationMinutes&&asksComboDuration(current)&&!separateDurationQuestion(current));
-    return {...offer, mode:"direct", mediaAllowed:true, sharedOfferKey:shared.key,
+    const timingConfirmationRequired=asksComboScheduling(current)&&!separateDurationQuestion(current);
+    return {...offer, mode:"direct", mediaAllowed:!turns.some(isVerifiedStaffTurn), sharedOfferKey:shared.key,
       ...(durationRequired?{durationRequired:true,durationMinutes:shared.durationMinutes}:{}),
+      ...(timingConfirmationRequired?{timingConfirmationRequired:true}:{}),
+      ...(!shared.durationMinutes&&asksComboDuration(current)&&!separateDurationQuestion(current)?{durationConfirmationRequired:true}:{}),
       reply:sharedFacialOfferReply(shared,language,current)};
   }
 
@@ -152,7 +198,12 @@ function resolveNeutroComboOfferReply({
       : locale.startsWith("en")
         ? `The current 3D + 9D combination offer is ${offer.price}${gift} 😊 Our practitioner will assess whether both treatments are suitable.`
         : `3D + 9D 组合目前的体验优惠是 ${offer.price}${gift} 😊 是否适合一起安排，还是需要先让中医师评估哦。`;
-    return { ...offer, mode: "direct", mediaAllowed:true, reply };
+    const timing=comboTimingAnswers(offer,language,current);
+    return { ...offer, mode: "direct", mediaAllowed:true,
+      ...(timing.length&&offer.durationMinutes?{durationRequired:true}:{}),
+      ...(timing.length&&!offer.durationMinutes?{durationConfirmationRequired:true}:{}),
+      ...(timing.length&&asksComboScheduling(current)?{timingConfirmationRequired:true}:{}),
+      reply:[reply,...timing].join("\n\n") };
   }
 
   const userTurns = turns.filter(turn => turn.role === "user");
@@ -181,7 +232,7 @@ function resolveNeutroComboOfferReply({
 // be inferred from the two standalone services.
 function resolveContextualNeutroComboQuestion({
  customerText,history=[],services=[],serviceAliases=[],promotions=[],
- language="zh",now=Date.now(),
+ language="zh",now=Date.now(),inboundAt=null,
 }={}){
  const current=String(customerText||"").trim();
  if(!current||current.length>150||!hasExplicitPriceRequest(current)||
@@ -189,18 +240,20 @@ function resolveContextualNeutroComboQuestion({
    !asksComboDuration(current)||separateDurationQuestion(current)||
    REJECT.test(current)||NO_COMBO.test(current)||hasClinicalMediaRisk(current)||
    !Array.isArray(history)||history.length<3)return null;
+ const contextAt=pricingContextAt({customerText:current,conversationHistory:history,inboundAt,now});
+ if(!Number.isFinite(contextAt))return null;
  const last=history.at(-1);
  if(last?.role!=="user"||String(last.content||"").trim()!==current ||
    !Number.isFinite(last.pricingCreatedAtMs) ||
-   Math.abs(last.pricingCreatedAtMs-now)>5*60_000)return null;
+   Math.abs(last.pricingCreatedAtMs-contextAt)>5*60_000)return null;
  const named=findServicesInText(current,serviceCandidates(services,serviceAliases));
  if(named.some(n=>!INDIVIDUAL_SERVICES.has(n)&&n!==COMBO_SERVICE))return null;
  const prior=history.slice(0,-1).filter(t=>t?.role==="assistant"&&
    Number.isFinite(t.pricingCreatedAtMs)&&
-   t.pricingCreatedAtMs<=now&&t.pricingCreatedAtMs>=now-24*3600_000);
+   t.pricingCreatedAtMs<=contextAt&&t.pricingCreatedAtMs>=contextAt-24*3600_000);
  const compared=prior.some(t=>/3\s*d/iu.test(String(t.content||""))&&
    /9\s*d/iu.test(String(t.content||"")));
- const current9d=prior.some(t=>t.pricingCreatedAtMs>=now-2*3600_000&&
+ const current9d=prior.some(t=>t.pricingCreatedAtMs>=contextAt-2*3600_000&&
    /9\s*d/iu.test(String(t.content||"")));
  if(!compared||!current9d)return null;
  const offer=verifiedComboOffer(promotions,now,current,history);
@@ -211,8 +264,9 @@ function resolveContextualNeutroComboQuestion({
  if(sharedMarker&&!shared)return null;
  if(!separateDurationQuestion(current)&&offer.durationMinutes){
    const quote=shared?sharedFacialOfferReply(shared,language,current):
-     [sharedFacialOfferReply(offer,language),comboDurationAnswer(offer.durationMinutes,language)].join("\n\n");
-   return {...offer,mode:"contextual",durationRequired:true,reply:quote};
+     sharedFacialOfferReply(offer,language,current);
+   return {...offer,mode:"contextual",durationRequired:true,
+     ...(asksComboScheduling(current)?{timingConfirmationRequired:true}:{}),reply:quote};
  }
  const isMS=/^ms/iu.test(language),isEN=/^en/iu.test(language);
  const reply=isMS
@@ -223,7 +277,9 @@ function resolveContextualNeutroComboQuestion({
       " 😊 The clinic needs to confirm the total combined session duration. Our practitioner will first assess whether both treatments are suitable together."
     : "3D + 9D 组合目前核实的体验优惠是 "+offer.price+
       " 😊 两项一起做的实际总时长还需要请门店确认，不能直接把两项单独护理时间相加。中医师也会先评估是否适合一起安排。";
- return {...offer,mode:"contextual",reply};
+ return {...offer,mode:"contextual",durationConfirmationRequired:true,
+   ...(asksComboScheduling(current)?{timingConfirmationRequired:true}:{}),
+   reply:[reply,...(asksComboScheduling(current)?comboTimingAnswers(offer,language,current).slice(-1):[])].join("\n\n")};
 }
 
 // Media is authorized independently of the model and the reply formatter.
@@ -269,7 +325,7 @@ function resolveNeutroComboMediaPricingDecision({
   };
 }
 
-module.exports = {
+module.exports = { matchesDeliveredSharedCampaignImage,
   resolveNeutroComboOfferReply,
   resolveContextualNeutroComboQuestion,
   resolveNeutroComboMediaPricingDecision,

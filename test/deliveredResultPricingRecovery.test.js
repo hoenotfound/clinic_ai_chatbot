@@ -156,14 +156,14 @@ test("genuine subsequent-session evidence cannot be overwritten by result-image 
 test("actual cancelled send branch records once and never enters optional media",async()=>{
  const vm=require("node:vm"),fs=require("node:fs");
  const source=fs.readFileSync(require.resolve("../src/server.js"),"utf8");
- const start=source.indexOf("    if (sendOutcome.sendResult.cancelled) {\n      recordPricingStage(null,");
+ const start=source.indexOf("    if (sendOutcome.sendResult.cancelled) {\n      if(latePriceFactsChanged)");
  const end=source.indexOf("    // If this turn recovered",start);
  const auditStart=source.indexOf("    var pricingStageRecorded;");
  const auditEnd=source.indexOf("    // No optional promotional",auditStart);
  assert.ok(start>0&&end>start&&auditStart>0&&auditEnd>auditStart);
  const writes=[],a=fixture(),d=resolveDeliveredResultPrice(a);
  const approval=resolveApprovedPricingAssessment({...a,mode:"enabled",aiDecision:d});
- const ctx={sendOutcome:{sendResult:{cancelled:true,success:false}},channel:"whatsapp",from:"test",
+ const ctx={latePriceFactsChanged:false,sendOutcome:{sendResult:{cancelled:true,success:false}},channel:"whatsapp",from:"test",
   wasFirstMessage:false,keywordReason:null,hasCustomerRequestedPriceReply,text:a.customerText,clinicConfig:{aiPricingOfferEnquiriesEnabled:true},
   staleModelPricing:false,priceQuery:true,packageQuery:false,pricingDecision:d,approvedPricingDecision:approval.decision,
   twoTreatmentQuote:null,comboOfferDecision:null,shadowPriceException:null,scopedPackagePrice:null,numberedPricingSelection:null,
@@ -172,6 +172,11 @@ test("actual cancelled send branch records once and never enters optional media"
  await vm.runInNewContext("(async()=>{\n"+source.slice(start,end)+"\nthrow Error('cancelled branch did not return');\n"+source.slice(auditStart,auditEnd)+"\n})()",ctx);
  assert.equal(writes.length,1);assert.equal(writes[0].replyStatus,"cancelled_before_send");
  assert.equal(writes[0].mediaStatus,"skipped");assert.equal(writes[0].mediaReason,"cancelled_before_send");
+ const lateWrites=[];
+ await vm.runInNewContext("(async()=>{\n"+source.slice(start,end)+"\nthrow Error('late price cancellation did not return');\n})()",
+   {...ctx,latePriceFactsChanged:true,holdChangedPrice:async()=>lateWrites.push("held")});
+ assert.deepEqual(lateWrites,["held"]);
+ assert.equal(writes.length,1,"late price cancellation cannot record ordinary cancellation or enter media");
 });
 
 test("delivered photo price context survives a neutral closing and longer verified discussion",()=>{
@@ -219,4 +224,34 @@ test("final wording hold records verified pricing before the send plan exists",a
  assert.equal(writes[0].mediaStatus,"skipped");
  assert.equal(writes[0].mediaReason,"final_non_model_wording_held");
  assert.equal(writes[0].mediaPackagesSelected,0);
+});
+
+test("a mistaken model clinical acknowledgement cannot block a verified hours and price question",async()=>{
+ const source=require("node:fs").readFileSync(require.resolve("../src/server"),"utf8");
+ const start=source.indexOf('    const businessPriceReviewFacts=require("./utils/verifiedPricingBusinessFacts");');
+ const end=source.indexOf("    // This explicit clinic opt-in",start);
+ assert.ok(start>0&&end>start);
+ const a=fixture(),policy=require("../src/utils/aiReviewPolicy");
+ a.customerText=a.conversationHistory.at(-1).content="Operation hours, price ?";
+ const execute=overrides=>require("node:vm").runInNewContext("(async()=>{"+source.slice(start,end)+";return {reviewType,clinicalAcknowledgement};})()",{
+  require:require("node:module").createRequire(require.resolve("../src/server")),aiPricingEnabled:true,flagged:true,reviewRequired:true,reviewType:"clinical",
+  modelPricingIntent:{structured:true,outcome:"review_required",reviewType:"clinical"},languageReviewRequired:false,
+  clinicalAcknowledgement:"The practitioner can check with you.",acceptedStaffOffer:null,contact:{mode:"ai",needs_attention:false},
+  keywordReason:null,urgentSafety:false,marketingStopQuestion:false,bookingReady:false,isActiveSafetyConcern:()=>false,
+  isExplicitStaffRequest:()=>false,hasClinicalMediaRisk:policy.hasClinicalMediaRisk,categorizeAiReview:policy.categorizeAiReview,
+  rm68ClinicalConcern:false,needsUnverifiedPulseDepthReview:()=>false,clinicConfig:{...a,businessType:"tcm_clinic",businessName:"Neutro Sense"},
+  commercialHistory:a.conversationHistory,text:a.customerText,canSendAutomatedReply:()=>true,
+  readRoutineReviewEvidence:async()=>({pendingClinicalReview:false}),replyOverrideAudit:{note(){}},
+  resolveDeliveredResultPrice,resolveApprovedPricingAssessment,hasConflictingStaffPrice:require("../src/utils/aiPricingIntentDecision").hasConflictingStaffPrice,...overrides});
+ const output=await execute({});
+ assert.equal(output.reviewType,"information");assert.equal(output.clinicalAcknowledgement,null);
+ for(const overrides of [{readRoutineReviewEvidence:async()=>({pendingClinicalReview:true})},
+   {contact:{mode:"human"}},{canSendAutomatedReply:()=>false},
+   {commercialHistory:a.conversationHistory.filter(t=>!t.verifiedOutboundImageUrl)},
+   {commercialHistory:[turn("user","我怀孕了可以做吗",70),...a.conversationHistory]},
+   {text:"I had an operation yesterday, price?"}]){
+    const held=await execute(overrides);
+    assert.equal(held.reviewType,"clinical");
+    assert.ok(held.clinicalAcknowledgement);
+ }
 });

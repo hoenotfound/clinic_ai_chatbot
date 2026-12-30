@@ -33,6 +33,52 @@ function clinicalPriceHistory(turns){
   });
 }
 
+// A customer's answer to a delivered facial menu establishes scope even if
+// subsequent turns are about visiting the clinic. The shared offer itself
+// must still be independently verified; a bot recommendation alone is not
+// a customer selection.
+function deliveredFacialMenuChoice({history,shared,services,serviceAliases,now}){
+  if(!shared||history.length<4||!services.some(s=>s.name===combo))return null;
+  const candidates=serviceCandidates(services,serviceAliases);
+  const names=t=>[...new Set(findServicesInText(pricingMessageText(t),candidates))];
+  const business=require("./verifiedPricingBusinessFacts");
+  const admin=q=>business.standaloneLocationQuestion(q,true)||business.standaloneBusinessHoursQuestion(q)||
+    /^(?:好的?|明白了?|了解了?|ok(?:ay)?|谢谢|thank you|(?:我|我们|我們)?(?:住|在|来自|來自)[\p{L} .'-]{1,32}|(?:会|會|要|需要)(?:比较|比較)?远吗|(?:有点|有點|很|太)远|靠近[\p{L} .'-]{1,40}|我是[\p{L} .'-]{1,32}的|(?:多|过|過|再过|再過)几天(?:就)?要回(?:去)?了|(?:星期|礼拜|禮拜)[一二三四五六日天]有开吗|周末有开吗)[ ?？。!！]*$/iu.test(q);
+  let start=history.length;
+  while(start>0&&Number.isFinite(history[start-1].pricingCreatedAtMs)&&history[start-1].pricingCreatedAtMs>=now-3*3600000)start--;
+  if(start>0&&!Number.isFinite(history[start-1].pricingCreatedAtMs))return null;
+  const recent=history.slice(start);
+  if(recent.length<4||!require("./priceFollowUpContext").isRecentPricingThread(recent,0,now)||
+    recent.some(t=>isVerifiedStaffTurn(t)||t.role==="user"&&
+      (hasClinicalMediaRisk(pricingMessageText(t))||require("./attentionTriggers").checkKeywordTriggers(pricingMessageText(t)))))return null;
+  for(let i=recent.length-2;i>=1;i--){
+    const t=recent[i],q=pricingMessageText(t).trim();
+    if(t.role==="assistant"){
+      if(!t.pricingDeliveredBotMessage||names(t).some(n=>!shared.services.includes(n)&&n!=="1对1体态评估"))return null;
+      if(/(?:RM|MYR)\s*\d/iu.test(q)&&t.verifiedOutboundImageUrl!==shared.imageUrl)return null;
+      continue;
+    }
+    if(t.role!=="user")return null;
+    const face=/^(?:脸(?:部)?轮廓|臉(?:部)?輪廓|脸型|臉型|脸型轮廓|臉型輪廓)[ ?？。!！]*$/u.test(q);
+    const both=/^(?:都有|两(?:个|项|種|种)都有|兩(?:個|項|種)都有|都想了解|both)[ ?？。!！]*$/iu.test(q);
+    // A named treatment is never just a location or other administrative answer.
+    if(!face&&!both){if(names(t).length||!admin(q))return null;continue;}
+    const menu=recent[i-1],copy=pricingMessageText(menu);
+    if(menu.role!=="assistant"||!menu.pricingDeliveredBotMessage||menu.verifiedOutboundImageUrl||
+       !/3\s*d.{0,60}(?:脸型|臉型|轮廓|輪廓|大小脸|大小臉)/iu.test(copy)||
+       !/9\s*d/iu.test(copy)||names(menu).some(n=>!shared.services.includes(n)))return null;
+    const confirmation=recent[i+1];
+    if(confirmation?.role!=="assistant"||!confirmation.pricingDeliveredBotMessage)return null;
+    const selected=names(confirmation);
+    if(face&&selected.includes(facial)&&selected.every(n=>n===facial||n==="1对1体态评估")&&
+       recent.slice(i+2,-1).every(turn=>turn.role!=="assistant"||
+         names(turn).every(n=>n===facial||n==="1对1体态评估")))return facial;
+    if(both&&(selected.includes(combo)||selected.includes(facial)&&selected.includes("9D 逆龄抗衰")))return combo;
+    return null;
+  }
+  return null;
+}
+
 // Only bridge known customer questions with delivered, same-topic replies.
 // A CRM label, the latest model classification or an ad ID alone is insufficient.
 function deliveredPriceContext({customerText,conversationHistory:turns,services,serviceAliases,promotions,now}){
@@ -42,6 +88,8 @@ function deliveredPriceContext({customerText,conversationHistory:turns,services,
   const candidates=serviceCandidates(services,serviceAliases);
   const names=value=>[...new Set(findServicesInText(value,candidates))];
   const history=turns.slice(-20);
+  const menuChoice=barePriceQuestion(q)&&deliveredFacialMenuChoice({history,shared,services,serviceAliases,now});
+  if(menuChoice)return menuChoice;
   const delivered=[];
   let newer=now+60000,followUp=false;
   for(let i=history.length-1;i>=0;i--){
@@ -119,7 +167,8 @@ function matchesTrialCaption(value,p){
     .some(caption=>typeof caption==="string"&&clean(caption)===copy);
 }
 function matchingTrialImage(turn,p){
-  if(!p||!turn?.pricingDeliveredStaffImage||!isVerifiedStaffTurn(turn))return false;
+  if(!p||!turn?.pricingDeliveredStaffImage||!isVerifiedStaffTurn(turn)||
+    (turn.verifiedOutboundImageUrl&&turn.verifiedOutboundImageUrl!==p.imageUrl))return false;
   return matchesTrialCaption(pricingMessageText(turn).replace(/^\[Verified STAFF message\]\s*/u,""),p);
 }
 

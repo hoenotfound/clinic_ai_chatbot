@@ -7,7 +7,7 @@ const {finalApprovedQuoteStatus,approvedPackagePricesCurrent}=require("./finalPr
 
 // Informational review only. A postpartum status and a reply to a timing
 // question do not select a new service or establish clinical suitability.
-function pelvicPriceReview({config,history,customerText,language,now=Date.now()}){
+function resolvePelvicPriceReviewPlan({config,history,customerText,language,now=Date.now()}){
  if(!Array.isArray(history)||history.length<6||history.at(-1)?.role!=="user"||
     history.at(-1).content!==customerText||
     !/^(?:请问|請問)?(?:价格多少|價格多少|多少钱|多少錢|价钱多少|價錢多少)[?？。!！ ]*$/u.test(customerText))return null;
@@ -31,6 +31,9 @@ function pelvicPriceReview({config,history,customerText,language,now=Date.now()}
  const quote=ensureVerifiedPriceReply({...input,reply:decision.treatment,treatment:decision.treatment,
    pricingDecision:decision,priceRequested:true,priceOnlyResponse:true,aiFirstReplyAuthority:true}).reply;
  if(!quote||finalApprovedQuoteStatus(quote,decision,input)!=="quoted")return null;
- return quote+"\n\n"+(language==="en"?"These are prices only. A practitioner needs to assess your recovery before advising on suitability.":language==="ms"?"Ini maklumat harga sahaja. Pengamal perlu menilai pemulihan anda sebelum menentukan kesesuaian rawatan.":"以上是收费资料。是否适合进行护理，还需要中医师先评估您的产后恢复情况哦。");
+ const reply=quote+"\n\n"+(language==="en"?"These are prices only. A practitioner needs to assess your recovery before advising on suitability.":language==="ms"?"Ini maklumat harga sahaja. Pengamal perlu menilai pemulihan anda sebelum menentukan kesesuaian rawatan.":"以上是收费资料。是否适合进行护理，还需要中医师先评估您的产后恢复情况哦。");
+ const authority=require("./reactivePricingAuthority").selectReactivePricingAuthority({approvedDecision:decision});
+ return Object.freeze({authority,reply});
 }
-module.exports={pelvicPriceReview};
+function pelvicPriceReview(options){return resolvePelvicPriceReviewPlan(options)?.reply||null;}
+module.exports={pelvicPriceReview,resolvePelvicPriceReviewPlan};

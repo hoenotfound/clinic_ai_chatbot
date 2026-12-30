@@ -149,13 +149,26 @@ function finalApprovedQuoteStatus(reply,decision,{promotions=[],services=[],serv
 // infers a new treatment, authorizes a new quote, or performs a send.
 function finalizePricingMediaAuthority({authorityRequired=false,approvedDecision=null,
   comboOfferDecision=null,comboMediaDecision=null,twoTreatmentQuote=null,
-  repeatVisitPriceReply=null,reply="",promotions=[],naturalReplyAuthority=false,
+  repeatVisitPriceReply=null,replyAuthority=null,reply="",promotions=[],naturalReplyAuthority=false,
   textOnlyReason=null,verifiedUnquotedReply=null,validatedOrdinaryQuote=null,services=[],serviceAliases=[],now=Date.now()}={}){
+  // The selected reactive answer is the only source of price/media authority.
+  // Older clients without this contract keep their existing precedence.
+  if(replyAuthority){
+    if(replyAuthority.kind!=="ordinary")approvedDecision=null;
+    if(replyAuthority.kind!=="combo"){comboOfferDecision=null;comboMediaDecision=null;}
+    if(replyAuthority.kind!=="two_treatments")twoTreatmentQuote=null;
+    if(replyAuthority.kind!=="subsequent")repeatVisitPriceReply=null;
+  }
   const decision=comboMediaDecision||approvedDecision;
   const base={decision:null,authorityRequired:authorityRequired||Boolean(comboOfferDecision),
     quoteStatus:"not_applicable",solicitedPricing:false,verifiedSubsequentTrialService:null};
   const finish=(values)=>Object.freeze({...base,...values});
-  if(textOnlyReason)return finish({reason:textOnlyReason});
+  if(textOnlyReason)return finish({reason:textOnlyReason,
+    quoteStatus:["course_price_text_only","review_continuation_text_only"].includes(textOnlyReason)&&
+      replyAuthority?.kind==="ordinary"&&decision?.prices?.length&&
+      approvedPackagePricesCurrent(decision,promotions,now)
+      ?finalApprovedQuoteStatus(reply,decision,{promotions,services,serviceAliases,now}):"not_applicable"});
+  if(replyAuthority?.kind==="pelvic")return finish({reason:"package_comparison_text_only"});
   if(comboOfferDecision && !comboMediaDecision)return finish({reason:"verified_combo_media_not_authorized"});
   if(twoTreatmentQuote && !(twoTreatmentQuote.source==="verified_shared_facial_offer" &&
     comboOfferDecision?.sharedOfferKey && comboMediaDecision))return finish({reason:"two_treatments_text_only"});

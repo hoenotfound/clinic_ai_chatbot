@@ -297,9 +297,22 @@ function verifiedComboDurationMinutes(promotion) {
   const h=Number(m[1]),min=Number(m[2]||0);
   return h<=12&&min<60&&h*60+min>0?h*60+min:null;
 }
+// These bounded clauses classify answer obligations, not price intent.
+function isBoundedComboTimingQuestion(text) {
+  const q=String(text||"").normalize("NFKC").trim().replace(/[?？。.!！]+$/u,"").trim();
+  return /^(?:(?:然后|然後|那|请问|請問|还有|還有)\s*)?(?:两项|兩項|两个|兩個|两种|兩種|整个|整個)?\s*(?:护理|護理|疗程|療程|项目|項目|组合|組合)?\s*(?:(?:同一时间|同一時間|同时|同時|一起|同一天)\s*(?:做|进行|進行|安排)(?:吗|嗎|呢)?|(?:总共|總共|一起做)?\s*(?:大概|大约|大約|约|約)?\s*(?:做|需要|要|需|花)?\s*(?:多久|多长时间|多長時間|多少时间|多少時間|几小时|幾小時|多少小时|多少小時)(?:才能)?(?:完成|做完|结束|結束)?(?:呢|啊|哦)?)$/u.test(q)||
+    /^(?:(?:and|also|then|approximately)\s+)?(?:how long(?: (?:does|will|would) (?:it|the (?:combo|session|treatment|procedure)|(?:both|the two) treatments|they) take| (?:do|will) (?:both treatments|they) take| (?:is|will be) the (?:combo|session|treatment|procedure)| is (?:it|the combined session))?|how many (?:hours|minutes)(?: (?:does|will) it take)?|(?:are|can|will) (?:both|the two) treatments (?:be )?(?:done|performed|scheduled)(?: together| at the same time| on the same day| in (?:the )?(?:same|one) (?:visit|session))|can (?:i|we) do both (?:together|at the same time|in one visit|on the same day))$/iu.test(q)||
+    /^(?:(?:dan|juga|kemudian)\s+)?(?:berapa (?:lama|jam|minit)(?: (?:rawatan|pakej|sesi|keseluruhan|masa rawatan|rawatan ini|sesi rawatan(?: ini)?|masa diperlukan))?|(?:adakah|bolehkah) kedua-dua rawatan (?:dibuat|dilakukan|dijalankan|dijadualkan) (?:bersama|serentak|pada masa yang sama|pada hari yang sama|dalam satu sesi))$/iu.test(q);
+}
+function asksComboScheduling(customerText) {
+  const q=String(customerText||"").normalize("NFKC");
+  // Distinguish scheduling from duration; never infer simultaneous delivery
+  // or a same-day appointment from the confirmed total elapsed time.
+  return /(?:同一时间|同一時間|同时|同時)\s*(?:做|进行|進行|安排)|(?:一起|同一天)\s*(?:做|进行|進行|安排)\s*(?:吗|嗎|呢|[?？])|\b(?:at the same time|on the same day|in (?:the )?(?:same|one) (?:visit|session)|(?:done|performed|scheduled) together|do both together|serentak|pada masa yang sama|pada hari yang sama|dalam satu sesi|(?:dibuat|dilakukan|dijalankan) bersama)\b/iu.test(q);
+}
 function asksComboDuration(customerText) {
   const q=String(customerText||"");
-  return /(?:多久|多少时间|多少時間|多长时间|多長時間|几小时|幾小時|多少小时|多少小時|疗程时间|療程時間|护理时间|護理時間|\b(?:how long|duration|how many hours|berapa lama|berapa jam|tempoh rawatan)\b)/iu.test(q)&&
+  return (asksComboScheduling(q)||/(?:多久|多少时间|多少時間|多长时间|多長時間|几小时|幾小時|多少小时|多少小時|疗程时间|療程時間|护理时间|護理時間|(?:同一时间|同一時間|同时|同時)\s*(?:做|进行|進行|安排)|\b(?:at the same time|how long|duration|how many (?:hours|minutes)|berapa lama|berapa jam|berapa minit|tempoh rawatan)\b)/iu.test(q))&&
     !/(?:恢复|恢復|多久见效|多久見效|downtime|recover|results?|pemulihan)/iu.test(q);
 }
 function separateDurationQuestion(customerText) {
@@ -316,6 +329,16 @@ function comboDurationAnswer(minutes,language="zh") {
     :locale.startsWith("ms")?"Jumlah tempoh kedua-dua rawatan kira-kira "+ms+"."
     :"两项护理总时长约"+zh+"哦。";
 }
+function comboTimingAnswers(offer,language="zh",customerText=""){
+  const locale=String(language).toLowerCase();
+  if(!asksComboDuration(customerText)||separateDurationQuestion(customerText))return [];
+  const duration=comboDurationAnswer(offer.durationMinutes,language)||
+    (locale.startsWith("en")?"The clinic needs to confirm the total combined session duration.":locale.startsWith("ms")?
+      "Pihak pusat perlu mengesahkan jumlah tempoh kedua-dua rawatan.":"两项护理的实际总时长还需要门店确认哦。");
+  const timing=asksComboScheduling(customerText)?(locale.startsWith("en")?"The clinic needs to confirm how the two treatments are scheduled.":locale.startsWith("ms")?
+    "Pihak pusat perlu mengesahkan bagaimana kedua-dua rawatan dijadualkan.":"具体两项护理的安排方式还需要门店确认哦。"):"";
+  return [duration,timing].filter(Boolean);
+}
 function sharedFacialOfferReply(offer, language = "zh", customerText = "") {
   const locale = String(language).toLowerCase();
   const quote = locale.startsWith("en")
@@ -323,9 +346,7 @@ function sharedFacialOfferReply(offer, language = "zh", customerText = "") {
     : locale.startsWith("ms")
       ? `Harga promosi gabungan 3D + 9D ialah ${offer.price} untuk kedua-dua rawatan bersama 😊`
       : `目前 3D + 9D 组合优惠价是 ${offer.price}，包含两项护理哦 😊`;
-  const duration=asksComboDuration(customerText)&&!separateDurationQuestion(customerText)
-    ?comboDurationAnswer(offer.durationMinutes,language):"";
-  return [quote,duration].filter(Boolean).join("\n\n");
+  return [quote,...comboTimingAnswers(offer,language,customerText)].join("\n\n");
 }
 
 function clinicalPricingAcknowledgement(customerText, language = "zh") {
@@ -1649,4 +1670,4 @@ function validateRoutineConversationalRepair(reply,customerText,language="zh"){
   return meaningful;
 }
 
-module.exports = { splitPriceDurationQuestion, routineDiscomfortClarification, validateRoutineConversationalRepair, verifiedPendingPriceAcknowledgment, verifiedComboDurationMinutes, asksComboDuration, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, splitVerifiedAssessmentPriceClauses, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, hasAdditionalPriceFallbackQuestion, verifiedPriceDurationContext, normalizeVerifiedDurationDraft, verifiedPriceGuidanceContext, verifiedPriceMediaProcessContext, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, preserveVerifiedPackageQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };
+module.exports = { splitPriceDurationQuestion, routineDiscomfortClarification, validateRoutineConversationalRepair, verifiedPendingPriceAcknowledgment, verifiedComboDurationMinutes, asksComboDuration, asksComboScheduling, isBoundedComboTimingQuestion, comboTimingAnswers, separateDurationQuestion, comboDurationAnswer, hasMismatchedPackageQuantity, verifiedSharedFacialOffer, hasSharedFacialOfferMarker, sharedFacialOfferReply, revalidateEngagedPriceDecision, localizedPriceServiceName, localizedPricePackageTitle, verifiedComplimentaryAssessmentInvitation, hasOnlyVerifiedComplimentaryAssessmentClaims, splitVerifiedAssessmentPriceClauses, hasComplimentaryPriceClaim, verifiedComplimentaryAssessmentDraft, allowsApprovedPromotionWithoutTextQuote, isSafeUnquotedReply, configuredDurationAnswer, preserveVerifiedTwoTreatmentDraft, containsApprovedPriceAmount, hasSeparateNonPriceEnquiry, hasAdditionalPriceFallbackQuestion, verifiedPriceDurationContext, normalizeVerifiedDurationDraft, verifiedPriceGuidanceContext, verifiedPriceMediaProcessContext, staffQuoteMatchesConfiguredPrice, preserveVerifiedModelQuote, preserveVerifiedPackageQuote, configuredOfferPrice, requestedPricePackages, verifiedPricesForService, nonPriceExplanation, clinicalPricingAcknowledgement, ensureVerifiedPriceReply, guardUnfulfilledPriceQuote };

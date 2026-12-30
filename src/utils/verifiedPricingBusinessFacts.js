@@ -67,7 +67,7 @@ function standaloneBusinessHoursQuestion(value){
   const text=String(value||"").trim().replace(/[?？。.!！\s]+$/gu,"");
   if(!text||text.length>130)return false;
   return /^(?:请问|請問|想问|想問)?[\s，,]*(?:(?:你们|你們|店|门店|門店|诊所|診所|中心)(?:的)?\s*)?(?:营业时间|營業時間|开门时间|開門時間|几点开门|幾點開門|几点关门|幾點關門|营业到几点|營業到幾點|开到几点|開到幾點|几时开门|幾時開門|几时关门|幾時關門)(?:是几点|是幾點|呢|呀|啊)?$/u.test(text)||
-    /^(?:(?:hi|hello|please)[, ]+)?(?:(?:your |clinic |business )?(?:opening|operating|operation|business|working) hours|(?:what time|when) (?:do you|does (?:the|your) (?:clinic|centre|center|shop)) (?:open|close))(?: please| ya| ah)?$/iu.test(text)||
+    /^(?:(?:hi|hello|please)[, ]+)?(?:(?:(?:what (?:are|is) )?(?:your |the clinic(?:'s)? |clinic |business )?)(?:opening|operating|operation|business|working) hours|(?:what time|when) (?:do you|does (?:the|your) (?:clinic|centre|center|shop)) (?:open|close))(?: please| ya| ah)?$/iu.test(text)||
     /^(?:boleh tahu )?(?:waktu operasi|waktu buka|masa operasi|jam buka|pukul berapa (?:buka|tutup))(?: (?:klinik|pusat|kedai))?(?: ya)?$/iu.test(text);
 }
 function confirmedBusinessHoursAnswer({customerText,hours,language="zh"}={}){
