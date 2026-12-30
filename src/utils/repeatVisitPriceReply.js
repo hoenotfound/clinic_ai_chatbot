@@ -43,11 +43,70 @@ function configuredRegularRate(service) {
   return Number.isSafeInteger(amount)&&amount>0&&amount<=999999?"RM"+amount:null;
 }
 
+// Full-course pricing must not multiply a single-session rate. The
+// currently approved Pulse Wave regular rate can be stated as a unit
+// price only, after a fresh customer selection and the matching delivered
+// trial card. This is a regular text quote, never a package or media quote.
+function fullCoursePriceQuestion(text){
+  return /^(?:请问|請問)?\s*(?:(?:如果|那|那么|那麼)(?:是)?)?\s*(?:平时|平時|正常|普通)?\s*(?:整个|整個|完整|全套)(?:疗程|療程)(?:配套|套餐)?(?:的)?\s*(?:多少(?:钱|錢)|价钱多少|價格多少|价格多少|收费多少|收費多少)[?？。!！\s]*$/u.test(String(text||"").normalize("NFKC").trim());
+}
+function pulseCourseRegularReply({customerText,conversationHistory,services,serviceAliases,promotions,staffPriceConflict,language,now}){
+  if(!fullCoursePriceQuestion(customerText)||staffPriceConflict||hasClinicalMediaRisk(customerText))return null;
+  const turns=Array.isArray(conversationHistory)?conversationHistory:[];
+  const last=turns.at(-1);
+  if(last?.role!=="user"||pricingMessageText(last).trim()!==String(customerText).trim())return null;
+  const service=services.find(s=>s.name==="脉冲波调理"),rate=configuredRegularRate(service);
+  const {pulseTrial,matchingTrialImage}=require("./neutroPriceContinuity");
+  const trial=pulseTrial(promotions,now);
+  if(!rate||!trial)return null;
+  const candidates=serviceCandidates(services,serviceAliases);
+  let start=turns.length, newer=now+60000;
+  while(start>0){
+    const at=turns[start-1]?.pricingCreatedAtMs;
+    if(!Number.isFinite(at)||at>newer)return null;
+    if(at<now-MAX_SESSION_AGE_MS)break;
+    newer=at;start--;
+  }
+  const recent=turns.slice(start);
+  if(!recent.length||!isRecentPricingThread(recent,0,now))return null;
+  let selected=-1;
+  for(let i=recent.length-2;i>=0;i--){
+    const t=recent[i],copy=pricingMessageText(t);
+    if(t.role!=="user")continue;
+    if(hasClinicalMediaRisk(copy)||TOPIC_RESET.test(copy)||require("./attentionTriggers").checkKeywordTriggers(copy))return null;
+    const names=[...new Set(findServicesInText(copy,candidates))].filter(n=>!NON_TREATMENT_ANCHOR_PATTERN.test(n));
+    if(names.length){
+      if(names.length!==1||names[0]!==service.name||
+         !/(?:有兴趣|有興趣|想了解|想咨询|想諮詢|想做|感兴趣|感興趣|\b(?:interested|want to know|would like to know|berminat)\b)/iu.test(copy)||
+         /(?:不想|不要|不考虑|不考慮|没兴趣|沒興趣|不是|拒绝|拒絕|\b(?:not interested|don't want|do not want|no interest|tak nak|tidak mahu)\b)/iu.test(copy))return null;
+      selected=i;break;
+    }
+    if(!/^(?:全身(?:吧|呢)?|整体|整體|都有|如果疗程的话是怎么算|如果療程的話是怎麼算)[?？。!！\s]*$/u.test(copy.trim()))return null;
+  }
+  if(selected<0||recent.some(t=>t.role==="user"&&hasClinicalMediaRisk(pricingMessageText(t))))return null;
+  const after=recent.slice(selected+1,-1);
+  const matching=t=>matchingTrialImage(t,trial)&&(!t.verifiedOutboundImageUrl||t.verifiedOutboundImageUrl===trial.imageUrl);
+  if(!after.some(matching)||after.some(t=>{
+    if(isVerifiedStaffTurn(t))return !matching(t);
+    if(t.role!=="assistant")return false;
+    const copy=pricingMessageText(t);
+    return !t.pricingDeliveredBotMessage||
+      /(?:RM|MYR)\s*\d/iu.test(copy)||
+      /(?:另外|其他|独立|另一个|还有|也有|配套|套餐).{0,30}(?:疗程|療程|调理|調理|护理|護理)/iu.test(copy);
+  }))return null;
+  const en=/^en/iu.test(language),ms=/^ms/iu.test(language);
+  return {treatment:service.name,mode:"regular_quote",coursePricePending:true,reply:en?
+    "The regular price for Pulse Wave is "+rate+" per session. The total price and number of sessions for a full course need to be confirmed by the clinic.":ms?
+    "Harga biasa Pulse Wave ialah "+rate+" setiap sesi. Jumlah harga dan bilangan sesi untuk pakej penuh perlu disahkan oleh pihak pusat.":
+    "脉冲波调理的正常单次价格是 "+rate+" 😊 完整疗程的次数和配套总价需要由门店同事确认，不能直接按单次价格推算哦。"};
+}
+
 // Reuse the existing verified treatment decision or existing customer-history
 // resolver. This is text-only: a regular question never licenses trial media.
 // A missing/conflicting rate is a business-information review, not takeover.
 function resolveRegularPriceReply({customerText,conversationHistory=[],services=[],serviceAliases=[],
   promotions=[],approvedDecision=null,staffPriceConflict=false,draft="",language="zh",now=Date.now()}={}) {
+  if(fullCoursePriceQuestion(customerText))return pulseCourseRegularReply({customerText,conversationHistory,services,serviceAliases,promotions,staffPriceConflict,language,now});
   if(!isExplicitNormalPriceQuestion(customerText)||hasClinicalMediaRisk(customerText))return null;
   // The exact trial caption names a complimentary moxa gift. It does not
   // change the customer-selected treatment into a second paid service.
@@ -236,4 +295,4 @@ function resolveRepeatVisitPriceReply({
   return { treatment: selected, reply };
 }
 
-module.exports = { resolveRepeatVisitPriceReply, hasExplicitSubsequentPriceEvidence, isExplicitNormalPriceQuestion, configuredRegularRate, resolveRegularPriceReply };
+module.exports = { fullCoursePriceQuestion, resolveRepeatVisitPriceReply, hasExplicitSubsequentPriceEvidence, isExplicitNormalPriceQuestion, configuredRegularRate, resolveRegularPriceReply };

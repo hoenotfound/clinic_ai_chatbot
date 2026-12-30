@@ -43,7 +43,7 @@ function deliveredFacialMenuChoice({history,shared,services,serviceAliases,now})
   const names=t=>[...new Set(findServicesInText(pricingMessageText(t),candidates))];
   const business=require("./verifiedPricingBusinessFacts");
   const admin=q=>business.standaloneLocationQuestion(q,true)||business.standaloneBusinessHoursQuestion(q)||
-    /^(?:好的?|明白了?|了解了?|ok(?:ay)?|谢谢|thank you|(?:我|我们|我們)?(?:住|在|来自|來自)[\p{L} .'-]{1,32}|(?:会|會|要|需要)(?:比较|比較)?远吗|(?:有点|有點|很|太)远|(?:星期|礼拜|禮拜)[一二三四五六日天]有开吗|周末有开吗)[ ?？。!！]*$/iu.test(q);
+    /^(?:好的?|明白了?|了解了?|ok(?:ay)?|谢谢|thank you|(?:我|我们|我們)?(?:住|在|来自|來自)[\p{L} .'-]{1,32}|(?:会|會|要|需要)(?:比较|比較)?远吗|(?:有点|有點|很|太)远|靠近[\p{L} .'-]{1,40}|我是[\p{L} .'-]{1,32}的|(?:多|过|過|再过|再過)几天(?:就)?要回(?:去)?了|(?:星期|礼拜|禮拜)[一二三四五六日天]有开吗|周末有开吗)[ ?？。!！]*$/iu.test(q);
   let start=history.length;
   while(start>0&&Number.isFinite(history[start-1].pricingCreatedAtMs)&&history[start-1].pricingCreatedAtMs>=now-3*3600000)start--;
   if(start>0&&!Number.isFinite(history[start-1].pricingCreatedAtMs))return null;

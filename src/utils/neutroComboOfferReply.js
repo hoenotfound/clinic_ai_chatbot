@@ -69,13 +69,16 @@ function directSharedSession(history,current,contextAt,now,promotions){
      !Number.isFinite(contextAt)||!Array.isArray(history)||history.at(-1)?.role!=="user"||
      pricingMessageText(history.at(-1)).trim()!==current)return null;
   let start=history.length;
-  while(start>0&&Number.isFinite(history[start-1].pricingCreatedAtMs)&&history[start-1].pricingCreatedAtMs>=contextAt-MAX_CONTEXT_MS)start--;
+  while(start>0&&Number.isFinite(history[start-1].pricingCreatedAtMs)&&history[start-1].pricingCreatedAtMs>=contextAt-24*3600000)start--;
   if(start>0&&!Number.isFinite(history[start-1].pricingCreatedAtMs))return null;
   const recent=history.slice(start);
-  if(!isRecentPricingThread(recent,0,contextAt)||!recent.some(isVerifiedStaffTurn))return null;
+  if(!isRecentPricingThread(recent,0,contextAt)||
+     !recent.some(t=>matchesDeliveredSharedCampaignImage(t,promotions,now)))return null;
   for(const t of recent){
     const copy=pricingMessageText(t).replace(/^\[Verified STAFF message\]\s*/u,"").trim();
-    if(hasClinicalMediaRisk(copy)||REJECT.test(copy)||NO_COMBO.test(copy)||NO_INDIVIDUAL.test(copy))return null;
+    // Delivered bot safety disclaimers are not customer disclosures.
+    if((t.role==="user"||isVerifiedStaffTurn(t))&&
+       (hasClinicalMediaRisk(copy)||REJECT.test(copy)||NO_COMBO.test(copy)||NO_INDIVIDUAL.test(copy)))return null;
     if(!isVerifiedStaffTurn(t))continue;
     if(t.pricingBusinessAppPlaceholder===true)return null;
     const sameImage=matchesDeliveredSharedCampaignImage(t,promotions,now);

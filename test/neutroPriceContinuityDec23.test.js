@@ -180,7 +180,7 @@ test("delivered facial concern choice survives a location and fee question",()=>
 
 test("customer choosing both facial concerns retains shared offer through administrative questions",()=>{
  const a=input("想了解",bot("3D 小颜术 着重脸型轮廓，9D 逆龄抗衰 着重紧致。你想了解哪个？"),
-   "都有",bot("我们有 3D + 9D 组合"),"地址在哪里？",bot("PJ"),"营业时间？",bot("星期二至星期日营业"),
+   "都有",bot("我们有 3D + 9D 组合"),"Location?",bot("PJ"),"靠近mid valley?",bot("车程需要看交通"),"我是sarawak的",bot("如果有来KL可以安排评估"),"多几天要回了",bot("星期二至星期日营业"),
    "可以先了解价格？");
  check(a,combo);
  const noDelivery={...a,conversationHistory:a.conversationHistory.map((t,i)=>i===3?{...t,pricingDeliveredBotMessage:false}:t)};
@@ -195,7 +195,10 @@ test("explicit shared combo question can follow the exact campaign image and ver
  const q="如果选择购买这3D+9D配套，所有消费只需RM488？然后两项护理同一时间做吗";
  const image={role:"assistant",content:"[Verified STAFF message] "+promotions[2].caption,pricingStaffAuthored:true,pricingDeliveredStaffImage:true,verifiedOutboundImageUrl:promotions[2].imageUrl};
  const admin={role:"assistant",content:"[Verified STAFF message] 我们有开哦，只休息星期一",pricingStaffAuthored:true,pricingVerifiedStaffText:true};
- const a=input("想了解",image,"营业时间？",admin,q);
+ const a=input("想了解",admin,image,"好的，麻烦说明一下，谢谢",bot("如近期做过医美注射或手术，请先告诉我们。"),q);
+ a.conversationHistory[1].pricingCreatedAtMs=now-8*3600000;
+ a.conversationHistory[0].pricingCreatedAtMs=now-8*3600000-1000;
+ a.conversationHistory[2].pricingCreatedAtMs=now-6*3600000;
  const quote=resolveNeutroComboOfferReply(a);
  assert.equal(quote?.mode,"direct");
  assert.match(quote.reply,/RM488/);
@@ -208,4 +211,58 @@ test("explicit shared combo question can follow the exact campaign image and ver
    assert.equal(resolveNeutroComboOfferReply(input("想了解",changed,"营业时间？",admin,q)),null);
  }
  assert.equal(resolveNeutroComboOfferReply(input("想了解",image,"营业时间？",{...admin,content:"RM688 才是现价"},q)),null);
+});
+
+test("full-course question receives only the configured regular unit price after the matching trial image",()=>{
+ const a=input("我对脉冲波调理有兴趣", "如果疗程的话是怎么算？", bot("脉冲波调理可先了解"),
+   {...bot("[Verified STAFF message] "+trial.caption),pricingStaffAuthored:true,pricingDeliveredStaffImage:true,verifiedOutboundImageUrl:trial.imageUrl},
+   "全身吧",bot("脉冲波调理属于全身护理"),"如果是平时整个疗程配套多少钱");
+ a.services=a.services.map(s=>s.name===pulse?{...s,priceRange:"Normal price RM688 per session; promotional amount from active promotions"}:s);
+ const quote=resolveRegularPriceReply({...a,language:"zh"});
+ assert.equal(quote?.mode,"regular_quote");
+ assert.equal(quote.coursePricePending,true);
+ assert.match(quote.reply,/单次价格是 RM688/);
+ assert.match(quote.reply,/配套总价需要由门店同事确认/);
+ assert.doesNotMatch(quote.reply,/RM388/);
+ const {selectedSpecialPriceCurrent}=require("../src/utils/reactivePricingAuthority");
+ assert.equal(selectedSpecialPriceCurrent({...a,language:"zh",authority:{kind:"subsequent",decision:quote}}),true);
+ assert.equal(resolveRegularPriceReply({...a,services:a.services.map(s=>s.name===pulse?{...s,priceRange:""}:s)}),null);
+ for(const changed of [
+  {...a,staffPriceConflict:true},
+  {...a,promotions:[]},
+  {...a,conversationHistory:a.conversationHistory.map((t,i)=>i===3?{...t,content:t.content.replace("RM388","RM288")}:t)},
+  {...a,conversationHistory:a.conversationHistory.map((t,i)=>i===4?{...t,content:"我怀孕了"}:t)},
+  {...a,conversationHistory:a.conversationHistory.map((t,i)=>i===0?{...t,content:"我不想了解脉冲波调理"}:t)}
+ ])assert.equal(resolveRegularPriceReply(changed),null);
+});
+
+test("full-course unit quote is only sent from an existing information review and revalidated",async()=>{
+ const a=input("我对脉冲波调理有兴趣","如果疗程的话是怎么算？",bot("脉冲波调理"),
+   {...bot("[Verified STAFF message] "+trial.caption),pricingStaffAuthored:true,pricingDeliveredStaffImage:true,verifiedOutboundImageUrl:trial.imageUrl},
+   "全身吧",bot("脉冲波调理属于全身护理"),"如果是平时整个疗程配套多少钱");
+ a.services=a.services.map(s=>s.name===pulse?{...s,priceRange:"Normal price RM688 per session; promotional amount from active promotions"}:s);
+ const source=require("node:fs").readFileSync(require.resolve("../src/server"),"utf8");
+ const start=source.indexOf("      let reviewPrice=null,reviewPriceAuthority=null;");
+ const end=source.indexOf('      replyOverrideAudit.note("staff_review_"+category);',start);
+ assert.ok(start>0&&end>start);
+ const execute=overrides=>require("node:vm").runInNewContext("(async()=>{"+source.slice(start,end)+";return {reviewPrice,reviewPriceAuthority,verifiedReviewFallback};})()",{
+  require:require("node:module").createRequire(require.resolve("../src/server")),knownPriceReview:false,
+  category:"information",recordedReview:{ai_review_id:1},naturalReplyAuthority:true,aiPricingEnabled:true,keywordReason:null,
+  urgentSafety:false,marketingStopQuestion:false,bookingReady:false,languageReviewRequired:false,aftercarePlan:null,
+  acceptedStaffOffer:null,staffPriceConflict:false,rm68ClinicalConcern:false,isActiveSafetyConcern:()=>false,
+  hasClinicalMediaRisk:require("../src/utils/aiReviewPolicy").hasClinicalMediaRisk,isExplicitStaffRequest:()=>false,
+  text:a.customerText,modelPricingIntent:{structured:true,outcome:"review_required",reviewType:"information"},
+  modelPricingStage:"subsequent_session",details:null,hasExplicitPriceRequest:require("../src/utils/customerEnquiryEvidence").hasExplicitPriceRequest,
+  readRoutineReviewEvidence:async()=>({pendingClinicalReview:false}),clinicConfig:{...a,businessType:"tcm_clinic",businessName:"Neutro Sense"},
+  commercialHistory:a.conversationHistory,mediaLanguage:"zh",resolveRegularPriceReply,clinicalAcknowledgement:null,
+  verifiedReviewFallback:false,replyOverrideAudit:{note(){}},...overrides});
+ const good=await execute({});
+ assert.match(good.reviewPrice,/单次价格是 RM688/);
+ assert.equal(good.reviewPriceAuthority.kind,"subsequent");
+ assert.equal(good.verifiedReviewFallback,true);
+ for(const overrides of [{recordedReview:null},{category:"clinical"},{acceptedStaffOffer:true},{staffPriceConflict:true},
+  {readRoutineReviewEvidence:async()=>({pendingClinicalReview:true})}]){
+   const blocked=await execute(overrides);
+   assert.equal(blocked.reviewPrice,null);
+ }
 });

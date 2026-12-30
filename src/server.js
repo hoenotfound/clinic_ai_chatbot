@@ -3550,7 +3550,7 @@ async function processIncomingMessage(
         : repeatVisitPriceReply.reply;
       replyOverrideAudit.change("resolveRepeatVisitPriceReply",reply,subsequentReply);
       reply = subsequentReply;
-      if (naturalReplyAuthority && ["information_review","staff_handoff"].includes(repeatVisitPriceReply.mode)) {
+      if (naturalReplyAuthority && (["information_review","staff_handoff"].includes(repeatVisitPriceReply.mode)||repeatVisitPriceReply.coursePricePending===true)) {
         // Unknown commercial facts need an inbox task, not an indefinite AI pause.
         flagged=true;reviewRequired=true;reviewType="information";
         clinicalAcknowledgement=reply;
@@ -4075,22 +4075,33 @@ async function processIncomingMessage(
         }
       }
       let reviewPrice=null,reviewPriceAuthority=null;
+      const fullCourseReview=require("./utils/repeatVisitPriceReply").fullCoursePriceQuestion(text);
       if(!knownPriceReview&&category==="information"&&recordedReview?.ai_review_id&&naturalReplyAuthority&&aiPricingEnabled&&
          !keywordReason&&!urgentSafety&&!marketingStopQuestion&&!bookingReady&&!languageReviewRequired&&
          !aftercarePlan&&!acceptedStaffOffer&&!staffPriceConflict&&!rm68ClinicalConcern&&
          !isActiveSafetyConcern(text)&&!hasClinicalMediaRisk(text)&&!isExplicitStaffRequest(text)&&
-         !modelPricingIntent?.currentRoutineClinicalVeto&&modelPricingStage!=="subsequent_session"&&
+         !modelPricingIntent?.currentRoutineClinicalVeto&&(modelPricingStage!=="subsequent_session"||fullCourseReview)&&
          modelPricingIntent?.promotionOption==null&&!details?.appointmentScheduling&&
          !details?.appointmentProposal&&!details?.appointmentPreference&&hasExplicitPriceRequest(text)&&
          (await readRoutineReviewEvidence())?.pendingClinicalReview===false){
-        const reviewPricePlan=require("./utils/pelvicPriceReview").resolvePelvicPriceReviewPlan({
-          config:clinicConfig,history:commercialHistory,customerText:text,language:mediaLanguage});
+        // A full-course amount is unknown even when its regular per-session
+        // price is configured. Retain the durable information review and
+        // send only the independently verified unit rate and qualification.
+        const course=fullCourseReview&&clinicConfig.businessType==="tcm_clinic"&&
+          /^neutro\s+sense\b/iu.test(String(clinicConfig.businessName||clinicConfig.clinicName||""))
+          ? resolveRegularPriceReply({customerText:text,conversationHistory:commercialHistory,
+              services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
+              promotions:clinicConfig.promotions,language:mediaLanguage}):null;
+        const reviewPricePlan=course?.coursePricePending
+          ? {reply:course.reply,authority:require("./utils/reactivePricingAuthority").selectReactivePricingAuthority({repeatVisitPriceReply:course})}
+          : require("./utils/pelvicPriceReview").resolvePelvicPriceReviewPlan({
+              config:clinicConfig,history:commercialHistory,customerText:text,language:mediaLanguage});
         reviewPrice=reviewPricePlan?.reply||null;
         reviewPriceAuthority=reviewPricePlan?.authority||null;
         if(reviewPrice){
           clinicalAcknowledgement=reviewPrice;
           verifiedReviewFallback=true;
-          replyOverrideAudit.note("verified_pelvic_price_review_text_only");
+          replyOverrideAudit.note(course?.coursePricePending?"verified_course_regular_unit_review":"verified_pelvic_price_review_text_only");
         }
       }
       replyOverrideAudit.note("staff_review_"+category);
