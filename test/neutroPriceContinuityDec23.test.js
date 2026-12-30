@@ -443,6 +443,20 @@ test("actual server recovers a verified regular rate from model-only information
  assert.equal(good.reviewRequired,false);
  assert.equal(good.reviewType,null);
  assert.match(good.regularPriceReply.reply,/RM688/);
+ for(const [treatment,amount] of [[face,"RM888"],["9D 逆龄抗衰","RM1288"]]){
+   const facial=facialRegularInput("我想了解"+treatment,verifiedFacialCard,"What is the regular price?");
+   const overrides={text:facial.customerText,commercialHistory:facial.conversationHistory,clinicConfig:facial};
+   const result=await execute(overrides);
+   assert.equal(result.flagged,false);
+   assert.equal(result.regularPriceReply.treatment,treatment);
+   assert.match(result.regularPriceReply.reply,new RegExp(amount));
+   for(const blocked of [{contact:{mode:"human"}},{contact:{mode:"ai",needs_attention:true}},
+       {readRoutineReviewEvidence:async()=>({pendingClinicalReview:true})},{staffPriceConflict:true}]){
+     const held=await execute({...overrides,...blocked});
+     assert.equal(held.flagged,true);
+     assert.equal(held.regularPriceReply,null);
+   }
+ }
  for(const overrides of [{reviewType:"clinical"},{contact:{mode:"human"}},{contact:{mode:"ai",needs_attention:true}},
    {acceptedStaffOffer:{}},{rm68ClinicalConcern:true},{languageReviewRequired:true},{staffPriceConflict:true},
    {canSendAutomatedReply:()=>false},{details:{appointmentPreference:"tomorrow"}},
@@ -464,4 +478,83 @@ test("actual server recovers a verified regular rate from model-only information
    repeatVisitPriceReply:good.regularPriceReply,replyAuthority:authority,reply:good.regularPriceReply.reply,promotions:a.promotions});
  assert.equal(media.decision,null);
  assert.equal(media.reason,"subsequent_session_text_only");
+});
+
+const firming="9D 逆龄抗衰";
+const facialRegularInput=(...rows)=>{
+ const a=input(...rows);
+ a.services=a.services.map(s=>[face,firming].includes(s.name)?{...s,
+   priceRange:"Normal Price "+(s.name===face?"RM888":"RM1,288")+"; any current First Trial price or promotional gift must come from active promotions"}:s);
+ return a;
+};
+const verifiedFacialCard={role:"assistant",content:"[Verified STAFF message] "+promotions[2].caption,
+ pricingStaffAuthored:true,pricingDeliveredStaffImage:true,verifiedOutboundImageUrl:promotions[2].imageUrl};
+
+test("verified shared facial card preserves independently selected individual regular rates in all languages",()=>{
+ const {selectedSpecialPriceCurrent,selectReactivePricingAuthority}=require("../src/utils/reactivePricingAuthority");
+ const {finalizePricingMediaAuthority}=require("../src/utils/finalPricingMediaAuthority");
+ for(const [treatment,expected] of [[face,"RM888"],[firming,"RM1288"]]){
+   const alias=treatment===face?"3D":"9D";
+   for(const [language,q] of [["zh",treatment+"正常价格多少钱？"],["zh","正常价格多少钱？"],
+     ["en","What is the regular price for "+alias+"?"],["en","How much is the regular price?"],
+     ["ms","Berapa harga biasa untuk "+alias+"?"],["ms","Berapa harga biasa?"],
+     ["en","How much is the second session?"],["zh","第二次做多少钱？"],["ms","Berapa harga sesi kedua?"]]){
+     const a=facialRegularInput("我想了解"+treatment,verifiedFacialCard,q);
+     assert.equal(hasConflictingStaffPrice({...a,treatment}),false);
+     const quote=resolveRegularPriceReply({...a,language});
+     assert.equal(quote?.mode,"regular_quote",q);
+     assert.equal(quote.treatment,treatment);
+     assert.match(quote.reply,new RegExp(expected));
+     assert.doesNotMatch(quote.reply,/RM488|RM1688/);
+     const authority=selectReactivePricingAuthority({repeatVisitPriceReply:quote});
+     assert.equal(selectedSpecialPriceCurrent({...a,language,authority}),true);
+     const media=finalizePricingMediaAuthority({...a,authorityRequired:true,
+       approvedDecision:{type:"price",treatment,prices:[{name:"Main offer",price:"RM488"}]},
+       repeatVisitPriceReply:quote,replyAuthority:authority,reply:quote.reply});
+     assert.equal(media.decision,null);
+     assert.equal(media.reason,"subsequent_session_text_only");
+   }
+   const context=facialRegularInput("我想了解"+treatment,verifiedFacialCard,"正常价格多少钱？");
+   assert.equal(resolveRegularPriceReply({...context,approvedDecision:{treatment:treatment===face?firming:face,prices:[{name:"Main offer",price:"RM488"}]}})?.treatment,treatment);
+   // Explicit customer naming does not require an earlier selected treatment.
+   const direct=facialRegularInput(verifiedFacialCard,treatment+"正常价格多少钱？");
+   assert.equal(resolveRegularPriceReply(direct)?.mode,"regular_quote");
+ }
+});
+
+test("shared facial card never picks an individual service or bypasses staff and clinical safeguards",()=>{
+ const {selectedSpecialPriceCurrent}=require("../src/utils/reactivePricingAuthority");
+ const q="正常价格多少钱？";
+ const a=facialRegularInput("我想了解"+face,verifiedFacialCard,q);
+ const quote=resolveRegularPriceReply(a);
+ assert.equal(quote?.mode,"regular_quote");
+ const authority={kind:"subsequent",decision:quote};
+ const changedCard=(card)=>facialRegularInput("我想了解"+face,card,q);
+ const bad=[
+   facialRegularInput("想了解一下",verifiedFacialCard,q),
+   facialRegularInput("3D和9D都有兴趣",verifiedFacialCard,q),
+   facialRegularInput("我想了解"+face,verifiedFacialCard,bot("我们也推荐"+firming),q),
+   facialRegularInput("我想了解"+face,verifiedFacialCard,"不想做3D",q),
+   facialRegularInput("我怀孕了，能做吗？","我想了解"+face,verifiedFacialCard,q),
+   facialRegularInput("我想了解"+face,verifiedFacialCard,{role:"assistant",content:"[Verified STAFF message] 3D正常价 RM788",pricingStaffAuthored:true,pricingVerifiedStaffText:true},q),
+   changedCard({...verifiedFacialCard,content:verifiedFacialCard.content.replace("RM488","RM588")}),
+   changedCard({...verifiedFacialCard,pricingDeliveredStaffImage:false}),
+   changedCard({...verifiedFacialCard,verifiedOutboundImageUrl:"https://example.test/wrong"}),
+   changedCard({...verifiedFacialCard,pricingBusinessAppPlaceholder:true}),
+   {...a,promotions:a.promotions.map(p=>p.sharedOfferKey?{...p,validUntil:new Date(now-86400000).toISOString()}:p)},
+   {...a,staffPriceConflict:true},
+   {...a,approvedDecision:{treatment:face,clinicalHistory:true}},
+   {...a,approvedDecision:{treatment:face,pendingClinicalContinuation:true}},
+ ];
+ const stale=facialRegularInput("我想了解"+face,verifiedFacialCard,q);
+ stale.conversationHistory[0].pricingCreatedAtMs=now-25*3600000-1000;
+ stale.conversationHistory[1].pricingCreatedAtMs=now-25*3600000;
+ bad.push(stale);
+ for(const scenario of bad){
+   assert.notEqual(resolveRegularPriceReply(scenario)?.mode,"regular_quote",JSON.stringify(scenario.conversationHistory));
+   // The external staff conflict veto is checked at selection, before final revalidation.
+   if(!scenario.staffPriceConflict)assert.equal(selectedSpecialPriceCurrent({...scenario,approvedRegularDecision:scenario.approvedDecision,authority}),false,JSON.stringify(scenario.conversationHistory));
+ }
+ const ambiguous=facialRegularInput("想了解一下",verifiedFacialCard,q);
+ assert.notEqual(resolveRegularPriceReply({...ambiguous,approvedDecision:{treatment:face,prices:[{name:"Main offer",price:"RM488"}]}})?.mode,"regular_quote");
 });
