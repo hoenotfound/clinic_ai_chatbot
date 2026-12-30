@@ -5045,7 +5045,7 @@ async function processIncomingMessage(
       // no currency claim may escape if its approved terms have changed.
       const factsCurrent=reactivePricing.selectedPricingFactsCurrent(currentPricingInputs())||
         (reactivePricingAuthority?.kind==="ordinary"&&!require("./utils/myrAmountClaims").monetaryClaims(outbound).length);
-      return factsCurrent&&(!specialBusinessReply||reactivePricing.specialPricingDraftMatches({
+      return factsCurrent&&(!currentOrdinaryBusinessFacts||currentOrdinaryBusinessFacts())&&(!specialBusinessReply||reactivePricing.specialPricingDraftMatches({
         ...currentPricingInputs(),draft:outbound,branches:clinicConfig.branches,hours:clinicConfig.hours}));
     };
     const holdChangedPrice=async()=>{
@@ -5068,8 +5068,19 @@ async function processIncomingMessage(
       const expectedQuote=priceDecision?finalApprovedQuoteStatus(reference,priceDecision,quoteContext):null;
       const livePrice=priceDecision&&approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now());
       const businessFacts=require("./utils/verifiedPricingBusinessFacts");
-      const mixedPriceLocation=businessFacts.splitPriceLocationQuestion(text);
-      const mixedPriceHours=businessFacts.splitPriceHoursQuestion(text);
+      // The selected verified price already establishes the treatment.
+      // Resolve all requested administrative facts once against that scope;
+      // a generic-only phrase parser must not veto a named AI-approved quote.
+      const mixedBusiness=businessFacts.splitPriceBusinessQuestion(text,priceDecision?{
+        approvedTreatment:priceDecision.treatment,services:clinicConfig.services,
+        serviceAliases:clinicConfig.serviceAliases}:undefined);
+      const mixedPriceLocation=mixedBusiness?.locationText?mixedBusiness:null;
+      const mixedPriceHours=mixedBusiness?.hoursText?mixedBusiness:null;
+      // Extending the existing fallback to a named question is not clearance
+      // of an unresolved clinical task. Only read evidence for the new scope.
+      const namedBusinessReviewClear=!mixedBusiness?.approvedNamed||
+        (typeof readRoutineReviewEvidence==="function"&&(await readRoutineReviewEvidence())?.pendingClinicalReview===false);
+      var currentOrdinaryBusinessFacts;
       const unverifiedOfferLocation=!priceDecision?businessFacts.splitUnverifiedOfferLocationQuestion(text):null;
       const locationFacts=confirmedSingleBranchLocationAnswer({customerText:mixedPriceLocation?.locationText||unverifiedOfferLocation?.locationText||text,branches:clinicConfig.branches,
         language:mediaLanguage,resolvedLanguage:mediaLanguage,omitInvitation:true,
@@ -5158,6 +5169,7 @@ async function processIncomingMessage(
         const guidance=guidanceContext?.answer?guidanceContext:null;
         if(!priceDecision)return null;
         const unavailable=reason=>{priceReject(reason);return null;};
+        if(!namedBusinessReviewClear)return unavailable("clinical_evidence_missing");
         if(priceDecision.source==="customer_adjacent_course_price")return unavailable("course_terms_require_complete_contract");
         if(!livePrice||!approvedPackagePricesCurrent(priceDecision,clinicConfig.promotions,Date.now()))
           return unavailable("offer_changed");
@@ -5468,10 +5480,31 @@ async function processIncomingMessage(
       // No clinical evidence read or pending clinical veto may be bypassed.
       const verifiedRoutineDiscomfortPrompt=routineNoncommercialCorrection&&
         excerptChanges.includes("ensureVerifiedPriceReply")?routineDiscomfortPrompt:null;
+      // An already approved business/price answer needs only text validation
+      // on correction. Ignore unused model metadata here; the original
+      // action decision remains unchanged and every factual/send guard runs.
+      const verifiedMixedWording=Boolean(priceDecision&&(mixedPriceLocation||mixedPriceHours)&&
+        !bookingReady&&!reviewRequired&&!staffPriceConflict&&!currentAppointmentFacts&&
+        !priceDecision.clinicalHistory&&!priceDecision.pendingClinicalContinuation&&
+        independentCommercialTurn&&configuredOrdinaryPrice());
+      if(verifiedMixedWording){
+        replyOverrideAudit.note("verified_price_business_contract");
+        // Snapshot just the configured facts required by the accepted
+        // contract. Recheck at the same late provider boundary as prices.
+        currentOrdinaryBusinessFacts=()=>{
+          const location=mixedPriceLocation?confirmedSingleBranchLocationAnswer({
+            customerText:mixedPriceLocation.locationText,branches:clinicConfig.branches,
+            language:mediaLanguage,resolvedLanguage:mediaLanguage,omitInvitation:true}):null;
+          const schedule=mixedPriceHours?confirmedBusinessHoursAnswer({
+            customerText:mixedPriceHours.hoursText,hours:clinicConfig.hours,language:mediaLanguage}):null;
+          return (!mixedPriceLocation||Boolean(location&&location.reply===locationFacts?.reply))&&
+            (!mixedPriceHours||Boolean(schedule&&schedule.reply===hoursFacts?.reply));
+        };
+      }
       const chosen=await finalizeModelOwnedWording({config:clinicConfig,audit:replyOverrideAudit,
         verifiedModelExcerpt:value=>canRetainModelExcerpt&&value===verifiedPricingModelExcerpt,
         optionalReply:canCloseOptionalTurn,verifiedFallback:verifiedRoutineFallback,
-        textOnlyCorrection:Boolean(ordinaryTextContract),
+        textOnlyCorrection:Boolean(ordinaryTextContract||verifiedMixedWording),
         reply:reference,language:mediaLanguage,exception:Boolean(fixedAdFirstReply&&!verifiedAdOpeningUnavailable&&
           reference===fixedAdFirstReply.reply),
         candidate:languageCheckedModelReply,canSend:canSendAutomatedReply,getReply:modelGetReply,parseReply:parseAiReplyResult,
