@@ -258,6 +258,15 @@ test("full-course unit quote is only sent from an existing information review an
   verifiedReviewFallback:false,replyOverrideAudit:{note(){}},...overrides});
  const good=await execute({});
  assert.match(good.reviewPrice,/单次价格是 RM688/);
+ // A directly named course enquiry with no trial card or active promotion
+ // preserves the durable review for the unknown total, not the known unit.
+ for(const [language,text] of [["en","How much is the full course for Pulse Wave?"],["zh","脉冲波整个疗程配套多少钱"],["ms","Berapa harga pakej penuh untuk pulse wave?"]]){
+   const direct=await execute({text,commercialHistory:[{role:"user",content:text,pricingCreatedAtMs:now-1000}],
+     mediaLanguage:language,clinicConfig:{...a,promotions:[],businessType:"tcm_clinic",businessName:"Neutro Sense"}});
+   assert.match(direct.reviewPrice,/RM688/,text);
+   assert.equal(direct.reviewPriceAuthority.decision.coursePricePending,true);
+ }
+
  assert.equal(good.reviewPriceAuthority.kind,"subsequent");
  assert.equal(good.verifiedReviewFallback,true);
  for(const overrides of [{recordedReview:null},{category:"clinical"},{acceptedStaffOffer:true},{staffPriceConflict:true},
@@ -338,4 +347,121 @@ test("full-course unit quote supports all three languages and is invalidated by 
  const conflict=approvedPulseInput({...bot("[Verified STAFF message] 脉冲波调理正常价格 RM588"),pricingStaffAuthored:true},
    "我对脉冲波调理有兴趣",verifiedPulseCard,"How much is the full course?");
  assert.equal(resolveRegularPriceReply(conflict),null);
+});
+
+test("standing regular rates parse the actual facial treatment configuration without granting promotion authority",()=>{
+ const {configuredRegularRate}=require("../src/utils/repeatVisitPriceReply");
+ const rates={
+  [face]:"Normal Price RM888; any current First Trial price or promotional gift must come from active promotions",
+  "9D 逆龄抗衰":"Normal Price RM1,288; any current First Trial price or promotional gift must come from active promotions"
+ };
+ for(const [treatment,expected] of [[face,"RM888"],["9D 逆龄抗衰","RM1288"]]){
+   const a=input(treatment+"正常价格多少钱？");
+   a.services=a.services.map(s=>s.name===treatment?{...s,priceRange:rates[treatment]}:s);
+   assert.equal(configuredRegularRate(a.services.find(s=>s.name===treatment)),expected);
+   const quote=resolveRegularPriceReply(a);
+   assert.equal(quote?.mode,"regular_quote");
+   assert.match(quote.reply,new RegExp(expected));
+   const {selectedSpecialPriceCurrent}=require("../src/utils/reactivePricingAuthority");
+   assert.equal(selectedSpecialPriceCurrent({...a,authority:{kind:"subsequent",decision:quote}}),true);
+   const invalid={...a,services:a.services.map(s=>s.name===treatment?{...s,priceRange:rates[treatment]+"; RM488 first trial"}:s)};
+   assert.equal(resolveRegularPriceReply(invalid)?.mode,"information_review");
+   assert.equal(selectedSpecialPriceCurrent({...invalid,authority:{kind:"subsequent",decision:quote}}),false);
+ }
+ for(const priceRange of ["Normal Price RM888; RM488 first trial","Normal Price RM888-RM1288","Normal Price RM8,8","RM888 promo","Normal Price RM888; any current First Trial price or promotional gift must come from active promotions RM488"]){
+   assert.equal(configuredRegularRate({priceRange}),null,priceRange);
+ }
+});
+
+test("explicit subsequent single-session questions share the known regular rate, not a package or trial amount",()=>{
+ const {selectedSpecialPriceCurrent}=require("../src/utils/reactivePricingAuthority");
+ for(const [language,q] of [["en","How much per session for Pulse Wave after the trial?"],
+   ["en","How much is the second session for Pulse Wave?"],["zh","第二次做多少钱？"],
+   ["zh","脉冲波调理续做单次多少钱？"],["ms","Berapa harga sesi kedua?"],["ms","Berapa harga selepas percubaan?"]]){
+   const a=approvedPulseInput("我对脉冲波调理有兴趣",bot("脉冲波调理 First Trial RM388"),q);
+   const quote=resolveRegularPriceReply({...a,language});
+   assert.equal(quote?.mode,"regular_quote",q);
+   assert.equal(quote.treatment,pulse,q);
+   assert.match(quote.reply,/RM688/);
+   assert.doesNotMatch(quote.reply,/RM388/);
+   assert.equal(selectedSpecialPriceCurrent({...a,language,authority:{kind:"subsequent",decision:quote}}),true,q);
+   assert.equal(resolveRegularPriceReply({...a,language,staffPriceConflict:true}),null,q);
+   assert.equal(resolveRegularPriceReply({...a,language,services:a.services.map(s=>s.name===pulse?{...s,priceRange:""}:s)}),null,q);
+ }
+ for(const q of ["How much per session?","How much is the first trial price?","How much is the package after the trial?","How much is the second session? I am pregnant","Do not tell me the price of the second session","How long does the second session take?","How much discount for the second session?","How much deposit for the second session?","第二次的配套多少钱？"]){
+   const a=approvedPulseInput("我对脉冲波调理有兴趣",bot("脉冲波调理 First Trial RM388"),q);
+   assert.equal(resolveRegularPriceReply(a),null,q);
+ }
+});
+
+test("explicit Pulse Wave course price can disclose the configured unit rate without an active offer or staff card",()=>{
+ const {selectedSpecialPriceCurrent}=require("../src/utils/reactivePricingAuthority");
+ for(const [language,rows] of [
+   ["en",["How much is the full course for Pulse Wave?"]],
+   ["zh",["脉冲波整个疗程配套多少钱"]],
+   ["ms",["Berapa harga pakej penuh untuk pulse wave?"]],
+   ["en",["我对脉冲波调理有兴趣",bot("Pulse Wave First Trial RM388"),"How much is the full course?"]],
+   ["en",["我对脉冲波调理有兴趣",bot("脉冲波调理属于全身护理"),"How much is the full course?"]]
+ ]){
+   const a=approvedPulseInput(...rows);
+   if(rows.length===1)a.promotions=[];
+   const quote=resolveRegularPriceReply({...a,language});
+   assert.equal(quote?.mode,"regular_quote",a.customerText);
+   assert.equal(quote.coursePricePending,true);
+   assert.match(quote.reply,/RM688/);
+   assert.doesNotMatch(quote.reply,/RM388/);
+   assert.equal(selectedSpecialPriceCurrent({...a,language,authority:{kind:"subsequent",decision:quote}}),true);
+ }
+ for(const a of [
+   approvedPulseInput("How much is the full course?"),
+   approvedPulseInput("我对脉冲波调理有兴趣",bot("建议您做骨盆调理"),"How much is the full course?"),
+   approvedPulseInput("我对脉冲波调理有兴趣",bot("Pulse Wave First Trial RM288"),"How much is the full course?"),
+   approvedPulseInput("我怀孕了","How much is the full course for Pulse Wave?"),
+   approvedPulseInput("我对脉冲波调理有兴趣",{...verifiedPulseCard,verifiedOutboundImageUrl:"https://example.test/wrong"},"How much is the full course?")
+ ])assert.equal(resolveRegularPriceReply(a),null,a.customerText);
+});
+
+test("actual server recovers a verified regular rate from model-only information review, never a staff or clinical veto",async()=>{
+ const a=approvedPulseInput("How much is the regular price for Pulse Wave?");
+ const source=require("node:fs").readFileSync(require.resolve("../src/server"),"utf8");
+ const start=source.indexOf("    const regularPriceEligible = naturalReplyAuthority");
+ const end=source.indexOf("    if(regularPriceReply)twoTreatmentQuote=null;",start);
+ assert.ok(start>0&&end>start);
+ const execute=overrides=>require("node:vm").runInNewContext("(async()=>{"+source.slice(start,end)+";return {regularPriceReply,flagged,reviewRequired,reviewType,modelPricingIntent};})()",{
+   require:require("node:module").createRequire(require.resolve("../src/server")),
+   naturalReplyAuthority:true,aiPricingEnabled:true,bookingReady:false,keywordReason:null,urgentSafety:false,marketingStopQuestion:false,
+   fixedAdFirstReply:null,isActiveSafetyConcern:()=>false,hasClinicalMediaRisk:require("../src/utils/aiReviewPolicy").hasClinicalMediaRisk,
+   isExplicitStaffRequest:()=>false,isDefiniteAppointmentCancellation:()=>false,flagged:true,reviewRequired:true,reviewType:"information",
+   contact:{mode:"ai",needs_attention:false},modelPricingIntent:{structured:true,outcome:"review_required",reviewType:"information"},
+   languageReviewRequired:false,acceptedStaffOffer:null,rm68ClinicalConcern:false,details:null,canSendAutomatedReply:()=>true,
+   text:a.customerText,commercialHistory:a.conversationHistory,clinicConfig:a,selectedPricingApproval:{decision:null},
+   staffPriceConflict:false,languageCheckedModelReply:"",mediaLanguage:"en",resolveRegularPriceReply,
+   readRoutineReviewEvidence:async()=>({pendingClinicalReview:false}),clinicalAcknowledgement:"The clinic will confirm the regular price.",
+   twoTreatmentQuote:null,continuity:require("../src/utils/neutroPriceContinuity"),replyOverrideAudit:{note(){}},...overrides});
+ const good=await execute({});
+ assert.equal(good.flagged,false);
+ assert.equal(good.reviewRequired,false);
+ assert.equal(good.reviewType,null);
+ assert.match(good.regularPriceReply.reply,/RM688/);
+ for(const overrides of [{reviewType:"clinical"},{contact:{mode:"human"}},{contact:{mode:"ai",needs_attention:true}},
+   {acceptedStaffOffer:{}},{rm68ClinicalConcern:true},{languageReviewRequired:true},{staffPriceConflict:true},
+   {canSendAutomatedReply:()=>false},{details:{appointmentPreference:"tomorrow"}},
+   {modelPricingIntent:{structured:true,outcome:"review_required",reviewType:"information",currentRoutineClinicalVeto:true}},
+   {readRoutineReviewEvidence:async()=>({pendingClinicalReview:true})},{readRoutineReviewEvidence:async()=>null}]){
+   const blocked=await execute(overrides);
+   assert.equal(blocked.flagged,true,JSON.stringify(overrides));
+   assert.equal(blocked.regularPriceReply,null);
+ }
+ const full=approvedPulseInput("How much is the full course for Pulse Wave?");
+ const pending=await execute({text:full.customerText,commercialHistory:full.conversationHistory});
+ assert.equal(pending.flagged,true);
+ assert.equal(pending.regularPriceReply,null);
+ const {finalizePricingMediaAuthority}=require("../src/utils/finalPricingMediaAuthority");
+ const {selectReactivePricingAuthority}=require("../src/utils/reactivePricingAuthority");
+ const authority=selectReactivePricingAuthority({repeatVisitPriceReply:good.regularPriceReply});
+ const media=finalizePricingMediaAuthority({authorityRequired:true,
+   approvedDecision:{type:"price",treatment:pulse,prices:[{name:"Main offer",price:"RM388"}]},
+   repeatVisitPriceReply:good.regularPriceReply,replyAuthority:authority,reply:good.regularPriceReply.reply,promotions:a.promotions});
+ assert.equal(media.decision,null);
+ assert.equal(media.reason,"subsequent_session_text_only");
 });

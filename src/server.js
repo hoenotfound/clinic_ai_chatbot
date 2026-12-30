@@ -3057,14 +3057,35 @@ async function processIncomingMessage(
     // Explicit regular-price questions use the standing service facts, not
     // promotional authorization. Keep the same text-only reply/review path
     // for all treatments and channels; do not weaken clinical or ownership gates.
-    const regularPriceReply = naturalReplyAuthority && !flagged && !bookingReady &&
+    const regularPriceEligible = naturalReplyAuthority && !bookingReady &&
       !keywordReason && !urgentSafety && !marketingStopQuestion && !fixedAdFirstReply &&
       !isActiveSafetyConcern(text) && !hasClinicalMediaRisk(text) && !isExplicitStaffRequest(text) &&
-      !isDefiniteAppointmentCancellation(text)
+      !isDefiniteAppointmentCancellation(text);
+    // A structured, model-only INFORMATION review must not veto a known
+    // regular rate. Reuse the same resolver, not a separate quote authority.
+    // Never clear an existing staff task, clinical review or another question.
+    const regularPriceReviewEligible = flagged && reviewRequired && reviewType==="information" &&
+      aiPricingEnabled && contact.mode==="ai" && !contact.needs_attention &&
+      modelPricingIntent?.structured===true && modelPricingIntent.outcome==="review_required" &&
+      modelPricingIntent.reviewType==="information" && !modelPricingIntent.currentRoutineClinicalVeto &&
+      modelPricingIntent.promotionOption==null && !languageReviewRequired && !acceptedStaffOffer &&
+      !rm68ClinicalConcern && !details?.appointmentScheduling && !details?.appointmentProposal &&
+      !details?.appointmentPreference && (!canSendAutomatedReply || canSendAutomatedReply()) &&
+      !require("./utils/verifiedPriceReply").hasAdditionalPriceFallbackQuestion(text);
+    const regularPriceCandidate = regularPriceEligible && (!flagged || regularPriceReviewEligible)
       ? resolveRegularPriceReply({customerText:text,conversationHistory:commercialHistory,
           services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
           promotions:clinicConfig.promotions,approvedDecision:selectedPricingApproval.decision,staffPriceConflict,
-          draft:languageCheckedModelReply,language:mediaLanguage}) ||
+          draft:languageCheckedModelReply,language:mediaLanguage}) : null;
+    if(regularPriceReviewEligible&&regularPriceCandidate?.mode==="regular_quote"&&
+       !regularPriceCandidate.coursePricePending && (await readRoutineReviewEvidence())?.pendingClinicalReview===false &&
+       (!canSendAutomatedReply || canSendAutomatedReply())){
+      flagged=false;reviewRequired=false;reviewType=null;clinicalAcknowledgement=null;
+      modelPricingIntent=null;
+      replyOverrideAudit.note("verified_regular_price_information_review_recovery");
+    }
+    const regularPriceReply = regularPriceEligible && !flagged
+      ? regularPriceCandidate ||
         (aiPricingEnabled&&!staffPriceConflict&&!selectedPricingApproval.decision&&!twoTreatmentQuote&&
           continuity.trialQuantityReply({customerText:text,conversationHistory:commercialHistory,
             services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions}))

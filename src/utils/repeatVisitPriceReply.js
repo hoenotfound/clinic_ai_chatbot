@@ -7,7 +7,7 @@ const { hasClinicalMediaRisk } = require("./aiReviewPolicy");
 const { isRecentPricingThread, isVerifiedStaffTurn, pricingMessageText } = require("./priceFollowUpContext");
 const { serviceCandidates, findServicesInText, NON_TREATMENT_ANCHOR_PATTERN } = require("./conversationPromptContext");
 
-const SECOND_VISIT = /(?:第\s*[二兩两2]\s*(?:次|回)|(?:下次|下一次|再做|续做|續做|后续|後續|之后|之後|往后|往後)\s*(?:做|护理|護理|疗程|療程|收费|收費|价|價)?|(?:正常|原)[价價]|(?:单次|單次|每次|每回)(?:收[费費]|[价價]|多少钱|多少錢)?|\b(?:second|subsequent|repeat|next)\s+(?:session|visit|treatment)|\bafter\s+(?:the\s+)?(?:first\s+)?(?:session|visit|treatment|trial|promotion|promo)|\b(?:normal|regular)\s+(?:session\s+)?(?:price|rate|fee)|\b(?:per[\s-]?session|individual[\s-]?session)\s*(?:price|cost|rate|fee)?|\b(?:kali|sesi|rawatan)\s+(?:kedua|seterusnya)\b)/iu;
+const SECOND_VISIT = /(?:第\s*[二兩两2]\s*(?:次|回)|(?:下次|下一次|再做|续做|續做|后续|後續|之后|之後|往后|往後)\s*(?:做|护理|護理|疗程|療程|收费|收費|价|價)?|(?:正常|原)[价價]|(?:单次|單次|每次|每回)(?:收[费費]|[价價]|多少钱|多少錢)?|\b(?:second|subsequent|repeat|next)\s+(?:session|visit|treatment)|\bafter\s+(?:the\s+)?(?:first\s+)?(?:session|visit|treatment|trial|promotion|promo)|\b(?:normal|regular)\s+(?:session\s+)?(?:price|rate|fee)|\b(?:per[\s-]?session|individual[\s-]?session)\s*(?:price|cost|rate|fee)?|\b(?:kali|sesi|rawatan)\s+(?:kedua|seterusnya)\b|\bselepas\s+(?:sesi\s+|rawatan\s+)?(?:percubaan|trial|pertama|promosi)\b)/iu;
 const PRICE_WORDS = /(?:价钱|價錢|价格|價格|价位|價位|收费|收費|费用|費用|多少钱|多少錢|几多钱|幾多錢|\bhow\s+much\b|\b(?:price|cost|charge|fee|rate|harga|berapa)\b)/iu;
 const TOPIC_RESET = /(?:换个(?:疗程|療程|护理|護理)|換個(?:療程|护理|護理)|改聊|换话题|換話題|另外想(?:了解|问|問)(?:别的|別的|其他)|不要(?:这个|這個)(?:疗程|療程|护理|護理)|(?:不要|不想做|不考虑|不考慮|没兴趣|沒興趣)\s*(?:3D|9D)(?:\s*小颜术|\s*逆龄)?|不想(?:做|了解)(?:这个|這個)(?:疗程|療程|护理|護理)|\b(?:switch\s+treatment|another\s+treatment|different\s+treatment|not\s+interested\s+in\s+this\s+treatment|stop|unsubscribe)\b)/iu;
 const MAX_SESSION_AGE_MS = 3 * 60 * 60 * 1000;
@@ -37,16 +37,31 @@ function isExplicitNormalPriceQuestion(text) {
 // printed on an old offer. Accept only one explicitly labelled configured rate.
 function configuredRegularRate(service) {
   const value=String(service?.priceRange||"").normalize("NFKC").trim();
-  const match=/^(?:(?:normal|regular|standard|usual)\s+(?:price|rate|fee)|正常[价價](?:格)?|正[价價]|harga\s+(?:biasa|normal))\s*[:：]?\s*(?:RM|MYR)\s*([1-9]\d{0,5}|\d{1,3}(?:,\d{3})+)(?:\.00)?(?:\s*(?:per\s+(?:session|treatment)|\/\s*(?:session|treatment)|每次))?(?:\s*;\s*promotional amount from active promotions)?$/iu.exec(value);
+  const match=/^(?:(?:normal|regular|standard|usual)\s+(?:price|rate|fee)|正常[价價](?:格)?|正[价價]|harga\s+(?:biasa|normal))\s*[:：]?\s*(?:RM|MYR)\s*([1-9]\d{0,5}|\d{1,3}(?:,\d{3})+)(?:\.00)?(?:\s*(?:per\s+(?:session|treatment)|\/\s*(?:session|treatment)|每次))?(?:\s*;\s*(?:promotional amount from active promotions|any current First Trial price or promotional gift must come from active promotions))?$/iu.exec(value);
   if(!match)return null;
   const amount=Number(match[1].replace(/,/gu,""));
   return Number.isSafeInteger(amount)&&amount>0&&amount<=999999?"RM"+amount:null;
 }
 
-// Full-course pricing must not multiply a single-session rate. The
-// currently approved Pulse Wave regular rate can be stated as a unit
-// price only, after a fresh customer selection and the matching delivered
-// trial card. This is a regular text quote, never a package or media quote.
+// Only explicit later-session questions qualify; generic "per session" before
+// a trial may still be asking about the initial offer. Never infer regular
+// pricing just from the model's subsequent_session classification.
+function explicitLaterUnitPriceQuestion(text){
+  const value=String(text||"").normalize("NFKC").trim();
+  const later=/(?:第\s*[二兩两2]\s*(?:次|回)|(?:下次|下一次|续做|續做|后续|後續|之后|之後|往后|往後)|\b(?:second|subsequent|repeat|next|later|follow-up)\s+(?:session|visit|treatment)|\bafter\s+(?:the\s+)?(?:first\s+)?(?:session|visit|treatment|trial|promotion|promo)|\b(?:kali|sesi|rawatan)\s+(?:kedua|seterusnya)|\bselepas\s+(?:sesi\s+|rawatan\s+)?(?:percubaan|trial|pertama|promosi)\b)/iu;
+  return value.length<=180&&later.test(value)&&hasExplicitPriceRequest(value)&&
+    !TOPIC_RESET.test(value)&&!require("./customerEnquiryEvidence").hasDeclinedCommercialEnquiry(value)&&
+    !/(?:配套|套餐|组合|組合|\b(?:package|pakej|bundle|combo|discount|voucher|deposit|refund|booking fee|cancellation fee)\b|折扣|优惠券|優惠券|订金|訂金|定金|押金|退款|(?:不要|不想|不用|无需|無需).{0,15}(?:价|價|钱|錢|收费)|\b(?:don't|do not|no need to)\b.{0,30}\b(?:price|cost|fee|rate)\b)/iu.test(value)&&
+    !require("./verifiedPriceReply").hasAdditionalPriceFallbackQuestion(value);
+}
+
+// Full-course pricing can disclose a configured regular unit rate without
+// a trial card, provided the current or recent customer-selected service
+// is independently verified and no competing treatment or quote intervenes.
+// It never multiplies a unit rate into a package total.
+function configuredSessionUnit(service){
+  return /(?:per\s+(?:session|treatment)|\/\s*(?:session|treatment)|每次)/iu.test(String(service?.priceRange||""));
+}
 function fullCoursePriceQuestion(text){
   const value=String(text||"").normalize("NFKC").trim();
   return /^(?:请问|請問)?\s*(?:(?:如果|那|那么|那麼)(?:是)?)?\s*(?:平时|平時|正常|普通)?\s*(?:(?:脉冲波|脈衝波|脉冲能量波|脈衝能量波)(?:调理|調理|护理|護理)?(?:的)?\s*)?(?:整个|整個|完整|全套)(?:疗程|療程)(?:配套|套餐)?(?:的)?\s*(?:多少(?:钱|錢)|价钱多少|價格多少|价格多少|收费多少|收費多少)[?？。!！\s]*$/u.test(value)||
@@ -77,10 +92,11 @@ function pulseCourseRegularReply({customerText,conversationHistory,services,serv
   const service=services.find(s=>s.name==="脉冲波调理"),rate=configuredRegularRate(service);
   const {pulseTrial,matchingTrialImage}=require("./neutroPriceContinuity");
   const trial=pulseTrial(promotions,now);
-  if(!rate||!trial)return null;
+  if(!rate||!configuredSessionUnit(service))return null;
   const candidates=serviceCandidates(services,serviceAliases);
   const treatmentNames=text=>[...new Set(findServicesInText(text,candidates))].filter(n=>!NON_TREATMENT_ANCHOR_PATTERN.test(n));
-  if(treatmentNames(customerText).some(n=>n!==service.name)||
+  const currentNames=treatmentNames(customerText);
+  if(currentNames.some(n=>n!==service.name)||
      conflictingRegularStaffPrice({conversationHistory:turns,service,candidates,rate,trial,now}))return null;
   let start=turns.length, newer=now+60000;
   while(start>0){
@@ -91,28 +107,43 @@ function pulseCourseRegularReply({customerText,conversationHistory,services,serv
   }
   const recent=turns.slice(start);
   if(!recent.length||!isRecentPricingThread(recent,0,now))return null;
-  let selected=-1;
+  // A fresh explicit name is stronger than an old recommendation, even
+  // before the first trial is advertised. Earlier clinical evidence remains
+  // a veto. A generic course question still needs a fresh customer anchor.
+  const directlyNamed=currentNames.length===1&&currentNames[0]===service.name;
+  let selected=directlyNamed?recent.length-1:-1;
   for(let i=recent.length-2;i>=0;i--){
     const t=recent[i],copy=pricingMessageText(t);
     if(t.role!=="user")continue;
     if(hasClinicalMediaRisk(copy)||TOPIC_RESET.test(copy)||require("./attentionTriggers").checkKeywordTriggers(copy))return null;
     const names=[...new Set(findServicesInText(copy,candidates))].filter(n=>!NON_TREATMENT_ANCHOR_PATTERN.test(n));
     if(names.length){
+      if(directlyNamed&&names.every(n=>n!==service.name))break;
       if(names.length!==1||names[0]!==service.name||
          !/(?:有兴趣|有興趣|想了解|想咨询|想諮詢|想做|感兴趣|感興趣|\b(?:interested|want to know|would like to know|berminat)\b)/iu.test(copy)||
          /(?:不想|不要|不考虑|不考慮|没兴趣|沒興趣|不是|拒绝|拒絕|\b(?:not interested|don't want|do not want|no interest|tak nak|tidak mahu)\b)/iu.test(copy))return null;
       selected=i;break;
     }
-    if(!/^(?:全身(?:吧|呢)?|整体|整體|都有|如果疗程的话是怎么算|如果療程的話是怎麼算)[?？。!！\s]*$/u.test(copy.trim()))return null;
+    if(!/^(?:全身(?:吧|呢)?|整体|整體|都有|如果疗程的话是怎么算|如果療程的話是怎麼算)[?？。!！\s]*$/u.test(copy.trim())&&!directlyNamed)return null;
   }
   if(selected<0||recent.some(t=>t.role==="user"&&hasClinicalMediaRisk(pricingMessageText(t))))return null;
   const after=recent.slice(selected+1,-1);
   const matching=t=>matchingTrialImage(t,trial)&&(!t.verifiedOutboundImageUrl||t.verifiedOutboundImageUrl===trial.imageUrl);
-  if(!after.some(matching)||after.some(t=>{
+  if(after.some(t=>{
     if(isVerifiedStaffTurn(t))return !matching(t);
     if(t.role!=="assistant")return false;
     const copy=pricingMessageText(t);
-    return !t.pricingDeliveredBotMessage||treatmentNames(copy).some(n=>n!==service.name)||
+    const named=treatmentNames(copy);
+    // An exact delivered first-trial text/caption is scope evidence, not
+    // permission to reissue the trial or derive a package price.
+    const trialText=trial&&t.pricingDeliveredBotMessage&&
+      (require("./neutroPriceContinuity").matchesTrialCaption(copy,trial)||
+       named.length===1&&named[0]===service.name&&
+       /^(?:Pulse Wave(?: treatment)?|脉冲波调理)\s*(?:First[ -]*Trial|首次体验)\s*[:：]?\s*(?:RM|MYR)\s*\d+[.。!！\s]*$/iu.test(copy)&&
+       require("./myrAmountClaims").scanMyrAmounts(copy).length===1&&
+       require("./myrAmountClaims").scanMyrAmounts(copy)[0].amount===trial.pricing.offer);
+    if(trialText&&(!t.verifiedOutboundImageUrl||t.verifiedOutboundImageUrl===trial.imageUrl))return false;
+    return !t.pricingDeliveredBotMessage||named.some(n=>n!==service.name)||
       /(?:RM|MYR)\s*\d/iu.test(copy)||
       /(?:另外|其他|独立|另一个|还有|也有|配套|套餐).{0,30}(?:疗程|療程|调理|調理|护理|護理)/iu.test(copy);
   }))return null;
@@ -129,7 +160,9 @@ function pulseCourseRegularReply({customerText,conversationHistory,services,serv
 function resolveRegularPriceReply({customerText,conversationHistory=[],services=[],serviceAliases=[],
   promotions=[],approvedDecision=null,staffPriceConflict=false,draft="",language="zh",now=Date.now()}={}) {
   if(fullCoursePriceQuestion(customerText))return pulseCourseRegularReply({customerText,conversationHistory,services,serviceAliases,promotions,staffPriceConflict,language,now});
-  if(!isExplicitNormalPriceQuestion(customerText)||hasClinicalMediaRisk(customerText))return null;
+  const normalQuestion=isExplicitNormalPriceQuestion(customerText);
+  const laterUnit=!normalQuestion&&explicitLaterUnitPriceQuestion(customerText);
+  if((!normalQuestion&&!laterUnit)||hasClinicalMediaRisk(customerText))return null;
   // The exact trial caption names a complimentary moxa gift. It does not
   // change the customer-selected treatment into a second paid service.
   const {pulseTrial,matchesTrialCaption,matchingTrialImage}=require("./neutroPriceContinuity");
@@ -161,7 +194,7 @@ function resolveRegularPriceReply({customerText,conversationHistory=[],services=
   const verifiedIdentity=Boolean(service && (approvedDecision?.treatment===treatment || context?.treatment===treatment));
   let rate=!staffPriceConflict&&!scoped&&verifiedIdentity&&approvedDecision?.pendingClinicalContinuation!==true&&
     approvedDecision?.clinicalHistory!==true?configuredRegularRate(service):null;
-  if(!rate&&!service?.priceRange&&treatment==="脉冲波调理"&&verifiedIdentity&&!staffPriceConflict&&!scoped&&
+  if(!laterUnit&&!rate&&!service?.priceRange&&treatment==="脉冲波调理"&&verifiedIdentity&&!staffPriceConflict&&!scoped&&
      !approvedDecision?.pendingClinicalContinuation&&!approvedDecision?.clinicalHistory){
     const normal=trial?.pricing.normal;
     if(Number.isSafeInteger(normal)&&normal>trial.pricing.offer&&normal<=999999)rate="RM"+normal;
@@ -169,23 +202,36 @@ function resolveRegularPriceReply({customerText,conversationHistory=[],services=
   // A recent human quote for this same treatment is authoritative evidence
   // of a potential conflict even if the model marked "subsequent_session".
   if(rate&&conflictingRegularStaffPrice({conversationHistory,service,candidates,rate,trial,now}))rate=null;
+  // Keep existing unknown-rate and package-handoff behaviour for newly
+  // recognized later-session wording; do not take over with a bare refusal.
+  if(laterUnit&&!rate)return null;
   const locale=String(language).slice(0,2).toLowerCase();
   if(!rate) return {treatment,mode:"information_review",
     reply:locale==="en"?"The regular price needs to be confirmed by our clinic team first 😊":
       locale==="ms"?"Harga biasa perlu disahkan oleh pihak pusat dahulu ya 😊":"正常收费需要由门店同事先确认哦 😊"};
   const {localizedPriceServiceName,preserveVerifiedModelQuote}=require("./verifiedPriceReply");
   const display=localizedPriceServiceName(treatment,locale);
+  if(laterUnit){
+    const perSession=configuredSessionUnit(service);
+    const label=locale==="en"?(perSession?" per session":""):locale==="ms"?(perSession?" setiap sesi":""):"";
+    return {treatment,mode:"regular_quote",reply:locale==="en"?
+      "The regular price for "+display+" is "+rate+label+". The clinic can confirm any specific follow-up or package rates.":
+      locale==="ms"?"Harga biasa untuk "+display+" ialah "+rate+label+". Pihak pusat boleh mengesahkan harga sesi susulan atau pakej tertentu.":
+      display+(perSession?"的正常单次价格是 ":"的正常价格是 ")+rate+" 😊 如有后续护理或配套优惠，门店可以再确认具体收费哦。"};
+  }
+  const perSession=configuredSessionUnit(service);
   const original=String(draft||"").trim();
   // Normalize only the explicitly regular-price label for the existing
   // bounded quote validator; keep the original wording when it validates.
   const regularLabel=/(?:\b(?:normal|regular|standard|usual)\s+(?:price|rate|fee)\b|正常[价價](?:格)?|正[价價]|\bharga\s+(?:biasa|normal)\b)/iu;
   const validation=original.replace(display,treatment).replace(regularLabel,locale==="zh"?"价格":locale==="ms"?"harga":"price");
   const natural=regularLabel.test(original)&&
+    (!perSession||/(?:per\s+(?:session|treatment)|each\s+session|setiap\s+sesi|每次|单次|單次)/iu.test(original))&&
     !/(?:\b(?:promo(?:tional)?|trial|offer|voucher|discount|not|maybe|approximately)\b|首次|优惠|優惠|折扣|不是|不确定|不確定|大概|可能|[?？])/iu.test(original)&&
     preserveVerifiedModelQuote({reply:validation,treatment,prices:[{name:"Main offer",price:rate}],firstTrialQuote:false});
   return {treatment,mode:"regular_quote",reply:natural?original:
-    locale==="en"?"The regular price for "+display+" is "+rate+" 😊":
-    locale==="ms"?"Harga biasa untuk "+display+" ialah "+rate+" 😊":display+" 的正常价格是 "+rate+" 😊"};
+    locale==="en"?"The regular price for "+display+" is "+rate+(perSession?" per session":"")+" 😊":
+    locale==="ms"?"Harga biasa untuk "+display+" ialah "+rate+(perSession?" setiap sesi":"")+" 😊":display+(perSession?" 的正常单次价格是 ":" 的正常价格是 ")+rate+" 😊"};
 }
 
 function hasExplicitSubsequentPriceEvidence(text) {
