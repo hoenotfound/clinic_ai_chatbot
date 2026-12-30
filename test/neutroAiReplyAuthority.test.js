@@ -1819,6 +1819,15 @@ test("actual server final wording boundary holds backend output and never bypass
      }
    }
  }
+ // Repeated amount request after a booking invitation remains pricing.
+ for(const mode of ["observe","enabled"]){
+   const opts={verified:true,semantic:true,facialCase:"returning",customerText:"pls share... 1 session around how much ya",
+     language:"en",senderId:2,mode,staleAppointmentMetadata:true,correctionExhausted:true};
+   const recovered=await run(opts);
+   assert.match(recovered.result.reply,/RM488/u);
+   assert.equal(recovered.reviews,0);
+   assert.equal((await run({...opts,takeover:true})).result.reply,undefined);
+ }
  // Reproduce the two distinct approved production pricing sources and
  // actual package terms; no hard-coded customer phrase or delivery bypass.
  for(const mode of ["observe","enabled"])for(const [pelvicCase,customerText] of [["delivered","请问多少钱"],["returning","价格"]]){

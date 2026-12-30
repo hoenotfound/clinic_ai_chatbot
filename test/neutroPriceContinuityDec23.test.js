@@ -169,3 +169,43 @@ test("joint pricing and duration recognise the same two clauses throughout recov
    assert.equal(recoveryQuestion(q),false,q);
  }
 });
+
+test("delivered facial concern choice survives a location and fee question",()=>{
+ const a=input("想了解",bot("3D 小颜术 着重脸型轮廓，9D 逆龄抗衰 着重紧致。你主要想改善哪一个？"),
+   "脸部轮廓",bot("建议先了解3D 小颜术，可以先做1对1评估。"),"请问你们在哪里的？ 收费？");
+ check(a,face);
+ const changed={...a,conversationHistory:a.conversationHistory.map((t,i)=>i===2?{...t,content:"我想了解其他疗程"}:t)};
+ assert.equal(resolveEngagedSingleServicePrice(changed),null);
+});
+
+test("customer choosing both facial concerns retains shared offer through administrative questions",()=>{
+ const a=input("想了解",bot("3D 小颜术 着重脸型轮廓，9D 逆龄抗衰 着重紧致。你想了解哪个？"),
+   "都有",bot("我们有 3D + 9D 组合"),"地址在哪里？",bot("PJ"),"营业时间？",bot("星期二至星期日营业"),
+   "可以先了解价格？");
+ check(a,combo);
+ const noDelivery={...a,conversationHistory:a.conversationHistory.map((t,i)=>i===3?{...t,pricingDeliveredBotMessage:false}:t)};
+ assert.equal(resolveEngagedSingleServicePrice(noDelivery),null);
+ const staff={...a,conversationHistory:a.conversationHistory.map((t,i)=>i===5?{...t,pricingStaffAuthored:true}:t)};
+ assert.equal(resolveEngagedSingleServicePrice(staff),null);
+});
+
+test("explicit shared combo question can follow the exact campaign image and verified staff logistics",()=>{
+ const {resolveNeutroComboOfferReply}=require("../src/utils/neutroComboOfferReply");
+ const {selectedSpecialPriceCurrent}=require("../src/utils/reactivePricingAuthority");
+ const q="如果选择购买这3D+9D配套，所有消费只需RM488？然后两项护理同一时间做吗";
+ const image={role:"assistant",content:"[Verified STAFF message] "+promotions[2].caption,pricingStaffAuthored:true,pricingDeliveredStaffImage:true,verifiedOutboundImageUrl:promotions[2].imageUrl};
+ const admin={role:"assistant",content:"[Verified STAFF message] 我们有开哦，只休息星期一",pricingStaffAuthored:true,pricingVerifiedStaffText:true};
+ const a=input("想了解",image,"营业时间？",admin,q);
+ const quote=resolveNeutroComboOfferReply(a);
+ assert.equal(quote?.mode,"direct");
+ assert.match(quote.reply,/RM488/);
+ assert.equal(quote.timingConfirmationRequired,true);
+ assert.equal(quote.mediaAllowed,false);
+ for(const treatment of [face,"9D 逆龄抗衰",combo])
+   assert.equal(hasConflictingStaffPrice({...a,treatment}),false);
+ assert.ok(selectedSpecialPriceCurrent({...a,language:"zh",authority:{kind:"combo",decision:quote}}));
+ for(const changed of [{...image,content:image.content.replace("RM488","RM588")},{...image,pricingDeliveredStaffImage:false},{...image,verifiedOutboundImageUrl:"https://example.test/wrong"}]){
+   assert.equal(resolveNeutroComboOfferReply(input("想了解",changed,"营业时间？",admin,q)),null);
+ }
+ assert.equal(resolveNeutroComboOfferReply(input("想了解",image,"营业时间？",{...admin,content:"RM688 才是现价"},q)),null);
+});

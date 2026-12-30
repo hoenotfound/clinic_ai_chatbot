@@ -225,3 +225,33 @@ test("final wording hold records verified pricing before the send plan exists",a
  assert.equal(writes[0].mediaReason,"final_non_model_wording_held");
  assert.equal(writes[0].mediaPackagesSelected,0);
 });
+
+test("a mistaken model clinical acknowledgement cannot block a verified hours and price question",async()=>{
+ const source=require("node:fs").readFileSync(require.resolve("../src/server"),"utf8");
+ const start=source.indexOf('    const businessPriceReviewFacts=require("./utils/verifiedPricingBusinessFacts");');
+ const end=source.indexOf("    // This explicit clinic opt-in",start);
+ assert.ok(start>0&&end>start);
+ const a=fixture(),policy=require("../src/utils/aiReviewPolicy");
+ a.customerText=a.conversationHistory.at(-1).content="Operation hours, price ?";
+ const execute=overrides=>require("node:vm").runInNewContext("(async()=>{"+source.slice(start,end)+";return {reviewType,clinicalAcknowledgement};})()",{
+  require:require("node:module").createRequire(require.resolve("../src/server")),aiPricingEnabled:true,flagged:true,reviewRequired:true,reviewType:"clinical",
+  modelPricingIntent:{structured:true,outcome:"review_required",reviewType:"clinical"},languageReviewRequired:false,
+  clinicalAcknowledgement:"The practitioner can check with you.",acceptedStaffOffer:null,contact:{mode:"ai",needs_attention:false},
+  keywordReason:null,urgentSafety:false,marketingStopQuestion:false,bookingReady:false,isActiveSafetyConcern:()=>false,
+  isExplicitStaffRequest:()=>false,hasClinicalMediaRisk:policy.hasClinicalMediaRisk,categorizeAiReview:policy.categorizeAiReview,
+  rm68ClinicalConcern:false,needsUnverifiedPulseDepthReview:()=>false,clinicConfig:{...a,businessType:"tcm_clinic",businessName:"Neutro Sense"},
+  commercialHistory:a.conversationHistory,text:a.customerText,canSendAutomatedReply:()=>true,
+  readRoutineReviewEvidence:async()=>({pendingClinicalReview:false}),replyOverrideAudit:{note(){}},
+  resolveDeliveredResultPrice,resolveApprovedPricingAssessment,hasConflictingStaffPrice:require("../src/utils/aiPricingIntentDecision").hasConflictingStaffPrice,...overrides});
+ const output=await execute({});
+ assert.equal(output.reviewType,"information");assert.equal(output.clinicalAcknowledgement,null);
+ for(const overrides of [{readRoutineReviewEvidence:async()=>({pendingClinicalReview:true})},
+   {contact:{mode:"human"}},{canSendAutomatedReply:()=>false},
+   {commercialHistory:a.conversationHistory.filter(t=>!t.verifiedOutboundImageUrl)},
+   {commercialHistory:[turn("user","我怀孕了可以做吗",70),...a.conversationHistory]},
+   {text:"I had an operation yesterday, price?"}]){
+    const held=await execute(overrides);
+    assert.equal(held.reviewType,"clinical");
+    assert.ok(held.clinicalAcknowledgement);
+ }
+});

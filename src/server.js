@@ -2311,7 +2311,7 @@ async function processIncomingMessage(
     const businessPriceReviewFacts=require("./utils/verifiedPricingBusinessFacts");
     if(aiPricingEnabled&&flagged&&reviewRequired&&reviewType==="clinical"&&
         modelPricingIntent?.structured===true&&modelPricingIntent.outcome==="review_required"&&
-        modelPricingIntent.reviewType==="clinical"&&!languageReviewRequired&&!clinicalAcknowledgement&&
+        modelPricingIntent.reviewType==="clinical"&&!languageReviewRequired&&
         !acceptedStaffOffer&&!contact.needs_attention&&contact.mode==="ai"&&
         !keywordReason&&!urgentSafety&&!marketingStopQuestion&&!bookingReady&&
         !isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)&&!hasClinicalMediaRisk(text)&&
@@ -2322,9 +2322,27 @@ async function processIncomingMessage(
         categorizeAiReview(text,reviewType)==="information"&&
         (!canSendAutomatedReply||canSendAutomatedReply())&&
         (await readRoutineReviewEvidence())?.pendingClinicalReview===false){
-      reviewType="information";
-      modelPricingIntent={...modelPricingIntent,reviewType:"information"};
-      replyOverrideAudit.note("verified_administrative_review_reclassified");
+      // A model may have supplied an acknowledgement along with its mistaken
+      // label. Discard it only for a fully verified mixed price/business
+      // question, never for a clinical or unverified administrative response.
+      const mixed=businessPriceReviewFacts.splitPriceBusinessQuestion(text);
+      const proof=clinicalAcknowledgement&&mixed&&!commercialHistory.some(turn=>turn.role==="user"&&
+        hasClinicalMediaRisk(require("./utils/priceFollowUpContext").pricingMessageText(turn)))
+        ? resolveDeliveredResultPrice({customerText:text,conversationHistory:commercialHistory,
+            services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,
+            resultMedia:clinicConfig.resultMedia,
+            complimentaryAssessmentExperienceEnabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true}):null;
+      if(!clinicalAcknowledgement||proof&&resolveApprovedPricingAssessment({mode:"enabled",aiDecision:proof,
+        customerText:text,conversationHistory:commercialHistory,services:clinicConfig.services,
+        serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions,resultMedia:clinicConfig.resultMedia,
+        complimentaryAssessmentExperienceEnabled:clinicConfig.automatedFollowUp?.complimentaryAssessmentExperienceEnabled===true}).decision&&
+        !hasConflictingStaffPrice({treatment:proof.treatment,conversationHistory:commercialHistory,
+          services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,promotions:clinicConfig.promotions})){
+        clinicalAcknowledgement=null;
+        reviewType="information";
+        modelPricingIntent={...modelPricingIntent,reviewType:"information"};
+        replyOverrideAudit.note("verified_administrative_review_reclassified");
+      }
     }
 
     // This explicit clinic opt-in lets a verified current Meta creative
@@ -3392,6 +3410,7 @@ async function processIncomingMessage(
       ? resolveNeutroComboOfferReply({
           customerText: text,
           inboundAt:savedInbound.created_at,
+          conversationHistory:commercialHistory,
           session: recentVerifiedPricingSession(commercialHistory,text,
             require("./utils/priceFollowUpContext").pricingContextAt({customerText:text,conversationHistory:commercialHistory,inboundAt:savedInbound.created_at})),
           services: clinicConfig.services,

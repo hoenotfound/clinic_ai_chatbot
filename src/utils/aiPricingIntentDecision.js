@@ -1568,6 +1568,8 @@ function hasConflictingStaffPrice({treatment,conversationHistory=[],services=[],
     if (!/\b(?:RM|MYR)\s*\d/iu.test(content.normalize("NFKC"))) continue;
     const active=getActivePromotions(promotions,new Date(now))
       .filter(p=>p.linkedService===treatment && p.sendOnPriceQuery===true);
+    const shared=require("./verifiedPriceReply").verifiedSharedFacialOffer(promotions,now);
+    if(shared?.services.includes(treatment)&&require("./neutroComboOfferReply").matchesDeliveredSharedCampaignImage(turn,promotions,now))continue;
     if(treatment==="脉冲波调理" && names.includes(treatment)){
       const {matchingTrialImage,pulseTrial}=require("./neutroPriceContinuity");
       if(matchingTrialImage(turn,pulseTrial(promotions,now)))continue;
