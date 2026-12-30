@@ -1,4 +1,5 @@
 const gemini = require("./geminiService");
+const { INVALID_REPLY_HISTORY, invalidReplyHistoryError, isGeminiFinalModelTurnError } = require("../utils/aiReplyHistory");
 const claude = require("./claudeService");
 const aiRoutingTelemetry = require("../db/aiRoutingTelemetryRepo");
 const { parseAiReplyResult } = require("../utils/aiReplyResult");
@@ -130,6 +131,7 @@ async function runCandidate(
       candidate.reportOutcome?.({ status: "ready", failureKind: null });
       return raw;
     } catch (err) {
+      if (err?.code === INVALID_REPLY_HISTORY) throw err;
       lastError = err;
       const outcome = classifyCandidateHealthFailure(err);
       candidate.reportOutcome?.(outcome);
@@ -299,6 +301,8 @@ async function runGeminiModelAttempt(
       validateAiSurfaceResult(raw, options);
       return raw;
     } catch (err) {
+      // The same malformed history will fail on every key and model.
+      if (isGeminiFinalModelTurnError(err)) throw invalidReplyHistoryError();
       if (!isGeminiModelUnavailableError(err)) throw err;
       if (attempt >= boundedRetryCount) {
         throw createGeminiModelUnavailableError(model, err);
@@ -616,6 +620,7 @@ async function runGeminiReply(
       clearGeminiModelCooldown(model, env);
       return reply;
     } catch (err) {
+      if (err?.code === INVALID_REPLY_HISTORY) throw err;
       failures.push({ model, error: err });
       // Preserve the established primary-model cooldown policy. For Flash-Lite
       // with multiple configured credentials, a single capacity error may be
@@ -835,6 +840,7 @@ async function getReplyWithEnv(
       }
       return reply;
     } catch (err) {
+      if (err?.code === INVALID_REPLY_HISTORY) throw err;
       failures.push({
         provider: candidateProvider,
         code: err?.code || null,

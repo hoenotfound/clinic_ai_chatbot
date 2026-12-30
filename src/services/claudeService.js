@@ -3,6 +3,7 @@ const { recordOutboundRequest } = require("../utils/outboundPayloadDiagnostics")
 const { normalizeWorkspaceId } = require("./anthropicClient");
 const { buildSystemPrompt, normalizeOptions } = require("../utils/systemPrompt");
 const { buildConversationPromptContext } = require("../utils/conversationPromptContext");
+const { assertReplyHistory } = require("../utils/aiReplyHistory");
 
 const MODEL = process.env.CLAUDE_MODEL || "claude-sonnet-5";
 const ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages";
@@ -244,6 +245,7 @@ async function getReply(
   workspaceId = null,
   requestControl = {}
 ) {
+  assertReplyHistory(messages);
   const options = normalizeOptions(optionsOrFirstMessage);
   const resolvedKey = String(apiKey || process.env.ANTHROPIC_API_KEY || "").trim();
   if (!resolvedKey) {

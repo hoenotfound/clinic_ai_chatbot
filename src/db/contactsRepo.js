@@ -1389,7 +1389,7 @@ async function setAttention(
 // Every unresolved question gets one durable row keyed by its inbound message.
 // Keep the contact AI-owned. Concurrent duplicate webhook jobs cannot create
 // duplicate questions or trigger another staff alert.
-async function setAiReviewAttention(id, inboundMessageId, summary, category = "clinical", { unansweredOnly = false, adAttentionOnly = false, reusePending = false } = {}) {
+async function setAiReviewAttention(id, inboundMessageId, summary, category = "clinical", { unansweredOnly = false, adAttentionOnly = false, reusePending = false, readableUnansweredOnly = false } = {}) {
   if (!Number.isSafeInteger(Number(inboundMessageId)) || Number(inboundMessageId) < 1) {
     throw new Error("AI review requires the original inbound message ID.");
   }
@@ -1402,14 +1402,14 @@ async function setAiReviewAttention(id, inboundMessageId, summary, category = "c
     `WITH eligible AS MATERIALIZED (
        SELECT c.id, ${adAttentionOnly?attentionAdEvidenceSql("c"):"true"} AS retain_attention FROM contacts c
        WHERE c.id = $1 AND c.mode = 'ai'
-       ${unansweredOnly?`AND EXISTS (
+       ${(unansweredOnly || readableUnansweredOnly)?`AND EXISTS (
          SELECT 1 FROM messages inbound
          WHERE inbound.id=$2 AND inbound.contact_id=c.id AND inbound.role='user'
+         ${readableUnansweredOnly?"AND inbound.whatsapp_customer_mutation IS NULL":""}
          AND NOT EXISTS (
            SELECT 1 FROM messages staff
            WHERE staff.contact_id=c.id AND staff.role='assistant'
-             AND staff.sent_by_username IS NOT NULL
-             AND ${verifiedStaffReplySql("staff")}
+             ${readableUnansweredOnly?`AND ${acceptedDirectReplySql("staff")} AND NOT ${failedMediaSql("staff")}`:`AND staff.sent_by_username IS NOT NULL AND ${verifiedStaffReplySql("staff")}`}
              AND (staff.created_at,staff.id)>(inbound.created_at,inbound.id)
          )
        )`:""}

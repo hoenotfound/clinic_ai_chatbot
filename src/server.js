@@ -623,54 +623,123 @@ async function processIncomingBatch(items, { onItemProcessed = () => {}, isRecov
   const batch = dedupeIncomingBatch(items);
   if (!batch.length) return;
 
+  // A provider mutation cancels the original job, not the rest of the burst.
+  // Check durable state in one small per-contact read before selecting a
+  // reply target; the queued payload may predate the revoke/edit.
+  const invalidated = new Set();
+  const whatsappGroups = new Map();
+  for (const item of batch) {
+    const inbound = item?.savedInbound;
+    const contactId = Number(item?.contact?.id);
+    if (!inbound?.id || !contactId || (unwrapIncoming(item)?.channel || "whatsapp") !== "whatsapp") continue;
+    if (inbound.whatsapp_customer_mutation) invalidated.add(item);
+    if (batch.length > 1) {
+      const group = whatsappGroups.get(contactId) || [];
+      group.push(item);
+      whatsappGroups.set(contactId, group);
+    }
+  }
+  for (const [contactId, group] of whatsappGroups) {
+    const rows = await messagesRepo.getInboundMutationStatesForContact(contactId, group.map(item => item.savedInbound.id));
+    const changed = new Set(rows.filter(row => row.whatsapp_customer_mutation).map(row => Number(row.id)));
+    for (const item of group) if (changed.has(Number(item.savedInbound.id))) invalidated.add(item);
+  }
+  const isInvalidated = item => invalidated.has(item) ||
+    (item?.savedInbound?.id != null &&
+     !aiReplyCancellation.inboundMessageCanSend(item.savedInbound.id));
+
   let firstMessageWasSuppressed = false;
   let inheritedKeywordReason = null;
   let replyTargetIndex = -1;
-  const canReply = item => !item?.replyBatchRecovery?.replyTargetProcessed &&
+  let replyTargetProcessed = false;
+  const suppressed = [];
+  let targetInvalidated = false;
+  const canReply = item => !isInvalidated(item) &&
+    !item?.replyBatchRecovery?.replyTargetProcessed &&
     canGenerateAutomatedReplyForIncoming(item);
   // Safety incidents and explicit staff requests take priority over other
   // messages in a burst; normal later questions remain staff-visible.
-  for (let index = batch.length - 1; index >= 0; index -= 1) {
-    const incoming = unwrapIncoming(batch[index]);
-    const message = String(incoming?.text || "");
-    if (canReply(batch[index]) &&
-        Boolean(checkKeywordTriggers(message))) {
-      replyTargetIndex = index;
-      break;
-    }
-  }
-  if (replyTargetIndex < 0) {
-    for (let index = batch.length - 1; index >= 0; index -= 1) {
-      if (canReply(batch[index])) {
+  const selectReplyTarget = (startIndex = 0) => {
+    for (let index = batch.length - 1; index >= startIndex; index -= 1) {
+      const incoming = unwrapIncoming(batch[index]);
+      const message = String(incoming?.text || "");
+      if (canReply(batch[index]) && Boolean(checkKeywordTriggers(message))) {
         replyTargetIndex = index;
-        break;
+        return;
       }
     }
-  }
+    for (let index = batch.length - 1; index >= startIndex; index -= 1) {
+      if (canReply(batch[index])) {
+        replyTargetIndex = index;
+        return;
+      }
+    }
+    replyTargetIndex = -1;
+  };
+  selectReplyTarget();
 
   for (let index = 0; index < batch.length; index += 1) {
     const item = batch[index];
     const recovered = item?.replyBatchRecovery;
     const isReplyTarget = index === replyTargetIndex;
-    const result = await processIncomingMessage(item, {
-      suppressAutoReply: !isReplyTarget,
-      isRecovery,
-      forceFirstMessage: isReplyTarget && (firstMessageWasSuppressed || recovered?.firstMessageWasSuppressed === true),
-      inheritedKeywordReason: recovered?.urgentSafety === true ? URGENT_SAFETY_REASON : inheritedKeywordReason,
-      replyBatchPrefixJobIds: isRecovery ? [] : batch.slice(0,index).map(prior=>prior.processingJobId).filter(Boolean),
-    });
+    const result = isInvalidated(item)
+      ? { wasFirstMessage: Boolean(item.wasFirstMessage), replyTargetInvalidated: true }
+      : await processIncomingMessage(item, {
+          suppressAutoReply: !isReplyTarget,
+          isRecovery,
+          forceFirstMessage: isReplyTarget && (firstMessageWasSuppressed || recovered?.firstMessageWasSuppressed === true),
+          inheritedKeywordReason: recovered?.urgentSafety === true ? URGENT_SAFETY_REASON : inheritedKeywordReason,
+          replyBatchPrefixJobIds: isRecovery ? [] : batch.slice(0,index).map(prior=>prior.processingJobId).filter(Boolean),
+        });
 
     if (result?.wasFirstMessage || recovered?.firstMessageWasSuppressed === true) firstMessageWasSuppressed = true;
-    // Never make a benign final enquiry inherit an earlier complaint or
-    // ordinary staff-review keyword. Only urgent safety stays sticky.
-    if (result?.keywordReason === URGENT_SAFETY_REASON || recovered?.urgentSafety === true) {
+    if (result?.replyWasSuppressedForBatch && canReply(item)) suppressed.push(item);
+    if (!result?.replyTargetInvalidated &&
+        (result?.keywordReason === URGENT_SAFETY_REASON || recovered?.urgentSafety === true)) {
       inheritedKeywordReason = URGENT_SAFETY_REASON;
+    }
+    if (isReplyTarget) {
+      if (result?.replyTargetInvalidated) {
+        // An invalidation after selection must not count as a completed reply.
+        // Only a not-yet-processed later turn can safely become the new target.
+        targetInvalidated = true;
+        selectReplyTarget(index + 1);
+      } else {
+        replyTargetProcessed = true;
+      }
     }
     onItemProcessed(item, {
       firstMessageWasSuppressed,
       urgentSafety: inheritedKeywordReason === URGENT_SAFETY_REASON,
-      replyTargetProcessed: replyTargetIndex >= 0 && index >= replyTargetIndex,
+      replyTargetProcessed,
     });
+  }
+  if (targetInvalidated && !replyTargetProcessed && suppressed.length) {
+    // Earlier turns have already performed their bookkeeping. Re-running them
+    // could repeat side effects; preserve the still-readable enquiry for staff.
+    // Recheck its live identity and mutation state before creating a review.
+    for (let i = 0; i < suppressed.length; i++) {
+      const item = suppressed[i];
+      if (isInvalidated(item)) continue;
+      const contactId = item.contact.id;
+      const inboundId = item.savedInbound.id;
+      try {
+        const [row] = await messagesRepo.getInboundMutationStatesForContact(contactId, [inboundId]);
+        if (!row || row.whatsapp_customer_mutation || isInvalidated(item)) continue;
+        const text = String(unwrapIncoming(item)?.text || "");
+        const category = hasClinicalMediaRisk(text) || isActiveSafetyConcern(text) ||
+          isUrgentSafetyMessage(text) ? "clinical" : "information";
+        await contactsRepo.setAiReviewAttention(contactId, inboundId,
+          "A later message was deleted or edited before the reply. Staff should check this unanswered customer enquiry.",
+          category, { unansweredOnly: true, readableUnansweredOnly: true });
+      } catch (error) {
+        // The affected prefix job must remain recoverable if staff review
+        // cannot be saved. Never mark it complete just because the target vanished.
+        const retryError = new Error("Could not preserve unanswered burst enquiry for review.", { cause: error });
+        retryError.retrySuppressedJobIds = suppressed.slice(i).map(prior => prior.processingJobId).filter(Boolean);
+        throw retryError;
+      }
+    }
   }
 }
 
@@ -792,6 +861,13 @@ async function processIncomingMessage(
       savedInbound = claimed.savedInbound;
       processingJobId = claimed.processingJobId || null;
       wasFirstMessage = Boolean(claimed.wasFirstMessage);
+    }
+
+    // A verified edit/revoke invalidates the original job, including any
+    // already-queued copy of the payload. Do not interpret the stale message.
+    if (savedInbound.whatsapp_customer_mutation ||
+        !aiReplyCancellation.inboundMessageCanSend(savedInbound.id)) {
+      return { wasFirstMessage, keywordReason: null, replyTargetInvalidated: true };
     }
 
     const senderScoped = channel === "whatsapp" &&
@@ -1424,7 +1500,7 @@ async function processIncomingMessage(
           contact.id, savedInbound.id, String(text).slice(0, 350), "clinical"
         );
       }
-      return { wasFirstMessage, keywordReason };
+      return { wasFirstMessage, keywordReason, replyWasSuppressedForBatch: automatedRepliesEnabled() };
     }
 
     if (!automatedRepliesEnabled()) {
@@ -1447,6 +1523,29 @@ async function processIncomingMessage(
     const history = await conversationStore.getHistoryForContact(contact.id, {
       throughMessageId: savedInbound.id,
     });
+    // A customer may delete their message during the typing debounce or
+    // while the job is starting. The history loader deliberately excludes
+    // revoked/unreadable turns; never reply to an older message in their place.
+    const currentTurn = history.at(-1);
+    if (currentTurn?.role !== "user" ||
+        Number(currentTurn.contextMessageId) !== Number(savedInbound.id)) {
+      // The history filter also excludes other unreadable data. A missing
+      // turn alone is not proof of a customer deletion; check the exact row.
+      const [liveInbound] = await messagesRepo.getInboundMutationStatesForContact(contact.id, [savedInbound.id]);
+      if (liveInbound?.whatsapp_customer_mutation ||
+          !aiReplyCancellation.inboundMessageCanSend(savedInbound.id)) {
+        console.info("[AI reply] Skipping generation: current inbound was invalidated.");
+        return { wasFirstMessage, keywordReason: null, replyTargetInvalidated: true };
+      }
+      // Use the existing durable internal review path for unexpected gaps.
+      // Do not replay a preceding message or send an error to the customer.
+      const error = new Error("Current inbound unexpectedly absent from readable AI history.");
+      error.code = "AI_REPLY_HISTORY_MISSING";
+      // If even the persisted row is gone, no message-scoped review can be
+      // written safely. Let the durable recovery path reconcile that job.
+      error.missingPersistedInbound = !liveInbound;
+      throw error;
+    }
     // A genuine 131060 first inbound can be followed by an accepted menu
     // before Meta delivers a readable, verified CTWA referral. Do not use
     // history.length === 2 as the proof boundary: the durable ad proof
@@ -3783,7 +3882,9 @@ async function processIncomingMessage(
       console.log(
         `Skipping AI reply for ${channel}:${from} — staff replied before the AI send.`
       );
-      return { wasFirstMessage, keywordReason };
+      return !responseAttempted && !aiReplyCancellation.inboundMessageCanSend(savedInbound.id)
+        ? { wasFirstMessage, keywordReason: null, replyTargetInvalidated: true }
+        : { wasFirstMessage, keywordReason };
     }
 
     // An alternative date needs actual staff confirmation of ordinary charges
@@ -4270,7 +4371,9 @@ async function processIncomingMessage(
       console.log(
         `Skipping AI reply for ${channel}:${from} — staff activity is pending or confirmed.`
       );
-      return { wasFirstMessage, keywordReason };
+      return !responseAttempted && !aiReplyCancellation.inboundMessageCanSend(savedInbound.id)
+        ? { wasFirstMessage, keywordReason: null, replyTargetInvalidated: true }
+        : { wasFirstMessage, keywordReason };
     }
 
     // Validate event scope even if the model classified this as booking-ready.
@@ -5682,6 +5785,17 @@ async function processIncomingMessage(
       const code=sendOutcome.sendResult.code;
       const reason=typeof code==="string"&&/^[a-z_]{2,64}$/i.test(code)?code:"dispatch_cancelled";
       console.log("[AI reply cancelled]",JSON.stringify({contactId:contact.id,inboundId:savedInbound.id,reason}));
+      if (!aiReplyCancellation.inboundMessageCanSend(savedInbound.id)) {
+        return { wasFirstMessage, keywordReason: null, replyTargetInvalidated: true };
+      }
+      // The persisted send boundary also rejects mutations received by another
+      // process. A cancelled (never submitted) send may safely retarget.
+      if (code === "ownership_or_staff_reply_changed") {
+        const [row] = await messagesRepo.getInboundMutationStatesForContact(contact.id, [savedInbound.id]);
+        if (row?.whatsapp_customer_mutation) {
+          return { wasFirstMessage, keywordReason: null, replyTargetInvalidated: true };
+        }
+      }
       return { wasFirstMessage, keywordReason };
     }
 
@@ -6505,6 +6619,16 @@ async function processIncomingMessage(
     // The eligibility helper can throw this specific error only when called
     // before an outbound reservation. The pre-send echo deferral is earlier.
     if(processingJobId && ["AI_REPLY_ELIGIBILITY_UNAVAILABLE","AI_REPLY_PENDING_STAFF_ECHO","AI_REPLY_RECOVERY_REVIEW_UNAVAILABLE","AI_REPLY_FINAL_WORDING_RETRY"].includes(err?.code))throw err;
+    if (processingJobId && err?.code === "AI_REPLY_HISTORY_MISSING" && err.missingPersistedInbound) throw err;
+    // A mutation can complete the job on another instance before reservation.
+    // This error is raised before a provider submission, so only a confirmed
+    // invalidation may release the original target.
+    if (err?.code === "INBOUND_JOB_NOT_SENDABLE" && contact && savedInbound) {
+      const [row] = await messagesRepo.getInboundMutationStatesForContact(contact.id, [savedInbound.id]);
+      if (row?.whatsapp_customer_mutation) {
+        return { wasFirstMessage, keywordReason: null, replyTargetInvalidated: true };
+      }
+    }
 
     // A manual secondary message may fail at any Inbox-media/storage stage,
     // including voice, image, video or an unexpected persistence error.
@@ -6535,7 +6659,8 @@ async function processIncomingMessage(
             contact.id,
             savedInbound.id,
             "Automated message processing failed. Staff should inspect this customer turn.",
-            failureCategory,{unansweredOnly:true}
+            failureCategory,{unansweredOnly:true,
+              ...(err?.code === "AI_REPLY_HISTORY_MISSING" ? { readableUnansweredOnly: true } : {})}
           );
         }
       } catch (attentionErr) {
