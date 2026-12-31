@@ -101,7 +101,7 @@ function sameBookingFacts(original, replacement) {
 function sameIntent(original, candidate) {
   const keys = [
     "outcome", "flagged", "reviewRequired", "reviewType", "bookingReady",
-    "serviceQuery", "serviceQuerySource", "priceQuery", "packageQuery", "promotionOption",
+    "serviceQuery", "serviceQuerySource", "priceQuery", "packageQuery", "priceDiscussion", "promotionOption",
   ];
   return keys.every(key => (original[key] ?? null) === (candidate[key] ?? null)) &&
     sameBookingFacts(original, candidate);
@@ -279,3 +279,4 @@ module.exports = {
   bookingAcknowledgement,
   clinicalCorrectionRisk,
 };
+

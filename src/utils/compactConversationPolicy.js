@@ -45,6 +45,7 @@ function resolveProductionCompactPolicy(config, plan = require("../../scripts/co
   // Explicit benchmark/test plans retain their exact contract. Production
   // can choose a separately reviewed revision, never update hashes blindly.
   const variants=stage1?[stage1]:[
+    require("../../scripts/config-proposals/neutro-prompt-consolidation-20261231.json"),
     require("../../scripts/config-proposals/neutro-prompt-consolidation-20261126.json"),
     require("../../scripts/config-proposals/neutro-prompt-consolidation-20261124.json"),
   ];
@@ -55,3 +56,4 @@ function resolveProductionCompactPolicy(config, plan = require("../../scripts/co
   return match?{...plan,replacement:match.replacement}:null;
 }
 module.exports = { resolveCompactConversationPolicy, selectCompactFAQs, resolveProductionCompactPolicy };
+

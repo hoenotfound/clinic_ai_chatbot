@@ -65,6 +65,7 @@ const conversationReplySchema = {
     serviceQuerySource: nullableString,
     priceQuery: { type: "boolean" },
     packageQuery: { type: "boolean" },
+    priceDiscussion: { type: "boolean" },
     pricingStage: nullableString,
     reviewType: nullableString,
     promotionOption: nullableString,
