@@ -169,7 +169,7 @@ function containsInternalAiScaffolding(value) {
   return (
     /json\s+construction\s*:/i.test(text)
     || /structured\s+output\s*[-:：]?/i.test(text)
-    || /(?:^|[{,\n])\s*["']?(?:serviceQuery|serviceQuerySource|priceQuery|packageQuery|promotionOption|appointmentPreference|appointmentScheduling|appointmentProposal|appointmentIntent|appointmentStaffEvidence|businessLocationOnly|salesFollowUpIntent|salesFollowUpEvidence|projectLocation|projectSummary|nextStep|staffSummary)["']?\s*:/m.test(text)
+    || /(?:^|[{,\n])\s*["']?(?:serviceQuery|serviceQuerySource|priceQuery|packageQuery|priceDiscussion|promotionOption|appointmentPreference|appointmentScheduling|appointmentProposal|appointmentIntent|appointmentStaffEvidence|businessLocationOnly|salesFollowUpIntent|salesFollowUpEvidence|projectLocation|projectSummary|nextStep|staffSummary)["']?\s*:/m.test(text)
     || /(?:^|[{,\n])\s*["']?outcome["']?\s*:\s*["']?(?:normal|review_required|needs_human|booking_ready|no_reply)\b/im.test(text)
     || /\{\s*["']?reply["']?\s*:[\s\S]{0,1200}["']?outcome["']?\s*:/i.test(text)
   );
@@ -376,6 +376,7 @@ function parseStructuredReply(raw) {
     priceQuery,
     packageQuery,
     ...(pricingStage ? { pricingStage } : {}),
+    ...(parsed.priceDiscussion === true ? { priceDiscussion: true } : {}),
     promotionOption,
     outcome,
     structured: true,
@@ -444,3 +445,4 @@ module.exports = {
   parseAiReplyResult,
   parseStructuredReply,
 };
+

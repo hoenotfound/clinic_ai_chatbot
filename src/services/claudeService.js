@@ -62,6 +62,7 @@ function buildConversationOutputSchema(options = {}) {
       },
       priceQuery: { type: "boolean" },
       packageQuery: { type: "boolean" },
+      priceDiscussion: { type: "boolean" },
       pricingStage: { enum: ["first_trial", "subsequent_session", null] },
       promotionOption: nullableString(),
       reviewType: { enum: ["information", "clinical", null] },
@@ -332,3 +333,4 @@ module.exports = {
   createClaudeMessage,
   getReply,
 };
+

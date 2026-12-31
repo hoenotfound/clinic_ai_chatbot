@@ -3366,6 +3366,27 @@ async function processIncomingMessage(
       }
     }
 
+    const discussionPolicy=require("./utils/contextualPriceDiscussion");
+    let contextualPriceDiscussion=null;
+    // Only a normal, AI-authored current objection with no other commercial
+    // or safety authority can enter this separate text-only contract.
+    if(verifiedPriceFormatterWillRun&&modelOwnedWording&&naturalReplyAuthority&&!flagged&&!reviewRequired&&!bookingReady&&
+      !urgentSafety&&!keywordReason&&!marketingStopQuestion&&!whatsappPolicy.classifyOptOutText(text)&&!isFirstMessage&&!fixedAdFirstReply&&
+      !approvedPricingDecision&&!twoTreatmentQuote&&!regularPriceReply&&!pelvicPackageComparison&&
+      !staffPriceConflict&&!unresolvedAssessmentPrice&&!priceQuery&&!packageQuery&&!serviceQuery&&
+      acceptedSalesDecision?.priceDiscussion===true&&reply===languageCheckedModelReply&&
+      !hasClinicalMediaRisk(text)&&!isActiveSafetyConcern(text)&&!isExplicitStaffRequest(text)){
+      const proof=discussionPolicy.resolveContextualPriceDiscussion({
+        config:clinicConfig,history:commercialHistory,customerText:text,parsed:acceptedSalesDecision});
+      // Unknown or pending clinical review is never treated as clearance.
+      if(proof&&discussionPolicy.validateContextualPriceDiscussion(reply,proof,clinicConfig)&&
+        (await readRoutineReviewEvidence())?.pendingClinicalReview===false){
+        contextualPriceDiscussion=proof;
+        reviewContinuationTextOnly=true;
+        replyOverrideAudit.note("verified_contextual_price_discussion");
+      }
+    }
+
     let verifiedPricingNonPriceGuidance = "";
     let verifiedPricingModelExcerpt = null;
     let verifiedUnquotedPricingReply = null;
@@ -3415,7 +3436,9 @@ async function processIncomingMessage(
          !unresolvedAssessmentPrice&&!fixedAdFirstReply&&!twoTreatmentQuote&&!regularPriceReply){
         priceReplyInput.establishedPricingContext=engagedPriceContext;
       }else priceReplyInput.establishedPricingContext=null;
-      let priced = ensureVerifiedPriceReply(priceReplyInput);
+      let priced = contextualPriceDiscussion
+        ? {reply:priceReplyInput.reply,restored:false}
+        : ensureVerifiedPriceReply(priceReplyInput);
       if(priced.unresolvedPriceTreatment)unresolvedKnownPrice={treatment:priced.unresolvedPriceTreatment,reply:priced.reply};
       // Keep the verified reference for the shared final model correction.
       // No separate regeneration or independent correction budget here.
@@ -5040,12 +5063,22 @@ async function processIncomingMessage(
       promotions:clinicConfig.promotions,language:mediaLanguage,inboundAt:savedInbound.created_at,
       approvedRegularDecision:typeof selectedPricingApproval!=="undefined"?selectedPricingApproval.decision:null});
     const currentSelectedPriceFacts=()=>reactivePricing.selectedSpecialPriceCurrent(currentPricingInputs());
+    const contextualDiscussionCurrent=outbound=>{
+      if(typeof contextualPriceDiscussion==="undefined"||!contextualPriceDiscussion)return true;
+      const fresh=discussionPolicy.resolveContextualPriceDiscussion({
+        config:clinicConfig,history:commercialHistory,customerText:text,parsed:acceptedSalesDecision});
+      // Re-check the exact current offered amount and regular-rate authority
+      // (including expiry) immediately before provider reservation.
+      return Boolean(fresh&&fresh.treatment===contextualPriceDiscussion.treatment&&
+        fresh.offer===contextualPriceDiscussion.offer&&fresh.normal===contextualPriceDiscussion.normal&&
+        discussionPolicy.validateContextualPriceDiscussion(outbound,fresh,clinicConfig));
+    };
     const currentOutboundPriceFacts=outbound=>{
       // The existing stale ordinary-offer acknowledgement is allowed, but
       // no currency claim may escape if its approved terms have changed.
       const factsCurrent=reactivePricing.selectedPricingFactsCurrent(currentPricingInputs())||
         (reactivePricingAuthority?.kind==="ordinary"&&!require("./utils/myrAmountClaims").monetaryClaims(outbound).length);
-      return factsCurrent&&(!currentOrdinaryBusinessFacts||currentOrdinaryBusinessFacts())&&(!specialBusinessReply||reactivePricing.specialPricingDraftMatches({
+      return contextualDiscussionCurrent(outbound)&&factsCurrent&&(!currentOrdinaryBusinessFacts||currentOrdinaryBusinessFacts())&&(!specialBusinessReply||reactivePricing.specialPricingDraftMatches({
         ...currentPricingInputs(),draft:outbound,branches:clinicConfig.branches,hours:clinicConfig.hours}));
     };
     const holdChangedPrice=async()=>{
@@ -5335,7 +5368,7 @@ async function processIncomingMessage(
       const commercialCleanup=ordinaryCleanupReasons.length>0&&ordinaryCleanupReasons.every(reason=>
         ["ensureVerifiedPriceReply","guardAssessmentFirstPricingReply","guardUnconfirmedMediaPromise",
           "guardUnfulfilledPriceQuote","correctReplyLanguage","rejectedModelPricingFallback"].includes(reason));
-      const ordinaryTextEligible=Boolean(!approvedPricingDecision&&!priceDecision&&!flagged&&!reviewRequired&&!bookingReady&&
+      const ordinaryTextEligible=Boolean((typeof contextualPriceDiscussion==="undefined"||!contextualPriceDiscussion)&&!approvedPricingDecision&&!priceDecision&&!flagged&&!reviewRequired&&!bookingReady&&
         !currentAppointmentFacts&&!appointmentGuard.schedulingEvidence(text,appointmentAnchor)&&
         !fixedAdFirstReply&&!rm68CampaignContinuationTextOnly&&!staffPriceConflict&&!unresolvedAssessmentPrice&&
         !unresolvedKnownPrice&&!verifiedPricingNonPriceGuidance&&!twoTreatmentQuote&&!comboOfferDecision&&
@@ -5556,6 +5589,7 @@ async function processIncomingMessage(
               services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
               promotions:clinicConfig.promotions,language:mediaLanguage,branches:clinicConfig.branches,hours:clinicConfig.hours});
           }
+          if(typeof contextualPriceDiscussion!=="undefined"&&contextualPriceDiscussion)return draft===reference&&contextualDiscussionCurrent(draft);
           if(ordinaryTextContract)return ordinaryTextContract.validate(draft);
           if(verifiedRoutineGuidance&&draft===verifiedRoutineGuidance)return true;
           if(verifiedRoutineDiscomfortPrompt&&draft===verifiedRoutineDiscomfortPrompt)
@@ -5796,7 +5830,7 @@ async function processIncomingMessage(
       services:clinicConfig.services,serviceAliases:clinicConfig.serviceAliases,
       naturalReplyAuthority:resolveAiReplyAuthorityMode(clinicConfig)!=="legacy",
       verifiedUnquotedReply:verifiedUnquotedPricingReply,validatedOrdinaryQuote,
-      textOnlyReason:reactivePricingAuthority?.decision?.source==="customer_adjacent_course_price"?"course_price_text_only":
+      textOnlyReason:typeof contextualPriceDiscussion!=="undefined"&&contextualPriceDiscussion?"verified_contextual_price_discussion":reactivePricingAuthority?.decision?.source==="customer_adjacent_course_price"?"course_price_text_only":
         specialBusinessReply?"special_price_business_text_only":
         reviewContinuationTextOnly||rm68CampaignContinuationTextOnly?"review_continuation_text_only":
         flagged||bookingReady||urgentSafety||keywordReason||marketingStopQuestion?"safety_or_booking":null,
@@ -5810,7 +5844,7 @@ async function processIncomingMessage(
       { canSend: canSendAutomatedReply, processingJobId,deferPendingCheck,
         // The provider may await ownership/reservation checks before dispatch.
         // Recheck the same selected facts at that final boundary as well.
-        latePreSendCheck:reactivePricingAuthority&&!flagged&&!bookingReady&&!urgentSafety&&!keywordReason&&!marketingStopQuestion?()=>{
+        latePreSendCheck:(reactivePricingAuthority||typeof contextualPriceDiscussion!=="undefined"&&contextualPriceDiscussion)&&!flagged&&!bookingReady&&!urgentSafety&&!keywordReason&&!marketingStopQuestion?()=>{
           latePriceFactsChanged=!currentOutboundPriceFacts(reply);
           return !latePriceFactsChanged;
         }:null,
@@ -6790,3 +6824,4 @@ startApplication({
   console.error("Failed to start server:", err);
   process.exit(1);
 });
+
